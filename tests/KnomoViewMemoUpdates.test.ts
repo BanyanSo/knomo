@@ -1153,11 +1153,12 @@ test("多页列表深处编辑经实际保存广播和后台刷新后保留窗�
 	});
 });
 
-test("Things 任务提交在 Daily、Catalog 和真实分页计数接续中保留摘要，连续修改也可收尾", async () => {
+test("Things 任务提交在 Daily、Catalog 和真实分页计数接续中保留摘要，连续修改也可收尾", async t => {
 	for (const tagged of [false, true]) for (const total of [2, 51]) {
 		const catalogGate = deferred<void>(), countGate = deferred<void>();
 		const h = await fixture({ immediate: true, catalogGate: catalogGate.promise,
 			body: "## Memos\n" + Array.from({ length: total }, (_, index) => `- 09:00 - [ ] task-${index}${tagged ? " #keep" : ""}\n`).join("") });
+		const confirmation = observeTaskConfirmation(h.view);
 		const { toCatalogMemoView } = await import("../src/types/memoView");
 		const production = Object.getPrototypeOf(h.view);
 		h.view.viewStateController.activeNav = "things";
@@ -1167,6 +1168,10 @@ test("Things 任务提交在 Daily、Catalog 和真实分页计数接续中保�
 		h.view.memos = initial.items.map(toCatalogMemoView);
 		h.view.viewStateController.search.commitResult(query, initial.catalogRevision, "complete");
 		const counts: Promise<void>[] = [];
+		const operations: Promise<unknown>[] = [];
+		const track = <T>(promise: Promise<T>): Promise<T> => {
+			void promise.catch(() => {}); operations.push(promise); return promise;
+		};
 		Object.assign(h.view, {
 			memoSourceGeneration: 0, catalogDesktopCountRun: 0, catalogDesktopTotalCount: total,
 			catalogDesktopQueryFingerprint: production.getCatalogQueryFingerprint.call(h.view, true),
@@ -1178,30 +1183,77 @@ test("Things 任务提交在 Daily、Catalog 和真实分页计数接续中保�
 			syncSearchControls: () => {}, getMobileSearchStateKey: () => "closed", renderMobileSearchResultsIfChanged: () => {},
 			countCatalogFeature: async () => { const result = await h.read.count(query); await countGate.promise; return result; },
 			refreshCatalogDesktopTotalCount: (...args: unknown[]) => {
-				const promise = production.refreshCatalogDesktopTotalCount.apply(h.view, args) as Promise<void>; counts.push(promise); return promise;
+				const promise = production.refreshCatalogDesktopTotalCount.apply(h.view, args) as Promise<void>;
+				void promise.catch(() => {}); counts.push(promise); return promise;
 			},
 		});
 		const dom = attachCardFlow(h.view, false, true), summary = dom.root.querySelector(".knomo-list-summary")!;
 		Object.assign(h.view, { getCardFlowStateKey: () => JSON.stringify(h.view.getCurrentCardFlowPresentation()) });
 		const observer = new dom.window.MutationObserver(() => {}); observer.observe(dom.root, { childList: true, subtree: true });
 		let toggling: Promise<unknown> | null = null;
+		let failed = false;
 		try {
-			toggling = h.view.handleCatalogTaskToggle(h.view.memos[0]!, 0, true);
-			await new Promise<void>(resolve => setImmediate(resolve)); await Reflect.get(h.view, "presentationChangeQueue");
+			toggling = track(h.view.handleCatalogTaskToggle(h.view.memos[0]!, 0, true));
+			await waitForTaskConfirmation(confirmation.promise, toggling);
+			await withTaskDeadline(track(Promise.resolve(Reflect.get(h.view, "presentationChangeQueue"))), "展示接续");
 			assert.match(h.body(), /\[x\]/);
 			assert.equal(Reflect.get(h.view, "catalogDesktopTotalCount"), null);
 			assert.equal(dom.root.querySelector(".knomo-list-summary"), summary);
-			catalogGate.resolve(); await toggling; await h.view.refresh();
+			catalogGate.resolve(); await withTaskDeadline(toggling, "首次任务更新");
+			await withTaskDeadline(track(h.view.refresh()), "首次刷新");
 			assert.equal(dom.root.querySelector(".knomo-list-summary"), summary);
-			await h.view.handleCatalogTaskToggle(h.view.memos[0]!, 0, false); await h.view.refresh();
+			await withTaskDeadline(track(h.view.handleCatalogTaskToggle(h.view.memos[0]!, 0, false)), "后续任务更新");
+			await withTaskDeadline(track(h.view.refresh()), "后续刷新");
 			assert.equal(dom.root.querySelector(".knomo-list-summary"), summary);
-			countGate.resolve(); await Promise.all(counts);
+			countGate.resolve(); await withTaskDeadline(Promise.all(counts), "计数接续");
 			assert.equal(Reflect.get(h.view, "catalogDesktopTotalCount"), total);
 			assert.match(summary.textContent!, new RegExp(String(total)));
 			assert.equal(counts.length > 0, total > 50);
 			assert.ok(!observer.takeRecords().some(record => Array.from(record.removedNodes).includes(summary)));
-		} finally { catalogGate.resolve(); countGate.resolve(); await toggling; await Promise.all(counts); observer.disconnect(); dom.dispose(); }
+		} catch (error) {
+			failed = true;
+			throw error;
+		} finally {
+			catalogGate.resolve(); countGate.resolve();
+			const cleanupErrors: unknown[] = [];
+			try {
+				await withTaskDeadline((async () => {
+					const taskResults = await Promise.allSettled(operations);
+					const countResults = await Promise.allSettled(counts);
+					const rejection = [...taskResults, ...countResults].find(result => result.status === "rejected");
+					if (rejection?.status === "rejected") throw rejection.reason;
+				})(), "任务和计数清理");
+			} catch (error) { cleanupErrors.push(error); }
+			for (const cleanup of [confirmation.restore, () => observer.disconnect(), () => dom.dispose()]) {
+				try { cleanup(); } catch (error) { cleanupErrors.push(error); }
+			}
+			if (cleanupErrors.length > 0) {
+				if (!failed) throw cleanupErrors[0];
+				t.diagnostic(`任务清理失败：${cleanupErrors.map(error => error instanceof Error ? error.message : String(error)).join("; ")}`);
+			}
+		}
 	}
+});
+
+test("任务确认等待传播回调和操作错误，未确认时限时失败", async () => {
+	const callbackError = new Error("确认回调失败");
+	const view = { handleConfirmedDailyMemoChange: () => { throw callbackError; } };
+	const confirmation = observeTaskConfirmation(view);
+	const pending = deferred<void>();
+	const callbackWait = waitForTaskConfirmation(confirmation.promise, pending.promise, 1000);
+	try {
+		assert.throws(() => view.handleConfirmedDailyMemoChange(), error => error === callbackError);
+		await assert.rejects(callbackWait, error => error === callbackError);
+	} finally {
+		pending.resolve(); confirmation.restore();
+		await callbackWait.catch(() => {});
+	}
+
+	const operationError = new Error("任务提前失败");
+	await assert.rejects(waitForTaskConfirmation(new Promise<void>(() => {}), Promise.reject(operationError), 1000),
+		error => error === operationError);
+	await assert.rejects(waitForTaskConfirmation(new Promise<void>(() => {}), new Promise<void>(() => {}), 20),
+		/任务写入确认超时/u);
 });
 
 test("新建匹配当前标签时只触发一次增量展示，索引接续不重复重绘", async () => {
@@ -2575,6 +2627,33 @@ function deferred<T>() {
 	let resolve!: (value: T) => void;
 	const promise = new Promise<T>(yes => { resolve = yes; });
 	return { promise, resolve };
+}
+
+function observeTaskConfirmation(view: Pick<TestView, "handleConfirmedDailyMemoChange">) {
+	let resolve!: () => void, reject!: (error: unknown) => void;
+	const promise = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
+	const original = view.handleConfirmedDailyMemoChange;
+	view.handleConfirmedDailyMemoChange = change => {
+		try { original.call(view, change); resolve(); }
+		catch (error) { reject(error); throw error; }
+	};
+	return { promise, restore: () => { view.handleConfirmedDailyMemoChange = original; } };
+}
+
+async function withTaskDeadline<T>(pending: Promise<T>, stage: string, timeoutMs = 5000): Promise<T> {
+	let timer!: ReturnType<typeof setTimeout>;
+	const timeout = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => reject(new Error(`${stage}超时`)), timeoutMs);
+	});
+	try { return await Promise.race([pending, timeout]); }
+	finally { clearTimeout(timer); }
+}
+
+function waitForTaskConfirmation(confirmation: Promise<void>, task: Promise<unknown>, timeoutMs = 5000): Promise<void> {
+	return withTaskDeadline(Promise.race([
+		confirmation,
+		task.then(() => { throw new Error("任务更新未确认 Daily 写入"); }),
+	]), "任务写入确认", timeoutMs);
 }
 
 test("后台 publication、readback、展示队列或补刷挂起时 Daily 确认即释放保存，下一次发送和关闭不等待旧结果", async t => {

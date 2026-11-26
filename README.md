@@ -783,6 +783,8 @@ Persistence, migration, identity, data-safety and cross-service semantic changes
 
 `npm run verify` is a comprehensive check, not a default handoff requirement: it includes type checking, all tests, the production build, i18n, diff whitespace, forbidden source patterns and trailing whitespace scans. Use it only when that full scope is required. Do not run lint unless requested. Coordinate test commands serially within one working tree because they share compiled output.
 
+Use `.tmp` only for reproducible, disposable output; `.tmp/test-cache` holds compiled test files. Tests create their own output directories, and scripts clean only their own artifacts. Keep Git worktrees outside test temporary directories, preferably outside the project; archive unique evidence, patches and long-term references elsewhere. Do not create junctions to important project data in temporary directories. Normal tests must not require sandbox-external permissions.
+
 When device verification is in the current task, select the affected scenarios; the full device matrix belongs to the corresponding Stage/Beta/Release scope. The optional local [mobile QA checklist](./docs/mobile-qa-checklist.md) is supporting guidance, not a test/build dependency.
 
 ---

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { build } from "esbuild";
 import type { Browser, Page } from "playwright";
@@ -9,6 +9,7 @@ import type * as Fixture from "./helpers/viewRefreshBrowserFixture";
 declare global { interface Window { refreshFixture: typeof Fixture } }
 
 async function browserFixture(locale = "en") {
+	mkdirSync(".tmp", { recursive: true });
 	const bundle = await build({
 		stdin: { contents: `import { getLanguage } from "obsidian"; getLanguage.set(${JSON.stringify(locale)}); import("./tests/helpers/viewRefreshBrowserFixture").then(fixture => { window.refreshFixture = fixture; fixture.installDomHelpers(); });`, resolveDir: process.cwd() },
 		alias: { obsidian: path.resolve(__dirname, "../node_modules/obsidian/index.js") },

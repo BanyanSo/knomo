@@ -1,4 +1,4 @@
-import type { FavoriteStore } from "../services/FavoriteStore";
+import type { FavoriteRelocation, FavoriteStore } from "../services/FavoriteStore";
 import { TFile } from "obsidian";
 import type { Plugin } from "obsidian";
 
@@ -43,20 +43,16 @@ export class MonthlyFolderMigrationService {
 		const plan = await this.planMonthlyMemoFolderMigration(nextMonthlyMemoFolder);
 		this.assertActive();
 		if (this.getSettings() !== settings) throw new Error("Monthly configuration changed while planning relocation.");
-		const save = async (next?: KnomoSettings) => {
-			const apply = async () => {
-				this.assertActive();
-				if (this.getSettings() !== settings) throw new Error("Monthly configuration changed before saving.");
-				if (next) await this.saveSettings(next);
-			};
-			if (!favorites) { await apply(); return undefined; }
-			return (await favorites.relocate(plan.newMonthlyMemoFolder, apply)).favoriteError;
+		const save = async (next: KnomoSettings) => {
+			this.assertActive();
+			if (this.getSettings() !== settings) throw new Error("Monthly configuration changed before saving.");
+			await this.saveSettings(next);
 		};
 		if (plan.status === "unchanged") {
-			const favoriteError = await save(Object.keys(patch).length ? { ...settings, ...patch } : undefined);
+			if (Object.keys(patch).length) await save({ ...settings, ...patch });
+			await favorites?.retry();
 			return {
 				status: "unchanged",
-				favoriteError,
 				message: "Monthly projection folder did not change.",
 				plan,
 			};
@@ -97,10 +93,12 @@ export class MonthlyFolderMigrationService {
 		assertSourceActive();
 		const nextSettings = await this.prepareMonthlyMemoFolderSettings({ ...settings, ...patch }, plan.newMonthlyMemoFolder);
 		assertSourceActive();
-		const favoriteError = await save({
+		const saveFolder = () => save({
 			...nextSettings,
 			monthlyMemoFolder: plan.newMonthlyMemoFolder,
 		});
+		const favorite = favorites ? await favorites.relocate(plan.newMonthlyMemoFolder, saveFolder) : undefined;
+		if (!favorites) await saveFolder();
 		const savedSettings = this.getSettings();
 		const assertTargetActive = () => {
 			this.assertActive();
@@ -123,7 +121,7 @@ export class MonthlyFolderMigrationService {
 			message: "Monthly projection folder updated.",
 			plan,
 			trashError,
-			favoriteError,
+			favorite,
 		};
 	}
 
@@ -170,7 +168,7 @@ export class MonthlyFolderMigrationService {
 }
 
 export interface MonthlyFolderMigrationResult {
-	favoriteError?: string;
+	favorite?: FavoriteRelocation;
 	trashError?: string;
 	status: "unchanged" | "migrated";
 	message: string;

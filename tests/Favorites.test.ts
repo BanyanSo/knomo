@@ -22,7 +22,7 @@ function deferred() {
 	return { promise, resolve };
 }
 
-async function fixture(initial: Record<string, string> = { [DAILY]: BODY }) {
+async function fixture(initial: Record<string, string> = { [DAILY]: BODY }, savedHint: unknown = null) {
 	await ensureObsidianStub();
 	const { InMemoryVault } = await import("./helpers/InMemoryVault");
 	const { FavoriteStore } = await import("../src/services/FavoriteStore");
@@ -33,11 +33,11 @@ async function fixture(initial: Record<string, string> = { [DAILY]: BODY }) {
 	const { DailyMemoWriteGateway } = await import("../src/services/DailyMemoWriteGateway");
 	const vault = new InMemoryVault(initial);
 	const app = vault.app;
-	let folder = "Monthly", loaded = true, hint: unknown;
+	let folder = "Monthly", loaded = true, hint = savedHint;
 	let dailyPrefix = "Daily/";
 	Object.assign(app, { workspace: { getActiveViewOfType: () => null, containerEl: { win: { setTimeout } } },
 		loadLocalStorage: () => hint, saveLocalStorage: (_key: string, value: unknown) => { hint = value; },
-		fileManager: { trashFile: async (file: TFile) => { vault.remove(file.path); store.fileChanged(file.path); } } });
+		fileManager: { trashFile: async (file: TFile) => { vault.remove(file.path); store.fileChanged(file.path, "delete"); } } });
 	const store = new FavoriteStore(app, () => folder, () => loaded);
 	const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 	const parser = new DiaryMemoParser(async bytes => hash(bytes));
@@ -60,12 +60,13 @@ async function fixture(initial: Record<string, string> = { [DAILY]: BODY }) {
 			const body = vault.read(source.path);
 			return body !== null && source.logicalDate === getDate(source.path) && hash(Buffer.from(body)) === source.sourceRevision;
 		},
-		createBlockReference: observation => mutation.createBlockReference({ sourcePath: observation.sourcePath, observation }),
+		createBlockReference: (observation, validateSelection) =>
+			mutation.createBlockReference({ sourcePath: observation.sourcePath, observation, validateSelection }),
 	});
 	const create = app.vault.create.bind(app.vault), process = app.vault.process.bind(app.vault);
 	app.vault.create = async (path, text) => {
 		const file = await create(path, text);
-		store.fileChanged(path);
+		store.fileChanged(path, "create");
 		return file;
 	};
 	app.vault.process = async (file, update) => {
@@ -74,7 +75,7 @@ async function fixture(initial: Record<string, string> = { [DAILY]: BODY }) {
 		return text;
 	};
 	await store.retry();
-	return { app, vault, store, service, parser, gateway, readSource, getDate, index,
+	return { app, vault, store, service, parser, gateway, readSource, getDate, index, rawCreate: create, localHint: () => hint,
 		favorites: (path = FILE) => JSON.parse(vault.read(path)!) as FavoriteCollection,
 		setLoaded: (value: boolean) => { loaded = value; },
 		setFolder: (value: string) => { folder = value; store.configurationChanged(); },
@@ -126,7 +127,7 @@ test("same-text Memos get independent native anchors, stale handles never acquir
 	assert.equal(f.vault.read(DAILY), bytes);
 });
 
-test("invalid, duplicate, hidden and known missing collections suspend commands and preserve files", async () => {
+test("only a confirmed vacant working path allows creating Favorites", async t => {
 	const valid = collection([item()]);
 	for (const text of ["broken", JSON.stringify({ ...valid, version: 2 }),
 		JSON.stringify({ ...valid, items: [item(), item()] }),
@@ -135,24 +136,157 @@ test("invalid, duplicate, hidden and known missing collections suspend commands 
 		JSON.stringify({ ...valid, items: [{ ...item(), extra: true }] }),
 	]) {
 		const f = await fixture({ [DAILY]: BODY, [FILE]: text });
+		const create = t.mock.method(f.app.vault, "create");
 		assert.equal(f.store.getState().status, "error");
 		await assert.rejects(f.service.star((await f.readSource()).observations[0]!));
+		assert.equal(create.mock.callCount(), 0);
 		assert.equal(f.vault.read(DAILY), BODY);
 		assert.equal(f.vault.read(FILE), text);
 	}
-	const text = JSON.stringify(valid);
-	const f = await fixture({ [DAILY]: anchoredBody, [FILE]: text, "Other/knomo-favorite.json": text });
-	assert.equal(f.store.getState().status, "conflict");
-	f.vault.remove(FILE); f.store.fileChanged(FILE);
-	await f.drain();
-	assert.equal(f.store.getState().status, "ready");
-	f.vault.remove("Other/knomo-favorite.json"); f.store.fileChanged("Other/knomo-favorite.json");
-	await f.drain();
-	assert.equal(f.store.getState().status, "conflict");
-	const hidden = await fixture();
-	hidden.app.vault.adapter.exists = async path => path === FILE;
-	await hidden.drain();
-	assert.equal(hidden.store.getState().status, "error");
+	for (const blocked of ["unloaded", "parent file", "I/O failure"]) {
+		await t.test(blocked, async t => {
+			const f = await fixture(blocked === "parent file" ? { [DAILY]: BODY, Monthly: "occupied" } : undefined);
+			const create = t.mock.method(f.app.vault, "create");
+			if (blocked === "unloaded") f.app.vault.adapter.exists = async path => path === FILE;
+			if (blocked === "I/O failure") f.app.vault.adapter.exists = async () => { throw new Error("unavailable"); };
+			await f.drain();
+			assert.equal(f.store.getState().status, "error");
+			await assert.rejects(f.service.star((await f.readSource()).observations[0]!));
+			assert.equal(create.mock.callCount(), 0);
+			assert.equal(f.vault.read(DAILY), BODY);
+			f.service.dispose();
+		});
+	}
+});
+
+test("after deletion or restart, reading is passive and the next star starts a new collection in the current folder", async t => {
+	for (const running of [true, false]) {
+		await t.test(running ? "deleted while open" : "deleted before restart", async t => {
+			const saved = collection([item()]);
+			const previous = JSON.stringify(saved);
+			const trash = '{"kind":"knomo-trash","items":[]}';
+			const oldPath = "Other/knomo-favorite.json", trashPath = "Monthly/knomo-trash.json";
+			const f = await fixture({ [DAILY]: anchoredBody, [oldPath]: running ? previous : "broken", [trashPath]: trash,
+				...(running ? { [FILE]: previous } : {}) }, { path: FILE, collectionId: saved.collectionId });
+			const create = t.mock.method(f.app.vault, "create");
+			const enumerate = t.mock.method(f.app.vault, "getFiles");
+			const oldSelection = f.store.select();
+			if (running) {
+				await f.service.resolve(DAILY);
+				f.vault.remove(FILE);
+				f.store.fileChanged(FILE, "delete");
+			}
+			await f.service.retry(false);
+			await f.service.retry();
+			assert.equal(f.store.getState().status, "ready");
+			assert.equal(f.service.persistedCount, 0);
+			assert.equal(f.vault.read(FILE), null);
+			assert.equal(create.mock.callCount(), 0);
+			const [, second] = (await f.readSource()).observations;
+			if (running) await assert.rejects(f.service.star(second!, oldSelection), /selection changed/iu);
+			assert.equal(f.service.cardState(second!).disabled, false);
+			await f.service.star(second!);
+			assert.equal(create.mock.callCount(), 1);
+			assert.equal(create.mock.calls[0]?.arguments[0], FILE);
+			assert.notEqual(f.favorites().collectionId, saved.collectionId);
+			assert.deepEqual(f.favorites().items.map(x => x.blockId), ["second"]);
+			assert.equal(f.vault.read(DAILY), anchoredBody);
+			assert.equal(f.vault.read(trashPath), trash);
+			assert.equal(f.vault.read(oldPath), running ? previous : "broken");
+			assert.equal(enumerate.mock.callCount(), 0);
+		});
+	}
+});
+
+test("the final asynchronous path check is followed by Daily validation before JSON creation", async t => {
+	const f = await fixture({ [DAILY]: anchoredBody });
+	await f.app.vault.createFolder("Monthly");
+	const entered = deferred(), release = deferred();
+	const exists = f.app.vault.adapter.exists.bind(f.app.vault.adapter);
+	let checks = 0;
+	f.app.vault.adapter.exists = async path => {
+		if (path === FILE && ++checks === 2) { entered.resolve(); await release.promise; }
+		return exists(path);
+	};
+	const create = t.mock.method(f.app.vault, "create");
+	const task = f.service.star((await f.readSource()).observations[0]!);
+	await entered.promise;
+	f.vault.replace(DAILY, anchoredBody.replace(" ^first", ""));
+	release.resolve();
+	await assert.rejects(task, /Daily source changed/u);
+	assert.equal(create.mock.callCount(), 0);
+});
+
+test("late arrival supersedes a vacant selection and read-only recheck enables the returned collection", async t => {
+	const saved = collection([item()]);
+	const text = JSON.stringify(saved);
+	const f = await fixture({ [DAILY]: anchoredBody }, { path: FILE, collectionId: saved.collectionId });
+	const create = t.mock.method(f.app.vault, "create");
+	const second = (await f.readSource()).observations[1]!;
+	const selection = f.service.cardState(second).selection;
+	assert.ok(selection);
+	await f.rawCreate(FILE, text);
+	// 尚无宿主事件，旧菜单仍不能用当前文件继续提交。
+	await assert.rejects(f.service.star(second, selection), /selection changed/iu);
+	await f.service.retry();
+	assert.equal(f.service.persistedCount, 1);
+	assert.equal(f.vault.read(FILE), text);
+	assert.equal(f.vault.read(DAILY), anchoredBody);
+	assert.equal(create.mock.callCount(), 0);
+});
+
+test("a parent folder create event locates the Favorites file that arrived with it", async () => {
+	const f = await fixture();
+	const { TFolder } = await import("obsidian");
+	const saved = collection([item()]);
+	const previous = f.store.select();
+	assert.equal(previous?.file, null);
+	await f.rawCreate(FILE, JSON.stringify(saved));
+	const folder = f.app.vault.getAbstractFileByPath("Monthly");
+	assert.ok(folder instanceof TFolder);
+	f.store.fileChanged(folder.path, "create");
+	await new Promise<void>(resolve => setImmediate(resolve));
+	assert.equal(f.service.persistedCount, 1);
+	assert.equal(f.store.select()?.collectionId, saved.collectionId);
+	assert.notEqual(f.store.select(), previous);
+	f.service.dispose();
+});
+
+test("the Vault create collision preserves a file that arrives at the commit boundary", async t => {
+	const text = JSON.stringify(collection([item()]));
+	const f = await fixture({ [DAILY]: anchoredBody });
+	const create = f.app.vault.create.bind(f.app.vault);
+	t.mock.method(f.app.vault, "create", async (path: string, value: string) => {
+		await f.rawCreate(path, text);
+		return create(path, value);
+	});
+	await assert.rejects(f.service.star((await f.readSource()).observations[1]!), /write could not be confirmed/u);
+	assert.equal(f.vault.read(FILE), text);
+	assert.equal(f.service.persistedCount, 1);
+});
+
+test("byte-identical replacement invalidates a pending query and count before the Vault event", async () => {
+	const { CatalogDiscoveryInvalidatedError } = await import("../src/services/CatalogReadService");
+	const { queryFavorites, countFavorites } = await import("../src/services/FavoriteQuery");
+	const text = JSON.stringify(collection([item()]));
+	const f = await fixture({ [DAILY]: anchoredBody, [FILE]: text });
+	await f.service.resolve(DAILY);
+	const pageReady = deferred(), countReady = deferred(), release = deferred();
+	const read = {
+		query: async () => { pageReady.resolve(); await release.promise; },
+		getFileSourceRevision: async () => (await f.readSource()).sourceRevision,
+		count: async () => { countReady.resolve(); await release.promise; return { catalogRevision: 1, complete: true, count: 1 }; },
+	} as unknown as import("../src/services/CatalogReadService").CatalogReadService;
+	const page = queryFavorites(read, f.service, { limit: 1 });
+	const count = countFavorites(read, f.service, {}, { catalogRevision: 1, readState: "ready" }, new AbortController().signal);
+	await Promise.all([pageReady.promise, countReady.promise]);
+	f.vault.remove(FILE);
+	await f.rawCreate(FILE, text);
+	release.resolve();
+	await assert.rejects(page, CatalogDiscoveryInvalidatedError);
+	await assert.rejects(count, CatalogDiscoveryInvalidatedError);
+	await f.service.retry();
+	assert.equal(f.service.persistedCount, 1);
 });
 
 test("拾星集健康重进复用发现结果，文件事件和显式重试仍核对来源", async t => {
@@ -170,7 +304,7 @@ test("拾星集健康重进复用发现结果，文件事件和显式重试仍�
 	assert.equal(f.service.persistedCount, 0);
 	assert.equal(enumerate.mock.callCount(), 0);
 	await f.service.retry();
-	assert.equal(enumerate.mock.callCount(), 1);
+	assert.equal(enumerate.mock.callCount(), 0);
 
 	// 目录同步或改名可以只触发父目录事件。
 	const { InMemoryVault } = await import("./helpers/InMemoryVault");
@@ -178,9 +312,14 @@ test("拾星集健康重进复用发现结果，文件事件和显式重试仍�
 	f.vault.deliverFrom(new InMemoryVault({ "Arrived/knomo-favorite.json": JSON.stringify(data) }));
 	const folder = f.app.vault.getAbstractFileByPath("Arrived");
 	assert.ok(folder instanceof TFolder);
-	f.store.fileChanged(folder.path, ".trash/Previous", folder);
+	const revision = f.service.revision;
+	f.store.fileChanged(folder.path, "rename", ".trash/Previous");
+	assert.equal(f.service.revision, revision);
 	await f.service.retry(false);
-	assert.equal(f.service.status, "conflict");
+	assert.equal(f.service.status, "ready");
+	f.setFolder("Arrived");
+	await f.drain();
+	assert.equal(f.service.status, "ready");
 });
 
 test("reserved folders do not join live file discovery", async () => {
@@ -194,7 +333,7 @@ test("reserved folders do not join live file discovery", async () => {
 	assert.equal(f.store.getState().status, "ready");
 });
 
-test("same-name folders only block configured or previously verified Favorites paths", async () => {
+test("same-name folders only block the configured Favorites path", async () => {
 	const text = JSON.stringify(collection([item()]));
 	const f = await fixture({ [FILE]: text });
 	const folder = "Archive/knomo-favorite.json";
@@ -214,10 +353,10 @@ test("same-name folders only block configured or previously verified Favorites p
 	f.setFolder("Next");
 	f.store.fileChanged(FILE);
 	await f.drain();
-	assert.equal(f.store.getState().status, "error");
+	assert.equal(f.store.getState().status, "ready");
 });
 
-test("latest valid collection is mutated atomically and a write-then-throw is reported as unconfirmed", async () => {
+test("latest valid collection is mutated atomically and read-back confirms a write that threw", async () => {
 	const f = await fixture({ [DAILY]: anchoredBody, [FILE]: JSON.stringify(collection([item()])) });
 	const next = f.favorites(), original = next.items[0]!;
 	const other = item("external", "Daily/2026-11-17.md");
@@ -228,7 +367,7 @@ test("latest valid collection is mutated atomically and a write-then-throw is re
 		throw new Error("after writing");
 	};
 	const second = (await f.readSource()).observations[1]!;
-	await assert.rejects(f.service.star(second), /after writing/u);
+	await f.service.star(second);
 	assert.deepEqual(f.favorites().items.map(record => record.blockId), ["first", "external", "second"]);
 	assert.equal(f.vault.read(DAILY), anchoredBody);
 	await f.service.resolve(DAILY);
@@ -239,7 +378,7 @@ test("failed first JSON creation preserves the Daily anchor and retry reuses it"
 	const f = await fixture();
 	const create = f.app.vault.create.bind(f.app.vault);
 	f.app.vault.create = async () => { throw new Error("JSON unavailable"); };
-	await assert.rejects(f.service.star((await f.readSource()).observations[0]!), /JSON unavailable/u);
+	await assert.rejects(f.service.star((await f.readSource()).observations[0]!), /write could not be confirmed/u);
 	const selected = (await f.readSource()).observations[0]!;
 	assert.ok(selected.existingBlockId);
 	assert.equal(f.vault.read(FILE), null);
@@ -261,28 +400,28 @@ test("first creation verifies the Daily again after preparing the destination fo
 	assert.match(f.vault.read(DAILY)!, /concurrent update #work \^[a-z0-9]+/u);
 });
 
-test("relocation preserves source until configuration is saved, with same-directory retry and conflict recovery", async () => {
+test("relocation preserves source until configuration is saved and same-directory retry never resumes cleanup", async () => {
 	const text = JSON.stringify(collection([item()]));
 	const target = "Next/knomo-favorite.json";
 	const f = await fixture({ [FILE]: text });
+	f.app.vault.create = f.rawCreate;
 	const result = await f.store.relocate("Next", async () => {
 		assert.equal(f.vault.read(FILE), text);
 		assert.equal(f.vault.read(target), text);
+		f.store.fileChanged(target, "create");
 		f.setFolder("Next");
 	});
-	assert.equal(result.favoriteError, undefined);
+	assert.equal(result.error, undefined);
 	assert.equal(f.vault.read(FILE), null);
 	assert.equal(f.vault.read(target), text);
 	const failed = await fixture({ [FILE]: text });
 	await assert.rejects(failed.store.relocate("Next", async () => { throw new Error("settings not saved"); }));
 	assert.equal(failed.vault.read(FILE), text);
 	assert.equal(failed.vault.read(target), text);
-	assert.equal(failed.store.getState().status, "conflict");
-	failed.vault.remove(target);
-	failed.store.fileChanged(target);
+	assert.equal(failed.store.getState().status, "ready");
 	failed.setFolder("Next");
-	assert.equal((await failed.store.relocate("Next", async () => undefined)).favoriteError, undefined);
-	assert.equal(failed.vault.read(FILE), null);
+	assert.equal((await failed.store.relocate("Next", async () => undefined)).error, undefined);
+	assert.equal(failed.vault.read(FILE), text);
 	assert.equal(failed.vault.read(target), text);
 });
 
@@ -298,13 +437,268 @@ test("relocation stops cleanup on source edits and destination occupancy while s
 		settingsSaved = true;
 	});
 	assert.equal(settingsSaved, true);
-	assert.ok(result.favoriteError);
+	assert.ok(result.error);
 	assert.equal(f.vault.read(FILE), text + " ");
 	assert.equal(f.vault.read(target), text);
 	const occupied = await fixture({ [FILE]: text, [target]: "unrelated" });
-	assert.ok((await occupied.store.relocate("Next", async () => occupied.setFolder("Next"))).favoriteError);
+	assert.ok((await occupied.store.relocate("Next", async () => occupied.setFolder("Next"))).error);
 	assert.equal(occupied.vault.read(FILE), text);
 	assert.equal(occupied.vault.read(target), "unrelated");
+});
+
+test("a configured root reads its own collection and ignores device history", async () => {
+	const text = JSON.stringify(collection([item()]));
+	const root = "knomo-favorite.json";
+	const f = await fixture({ [DAILY]: anchoredBody, [FILE]: "corrupt", [root]: text }, { path: FILE, collectionId: randomUUID() });
+	f.setFolder("");
+	await f.drain();
+	assert.equal(f.service.persistedCount, 1);
+	assert.equal(f.store.getState().path, root);
+	assert.equal(f.vault.read(FILE), "corrupt");
+});
+
+test("queued star rejects path changes, a return to the same path, and byte-identical replacement before writing Daily", async t => {
+	for (const scenario of ["directory", "switch-back", "replace-event", "replace-silent", "new-id"] as const) {
+		await t.test(scenario, async () => {
+			const text = JSON.stringify(collection([]));
+			const f = await fixture({ [DAILY]: BODY, [FILE]: text, "Next/knomo-favorite.json": text });
+			const held = deferred(), entered = deferred();
+			const blocker = f.store.run(async () => { entered.resolve(); await held.promise; });
+			await entered.promise;
+			const memo = (await f.readSource()).observations[0]!;
+			const selection = f.service.cardState(memo).selection;
+			assert.ok(selection);
+			const star = f.service.star(memo, selection);
+			const writes = t.mock.method(f.app.vault, "process");
+			try {
+				if (scenario === "directory" || scenario === "switch-back") {
+					f.setFolder("Next");
+					if (scenario === "switch-back") f.setFolder("Monthly");
+				} else if (scenario === "new-id") {
+					f.vault.replace(FILE, JSON.stringify(collection([])));
+					f.store.fileChanged(FILE);
+				} else {
+					f.vault.remove(FILE);
+					await (scenario === "replace-event" ? f.app.vault.create(FILE, text) : f.rawCreate(FILE, text));
+				}
+			} finally { held.resolve(); await blocker; }
+			await assert.rejects(star, { name: "Error", message: /selection changed/u });
+			await f.drain();
+			assert.equal(writes.mock.callCount(), 0);
+			assert.equal(f.vault.read(DAILY), BODY);
+			assert.equal(f.service.persistedCount, 0);
+			assert.notEqual(f.service.cardState(memo).selection, selection);
+		});
+	}
+});
+
+test("取消拾星只修改原收藏关系，排队后 Daily 不可读也能完成", async t => {
+	const original = item(), other = { ...item("second"), memoTime: "11:00" };
+	const f = await fixture({ [DAILY]: anchoredBody, [FILE]: JSON.stringify(collection([original, other])) });
+	const memo = (await f.readSource()).observations[0]!;
+	await f.service.resolve(DAILY);
+	const selection = f.service.cardState(memo).selection;
+	assert.ok(selection);
+	const release = deferred(), entered = deferred();
+	const hold = f.store.run(async () => { entered.resolve(); await release.promise; });
+	await entered.promise;
+	const read = f.vault.read.bind(f.vault);
+	const reads = t.mock.method(f.vault, "read", (path: string) => {
+		if (path === DAILY) throw new Error("Daily is temporarily unavailable");
+		return read(path);
+	});
+	const unstar = f.service.unstar(memo, original.favoriteId, selection);
+	f.service.sourceChanged(DAILY, "change");
+	release.resolve();
+	await hold;
+	await unstar;
+	assert.deepEqual(f.favorites().items, [other]);
+	assert.equal(read(DAILY), anchoredBody);
+	assert.equal(reads.mock.calls.some(call => call.arguments[0] === DAILY), false);
+});
+
+test("unstar keeps the other confirmed bindings from the same Daily available during refresh", async () => {
+	const first = item(), second = { ...item("second"), memoTime: "11:00" };
+	const f = await fixture({ [DAILY]: anchoredBody, [FILE]: JSON.stringify(collection([first, second])) });
+	const [removed, kept] = (await f.readSource()).observations;
+	await f.service.resolve(DAILY);
+	assert.equal(f.service.cardState(kept!).favoriteId, second.favoriteId);
+
+	await f.service.unstar(removed!, first.favoriteId);
+	assert.deepEqual(f.favorites().items, [second]);
+	assert.equal(f.service.canRead(removed!), false);
+	assert.equal(f.service.canRead(kept!), true);
+	assert.equal(f.service.cardState(kept!).favoriteId, second.favoriteId);
+	f.service.sourceChanged(DAILY, "change");
+	assert.equal(f.service.canRead(kept!), false);
+});
+
+test("unstar checks the original favorite ID after a write error and keeps a newly starred ID", async t => {
+	for (const outcome of ["confirmed", "pending", "unchanged"] as const) {
+		await t.test(outcome, async () => {
+			const saved = collection([item()]);
+			const f = await fixture({ [DAILY]: anchoredBody, [FILE]: JSON.stringify(saved) });
+			await f.service.resolve(DAILY);
+			const memo = (await f.readSource()).observations[0]!;
+			const next = item();
+			const process = f.app.vault.process.bind(f.app.vault);
+			const write = t.mock.method(f.app.vault, "process", async (file: TFile, update: (content: string) => string) => {
+				await process(file, update);
+				if (outcome === "pending") f.vault.replace(FILE, JSON.stringify({ ...saved, items: [next] }));
+				if (outcome === "unchanged") f.vault.replace(FILE, JSON.stringify(saved));
+				throw new Error("write response unavailable");
+			});
+			const operation = f.service.unstar(memo, saved.items[0]!.favoriteId);
+			if (outcome === "confirmed") await operation;
+			else await assert.rejects(operation, /write could not be confirmed/u);
+			await f.drain();
+			assert.equal(write.mock.callCount(), 1);
+			assert.deepEqual(f.favorites().items, outcome === "confirmed" ? [] : outcome === "pending" ? [next] : saved.items);
+		});
+	}
+});
+
+test("a first star is recovered by read-only recheck when read-back is unavailable", async () => {
+	const f = await fixture();
+	const read = f.app.vault.read.bind(f.app.vault);
+	let blocked = true;
+	f.app.vault.read = file => file.path === FILE && blocked ? Promise.reject(new Error("readonly I/O failure")) : read(file);
+	await assert.rejects(f.service.star((await f.readSource()).observations[0]!), /write could not be confirmed/u);
+	assert.equal(f.localHint(), null);
+	assert.equal(f.favorites().items[0]?.blockId, (await f.readSource()).observations[0]?.existingBlockId);
+	blocked = false;
+	await f.drain();
+	assert.equal(f.service.persistedCount, 1);
+});
+
+test("a first star does not publish a stale Daily binding when the Daily changes after JSON creation", async t => {
+	for (const when of ["during read-back", "before the create event", "before the Daily change event"] as const) {
+		await t.test(when, async () => {
+			const f = await fixture({ [DAILY]: anchoredBody });
+			const memo = (await f.readSource()).observations[0]!;
+			const remaining = anchoredBody.replace("- 10:00 first #work ^first\n", "");
+			let changed = false;
+			const changeDaily = () => {
+				if (changed) return;
+				changed = true;
+				f.vault.replace(DAILY, remaining);
+				if (when !== "before the Daily change event") f.service.sourceChanged(DAILY, "change");
+			};
+			if (when !== "before the create event") {
+				const read = f.app.vault.read.bind(f.app.vault);
+				f.app.vault.read = async file => {
+					if (file.path === FILE) changeDaily();
+					return read(file);
+				};
+			} else {
+				f.app.vault.create = async (path, text) => {
+					const file = await f.rawCreate(path, text);
+					if (path === FILE) changeDaily();
+					return file;
+				};
+			}
+			await assert.rejects(f.service.star(memo), /Daily source changed/u);
+			assert.equal(f.vault.read(DAILY), remaining);
+			assert.deepEqual(f.favorites().items.map(record => record.blockId), ["first"]);
+			assert.equal(f.service.canRead(memo), false);
+			assert.equal(f.service.cardState(memo).favoriteId, undefined);
+			const latest = (await f.readSource()).observations[0]!;
+			assert.equal(f.service.cardState(latest).disabled, false);
+			f.service.dispose();
+		});
+	}
+});
+
+test("a confirmed Favorites move keeps Daily rename evidence across the folder change", async t => {
+	for (const scenario of ["before the folder changes", "after the folder changes", "an existing copy"] as const) {
+		await t.test(scenario, async () => {
+			const original = item();
+			const text = JSON.stringify(collection([original]));
+			const target = "Next/knomo-favorite.json", renamed = "Daily/2026-11-19.md";
+			const existing = scenario === "an existing copy";
+			const f = await fixture({ [DAILY]: anchoredBody, [FILE]: text, ...(existing ? { [target]: text } : {}) });
+			const oldSelection = f.store.select();
+			assert.ok(oldSelection);
+
+			const result = await f.store.relocate("Next", async () => {
+				if (scenario !== "after the folder changes") await renameDaily(f, renamed);
+				f.setFolder("Next");
+				if (scenario === "after the folder changes") await renameDaily(f, renamed);
+			});
+			assert.equal(result.error, undefined);
+			assert.notEqual(f.store.select(), oldSelection);
+			await f.service.resolve(renamed);
+			await f.drain();
+			assert.deepEqual(f.favorites(target).items, [{ ...original, sourcePath: existing ? DAILY : renamed }]);
+			assert.equal(f.vault.read(FILE), existing ? text : null);
+			f.service.dispose();
+		});
+	}
+});
+
+test("explicit relocation retains the source when the target already exists even with identical bytes", async () => {
+	const text = JSON.stringify(collection([item()]));
+	const target = "Next/knomo-favorite.json";
+	const f = await fixture({ [FILE]: text, [target]: text, "Other/knomo-favorite.json": "invalid" });
+	const result = await f.store.relocate("Next", async () => f.setFolder("Next"));
+	assert.equal(result.existing, true);
+	assert.equal(result.sourcePath, FILE);
+	assert.equal(f.store.getState().status, "ready");
+	assert.equal(f.vault.read(FILE), text);
+	assert.equal(f.vault.read(target), text);
+});
+
+test("relocation retains the source when the target changes during the final source read before its event arrives", async () => {
+	const text = JSON.stringify(collection([item()]));
+	const target = "Next/knomo-favorite.json";
+	const f = await fixture({ [FILE]: text });
+	const read = f.app.vault.read.bind(f.app.vault);
+	let saved = false;
+	f.app.vault.read = async file => {
+		if (saved && file.path === FILE) f.vault.replace(target, text + " ");
+		return read(file);
+	};
+	const result = await f.store.relocate("Next", async () => {
+		f.setFolder("Next");
+		saved = true;
+	});
+	assert.ok(result.error);
+	assert.equal(result.sourcePath, FILE);
+	assert.equal(f.vault.read(FILE), text);
+	assert.equal(f.vault.read(target), text + " ");
+});
+
+test("relocation reports incomplete if the copied target disappears or is replaced during source trash", async t => {
+	for (const replaced of [false, true]) {
+		await t.test(replaced ? "byte-identical replacement" : "removed", async () => {
+			const text = JSON.stringify(collection([item()]));
+			const target = "Next/knomo-favorite.json", renamed = "Daily/2026-11-19.md";
+			const f = await fixture({ [DAILY]: anchoredBody, [FILE]: text });
+			const { TFile } = await import("obsidian");
+			const trash = f.app.fileManager.trashFile.bind(f.app.fileManager);
+			f.app.fileManager.trashFile = async source => {
+				await Promise.resolve();
+				const copied = f.app.vault.getAbstractFileByPath(target);
+				assert.ok(copied instanceof TFile);
+				f.vault.remove(target);
+				f.store.fileChanged(target, "delete");
+				if (replaced) await f.app.vault.create(target, text);
+				await trash(source);
+			};
+			const result = await f.store.relocate("Next", async () => {
+				await renameDaily(f, renamed);
+				f.setFolder("Next");
+			});
+			assert.ok(result.error);
+			await f.service.resolve(renamed);
+			await f.drain();
+			assert.equal(f.vault.read(FILE), null);
+			assert.equal(f.vault.read(target), replaced ? text : null);
+			assert.equal(f.store.getState().path, target);
+			assert.equal(f.service.persistedCount, replaced ? 1 : 0);
+			f.service.dispose();
+		});
+	}
 });
 
 test("file and Daily can arrive in either order and a duplicate anchor revokes only the active binding", async () => {
@@ -358,7 +752,8 @@ test("a known rename into a location occupied by another favorite leaves both re
 	await f.drain();
 
 	const moved = (await f.readSource(target)).observations[0]!;
-	assert.deepEqual(f.service.cardState(moved), { disabled: true, favoriteId: undefined });
+	assert.equal(f.service.cardState(moved).disabled, true);
+	assert.equal(f.service.cardState(moved).favoriteId, undefined);
 	await assert.rejects(f.service.unstar(moved, old.favoriteId));
 	await assert.rejects(f.service.star(moved));
 	assert.deepEqual(f.favorites(), saved);
@@ -412,8 +807,10 @@ test("a matching Trash delete and restore transfer a favorite to the new Daily w
 		await entered.promise;
 		const reloading = scenario === "reloading" || scenario === "cancelled-during-reload";
 		if (reloading) {
+			const selection = f.store.select();
 			f.store.fileChanged(FILE);
-			assert.equal(f.service.status, "loading");
+			assert.ok(selection);
+			assert.equal(f.store.select(), selection);
 		}
 		const replacement = scenario === "cancelled-during-reload" ? { ...original, favoriteId: randomUUID() } : original;
 		let deleted;
@@ -493,6 +890,40 @@ test("Favorites query keeps same-revision candidates, combines search and tags, 
 	assert.equal(stale.items.length, 0);
 	assert.equal(stale.favoriteProgress.waiting, 1);
 	catalog.close();
+});
+
+test("a Catalog date read failure keeps the storage-unavailable result after a healthy metadata read", async t => {
+	const f = await fixture({ [DAILY]: anchoredBody, [FILE]: JSON.stringify(collection([item()])) });
+	const { IndexedDbMemoCatalogStore } = await import("../src/services/IndexedDbMemoCatalogStore");
+	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
+	const { CatalogReadService } = await import("../src/services/CatalogReadService");
+	const { queryFavorites } = await import("../src/services/FavoriteQuery");
+	const catalog = new MemoCatalogService(new IndexedDbMemoCatalogStore("favorites-read-failure", { factory: new IDBFactory(), keyRange: IDBKeyRange }));
+	const read = new CatalogReadService({ catalog });
+	try {
+		const source = await f.readSource();
+		await catalog.replaceFile({ ...source, blockAnchors: { ...source.blockAnchors }, inventory: {
+			sourcePath: DAILY, logicalDate: DATE, mtime: 1, size: anchoredBody.length,
+		}, parserVersion: 1, settingsFingerprint: "test", auditedAt: 1 });
+		await catalog.getStore().setCoverage({ kind: "complete", coveredFromDate: DATE, pendingFileCount: 0, coveredFileCount: 1, totalFileCount: 1 });
+		const before = await queryFavorites(read, f.service, { limit: 25 });
+		assert.equal(before.items.length, 1);
+		assert.ok(before.catalogRevision > 0);
+		const query = catalog.query.bind(catalog);
+		t.mock.method(catalog, "query", async (request: Parameters<typeof query>[0], signal?: AbortSignal) => {
+			if (request.fromDate === DATE) throw new Error("Catalog date read failed");
+			return query(request, signal);
+		});
+		const result = await queryFavorites(read, f.service, { limit: 25 });
+		assert.equal(result.readState, "storage_unavailable");
+		assert.deepEqual(result.items, []);
+		assert.equal(result.nextCursor, null);
+		assert.equal(result.favoriteProgress.persisted, 1);
+	} finally {
+		read.relations.dispose();
+		catalog.close();
+		f.service.dispose();
+	}
 });
 
 test("记录统计按当前 Daily 日期计算任务 Memo 与收藏，覆盖跨年周、闰日和未归期收藏", { timeout: 10000 }, async t => {

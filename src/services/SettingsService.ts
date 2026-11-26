@@ -188,7 +188,7 @@ export class SettingsService {
 	async saveSettings(settings: KnomoSettings): Promise<KnomoSettings> {
 		if (settings.monthlyMemoFolder !== this.settings.monthlyMemoFolder) {
 			const result = await this.migrateMonthlyMemoFolder(settings.monthlyMemoFolder, settings);
-			if (result.favoriteError) throw new Error("Monthly folder saved; Favorites relocation incomplete: " + result.favoriteError);
+			if (result.favorite?.error) throw new Error("Monthly folder saved; Favorites relocation incomplete: " + result.favorite.error);
 			if (result.trashError) throw new Error(`Monthly folder saved; Trash relocation incomplete: ${result.trashError}`);
 			return this.getSettings();
 		}
@@ -198,7 +198,7 @@ export class SettingsService {
 	async updateSettings(patch: Partial<KnomoSettings>): Promise<KnomoSettings> {
 		if (patch.monthlyMemoFolder !== undefined && patch.monthlyMemoFolder !== this.settings.monthlyMemoFolder) {
 			const result = await this.migrateMonthlyMemoFolder(patch.monthlyMemoFolder, patch);
-			if (result.favoriteError) throw new Error("Monthly folder saved; Favorites relocation incomplete: " + result.favoriteError);
+			if (result.favorite?.error) throw new Error("Monthly folder saved; Favorites relocation incomplete: " + result.favorite.error);
 			if (result.trashError) throw new Error(`Monthly folder saved; Trash relocation incomplete: ${result.trashError}`);
 			return this.getSettings();
 		}

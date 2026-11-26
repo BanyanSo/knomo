@@ -23,9 +23,8 @@ export async function queryFavorites(
 		|| cursor.catalogRevision !== metadata.catalogRevision)) {
 		return { ...metadata, invalidated: true, favoriteProgress: progress };
 	}
-	if (favorites.status !== "ready" || !progress.persisted) return { ...metadata, favoriteProgress: progress };
-	if (metadata.readState === "storage_unavailable") {
-		return { ...metadata, favoriteProgress: { ...progress, waiting: progress.persisted } };
+	if (favorites.status !== "ready" || !progress.persisted || metadata.readState === "storage_unavailable") {
+		return { ...metadata, favoriteProgress: progress };
 	}
 
 	const { dates, undated } = groupFavoriteDates(favorites, request);
@@ -54,6 +53,9 @@ export async function queryFavorites(
 			limit: limit - items.length, cursor: continuing ? request.cursor : null,
 		}, signal);
 		check();
+		if (page.readState === "storage_unavailable") {
+			return { ...page, items: [], nextCursor: null, favoriteProgress: progress };
+		}
 		if (page.invalidated || page.catalogRevision !== metadata.catalogRevision || page.items.some(item => {
 			const handle = expected.get(item.observation.observationKey);
 			return !handle || !sameObservationHandle(handle, item.observationHandle);
@@ -98,7 +100,7 @@ export async function countFavorites(service: CatalogReadService, favorites: Fav
 function checkFavoriteRevision(favorites: FavoriteService, version: number, signal?: AbortSignal): () => void {
 	return () => {
 		signal?.throwIfAborted();
-		if (version !== favorites.revision) throw new CatalogDiscoveryInvalidatedError();
+		if (favorites.isCurrent?.() === false || version !== favorites.revision) throw new CatalogDiscoveryInvalidatedError();
 	};
 }
 

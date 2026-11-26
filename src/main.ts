@@ -3,7 +3,7 @@ import { FavoriteService } from "./services/FavoriteService";
 import type { DailyAnchorSource } from "./services/DailyMemoAnchor";
 import { initializeCatalogRuntime } from "./services/CatalogStartup";
 import { getLanguage, Notice, Platform, Plugin, TFile, TFolder, Vault, View } from "obsidian";
-import type { TAbstractFile, WorkspaceLeaf } from "obsidian";
+import type { WorkspaceLeaf } from "obsidian";
 
 import { KNOMO_VIEW_TYPE } from "./constants";
 import { AttachmentService } from "./services/AttachmentService";
@@ -389,7 +389,8 @@ export default class KnomoPlugin extends Plugin {
 				const date = parseDailyNoteDateFromPath(source.path, getEffectiveDailyConfig());
 				return date !== null && formatDatePart(date) === source.logicalDate;
 			},
-			createBlockReference: (observation: import("./types/catalog").ObservationHandle) => markdownMutationService.createBlockReference({ observation, sourcePath: observation.sourcePath }),
+			createBlockReference: (observation: import("./types/catalog").ObservationHandle, validateSelection?: () => void) =>
+				markdownMutationService.createBlockReference({ observation, sourcePath: observation.sourcePath, validateSelection }),
 		};
 		const favoriteStore = new FavoriteStore(this.app, getTrashFolder, () => this.app.workspace.layoutReady && !lowPriorityWorkQueue.signal.aborted);
 		this.settingsService.setFavoriteStore(favoriteStore);
@@ -407,12 +408,17 @@ export default class KnomoPlugin extends Plugin {
 		}, runDailyMutation);
 		this.register(() => this.favoriteService?.dispose());
 		this.register(this.memoCatalogService.onChange(path => this.favoriteService?.catalogChanged(path)));
-		const favoriteFileChanged = (file: TAbstractFile, oldPath?: string) =>
-			favoriteStore.fileChanged(file.path, oldPath, file instanceof TFolder ? file : undefined);
-		this.registerEvent(this.app.vault.on("create", favoriteFileChanged));
+		this.registerEvent(this.app.vault.on("create", file => favoriteStore.fileChanged(file.path, "create")));
 		this.registerEvent(this.app.vault.on("modify", file => favoriteStore.fileChanged(file.path)));
-		this.registerEvent(this.app.vault.on("delete", favoriteFileChanged));
-		this.registerEvent(this.app.vault.on("rename", favoriteFileChanged));
+		this.registerEvent(this.app.vault.on("delete", file => favoriteStore.fileChanged(file.path, "delete")));
+		this.registerEvent(this.app.vault.on("rename", (file, oldPath) => favoriteStore.fileChanged(file.path, "rename", oldPath)));
+		let favoriteConfiguration = trashConfiguration;
+		this.register(this.settingsService.onChanged(() => {
+			const next = JSON.stringify([this.settingsService.getLoadStatus(), this.settingsService.getSettings().monthlyMemoFolder]);
+			if (next === favoriteConfiguration) return;
+			favoriteConfiguration = next;
+			favoriteStore.configurationChanged();
+		}));
 		this.app.workspace.onLayoutReady(() => {
 			if (lowPriorityWorkQueue.signal.aborted) return;
 			void lowPriorityWorkQueue.run(FAVORITES_STARTUP_WORK_PRIORITY, () => this.favoriteService!.retry(false)).catch(error => {
@@ -452,7 +458,6 @@ export default class KnomoPlugin extends Plugin {
 				}
 				const nextTrashConfiguration = JSON.stringify([this.settingsService.getLoadStatus(), this.settingsService.getSettings().monthlyMemoFolder]);
 				trashStore.invalidateConfiguration(nextTrashConfiguration !== trashConfiguration);
-				if (nextTrashConfiguration !== trashConfiguration) favoriteStore.configurationChanged();
 				trashConfiguration = nextTrashConfiguration;
 				if (knomoCurrentConfigService.getStatus() !== "ready") await knomoCurrentConfigService.initialize();
 				if (lowPriorityWorkQueue.signal.aborted) return;
@@ -898,6 +903,7 @@ export default class KnomoPlugin extends Plugin {
 			failed: 0,
 			errors: [],
 		});
+		void this.favoriteService?.retry().catch(error => logContinuationFailure("view", "favorites-refresh", error));
 		this.manualRefreshPromise = refresh
 			.then(async (result) => {
 				await this.refreshOpenViews();

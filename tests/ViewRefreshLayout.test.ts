@@ -308,7 +308,8 @@ test("拾星集重读时保持当前卡片与图片，移除当前卡后保留�
 		for (const mobile of [false, true]) {
 			const result = await h.page.evaluate(mobile => window.refreshFixture.favoriteRefreshGeometry(mobile), mobile);
 			const evidence = JSON.stringify({ mobile, ...result });
-			assert.ok(result.retained && result.paused && result.interactiveAgain && result.sameImage, evidence);
+			assert.ok(result.retained && result.actionsAvailable && result.neighborInteractive && result.sameImage, evidence);
+			assert.equal(result.countUnconfirmed, true, evidence);
 			assert.ok(result.start > 0, evidence);
 			assert.ok(Math.abs(result.waitingScroll - result.start) <= 1, evidence);
 			assert.equal(result.count, 23, evidence);

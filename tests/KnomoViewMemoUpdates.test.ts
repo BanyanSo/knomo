@@ -2417,7 +2417,7 @@ test("拾星重读期间保留卡片节点，取消当前卡片后接续相邻�
 		assert.equal(view.getCurrentCardFlowPresentation().type, "items");
 		dom.render();
 		assert.deepEqual(Array.from(dom.root.querySelectorAll(".knomo-card")), cards);
-		assert.equal(dom.findMemo(previous[0]!.id), null);
+		assert.equal(dom.findMemo(previous[0]!.id), previous[0]);
 		await view.loadFavorites();
 		assert.equal(view.favoriteWindow.memos.length, 3);
 

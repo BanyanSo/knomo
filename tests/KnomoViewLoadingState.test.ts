@@ -96,11 +96,11 @@ test("两端真实空库在首次结果确认后显示空态，不停留在加�
 	}
 });
 
-test("拾星集延迟显示加载提示，来源异常按实际卡片区分空态和列表提示", async () => {
+test("拾星集在确认零条后使用普通空态，文件和来源异常分别提示", async () => {
 	for (const mobile of [false, true]) {
 		const h = await createLoadingHarness(mobile);
 		try {
-			const favoriteService = { status: "loading", revision: 1, cardState: () => ({ favoriteId: "star" }) };
+			const favoriteService = { status: "loading", revision: 1, persistedCount: 0, cardState: () => ({ favoriteId: "star" }) };
 			Object.assign(h.view, { favoriteService, getCatalogQueryFingerprint: () => "favorites-query" });
 			Reflect.deleteProperty(h.view, "renderHistoryLoadMore");
 			h.view.viewStateController.activeNav = "favorites";
@@ -118,6 +118,24 @@ test("拾星集延迟显示加载提示，来源异常按实际卡片区分空�
 			assert.equal(h.root.querySelector(".knomo-empty-state[aria-live='polite']"), announcement);
 
 			favoriteService.status = "ready";
+			const assertEmpty = () => {
+				h.view.renderCardFlow();
+				assert.equal(h.title(), t("favorite.empty.title"));
+				assert.equal(h.root.querySelector(".knomo-empty-description")?.textContent, t("favorite.empty.description"));
+				assert.equal(h.root.querySelector(".knomo-card-flow [data-action='refresh']"), null);
+			};
+			assertEmpty();
+			h.view.favoriteWindow = { key: "favorites-query", version: 1, memos: [], cursor: null,
+				progress: { persisted: 0, located: 0, matched: 0, waiting: 0, missing: 0 } };
+			assertEmpty();
+
+			favoriteService.status = "error";
+			h.view.renderCardFlow();
+			assert.equal(h.title(), t("favorite.error.title"));
+			assert.equal(h.root.querySelector(".knomo-card-flow [data-action='refresh']"), null);
+
+			favoriteService.status = "ready";
+			favoriteService.persistedCount = 2;
 			const progress = { persisted: 2, located: 1, matched: 0, waiting: 0, missing: 1 };
 			const window = h.view.favoriteWindow = { key: "favorites-query", version: 1, memos: [] as MemoViewItem[],
 				cursor: null as import("../src/types/catalogView").CatalogFeatureCursor | null, progress };
@@ -132,6 +150,12 @@ test("拾星集延迟显示加载提示，来源异常按实际卡片区分空�
 			h.view.renderCardFlow();
 			assert.equal(h.cards().length, 1);
 			assert.equal(h.root.querySelector(".knomo-list-summary:not(.knomo-result-summary)")?.textContent, t("favorite.partial.title"));
+			h.view.favoriteQueryError = true;
+			h.view.renderCardFlow();
+			assert.equal(h.cards().length, 1);
+			assert.equal(h.view.hasCurrentFavoriteWindow(), false);
+			assert.equal(h.view.getFavoriteResultCount(), null);
+			h.view.favoriteQueryError = false;
 
 			window.memos = [];
 			window.progress = { ...progress, matched: 0, missing: 0 };
@@ -159,6 +183,41 @@ test("拾星集延迟显示加载提示，来源异常按实际卡片区分空�
 			}));
 		} finally { h.close(); }
 	}
+});
+
+test("拾星集翻页遇到索引不可用时保留普通卡片操作，暂停续页和计数", async () => {
+	const h = await createLoadingHarness(false);
+	try {
+		const { getCatalogQueryKey } = await import("../src/services/SearchMatching");
+		const filter = {};
+		const key = getCatalogQueryKey(filter);
+		const progress = { persisted: 1, located: 1, matched: 1, waiting: 0, missing: 0 };
+		const previous = { key, version: 1, identity: 1, memos: [createReferenceMemo()], pagesRead: 1, progress,
+			cursor: { catalog: null, favorites: { date: "2026-01-01", version: 1, catalogRevision: 7, filter: key, progress } },
+			count: { value: 1 } };
+		Object.assign(h.view, {
+			popupState: { activeMenuMemoId: null },
+			favoriteService: { status: "ready", identity: 1, revision: 1, persistedCount: 1,
+				cardState: () => ({ favoriteId: "star" }), canRead: () => true },
+			favoriteWindow: previous, buildCatalogActiveQuery: () => filter,
+			catalogReadService: { query: async () => ({ catalogRevision: 0, invalidated: true, readState: "storage_unavailable",
+				items: [], nextCursor: null }) },
+			prepareCatalogResultAcceptance: () => () => undefined,
+		});
+		h.view.viewStateController.activeNav = "favorites";
+		h.view.renderCardFlow();
+		assert.equal(h.view.getFavoriteResultCount(), 1);
+		assert.equal(await h.view.loadFavorites(true), false);
+		assert.equal(h.view.favoriteWindow, previous);
+		assert.equal(h.cards().length, 1);
+		assert.equal(h.root.querySelector(".knomo-card")?.hasAttribute("inert"), false);
+		assert.equal(h.view.findMemoById(previous.memos[0]!.id), previous.memos[0]);
+		assert.equal(h.view.hasCurrentFavoriteWindow(), false);
+		assert.equal(h.view.getFavoriteResultCount(), null);
+		assert.equal(h.view.canLoadOlderMemoPeriods(), false);
+		assert.equal(h.root.querySelector(".knomo-list-summary:not(.knomo-result-summary)")?.textContent, t("favorite.error.title"));
+		assert.equal(h.root.querySelector(".knomo-card-flow [data-action='refresh']"), null);
+	} finally { h.close(); }
 });
 
 test("两端首次读取失败显示错误，重绘不遮盖错误，重试成功后显示内容", async () => {

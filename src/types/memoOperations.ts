@@ -34,6 +34,7 @@ export interface MarkdownTaskInput {
 export interface MarkdownBlockReferenceInput {
 	observation: ObservationHandle;
 	sourcePath: string;
+	validateSelection?: () => void;
 }
 
 export interface MarkdownMutationService {

@@ -3,12 +3,21 @@ import type { FavoriteService } from "../services/FavoriteService";
 import type { FavoriteQueryProgress } from "../types/favorite";
 
 export function getFavoriteFeedback(
-	status: FavoriteService["status"], progress: FavoriteQueryProgress | undefined, hasResults: boolean, hasMore: boolean,
+	favorites: FavoriteService | null, progress: FavoriteQueryProgress | undefined, hasResults: boolean, hasMore: boolean,
+	queryFailed = false,
 ): { title: string; description: string; loading?: true } | null {
-	if (status === "error") return { title: t("favorite.error.title"), description: t("favorite.error.description") };
-	if (status === "conflict") return { title: t("favorite.conflict.title"), description: t("favorite.conflict.description") };
+	const status = favorites?.status ?? "loading";
+	if (status === "ready" && favorites?.persistedCount === 0) {
+		return { title: t("favorite.empty.title"), description: t("favorite.empty.description") };
+	}
+	if (status === "error" || queryFailed) {
+		const path = favorites?.store?.getState().path;
+		return {
+			title: t("favorite.error.title"),
+			description: path ? t("favorite.currentPath", { path }) : "",
+		};
+	}
 	if (status === "loading" || !progress) return { title: t("favorite.loading.title"), description: "", loading: true };
-	if (!progress.persisted) return { title: t("favorite.empty.title"), description: t("favorite.empty.description") };
 	if (!hasResults && hasMore) return { title: t("favorite.more.title"), description: "" };
 	if (progress.waiting || progress.missing) return hasResults
 		? { title: t("favorite.partial.title"), description: "" }

@@ -1,4 +1,5 @@
-import { FavoriteSelectionChangedError, type FavoriteCardState, type FavoriteService } from "../services/FavoriteService";
+import type { FavoriteCardState, FavoriteService } from "../services/FavoriteService";
+import { FavoriteSelectionChangedError, FavoriteUnavailableError, type FavoriteSelection } from "../services/FavoriteStore";
 import { countFavorites, queryFavorites } from "../services/FavoriteQuery";
 import type { FavoriteQueryProgress } from "../types/favorite";
 import { DailyAnchorChangedError, DailyAnchorNotSavedError, DailyAnchorSourceUnlocatedError } from "../services/DailyMemoAnchor";
@@ -449,7 +450,7 @@ export class KnomoView extends ItemView {
 	private catalogDesktopQueryFingerprint: string | null = null;
 	private hasCommittedCatalogDesktopQuery = false;
 	private favoriteWindow?: {
-		key: string; version: number; memos: MemoRecord[]; cursor: CatalogFeatureCursor | null; progress: FavoriteQueryProgress; pagesRead: number;
+		key: string; version: number; identity?: FavoriteSelection; memos: MemoRecord[]; cursor: CatalogFeatureCursor | null; progress: FavoriteQueryProgress; pagesRead: number;
 		count?: { value: number | null; request?: AbortController };
 		waiting?: FavoriteQueryProgress;
 	};
@@ -1017,13 +1018,15 @@ export class KnomoView extends ItemView {
 					const status = this.favoriteService.status;
 					const progress = result.accepted ? this.mobileFavoriteProgress : undefined;
 					const hasMore = this.mobileFavoriteHasMore;
-					const feedback = getFavoriteFeedback(status, progress, result.hasMemos, hasMore);
+					const feedback = getFavoriteFeedback(this.favoriteService, progress, result.hasMemos, hasMore);
+					const headers: CardFlowHeader[] = feedback && !feedback.loading
+						? [{ type: "summary", text: `${feedback.title} ${feedback.description}`.trim(), feedback: true }] : [];
 					return {
-						headers: feedback && !feedback.loading ? [{ type: "summary", text: `${feedback.title} ${feedback.description}`.trim(), feedback: true }] : [],
+						headers,
 						loadingTitle: feedback?.loading ? feedback.title : undefined,
 						complete: status === "ready" && progress !== undefined && progress.waiting === 0 && progress.missing === 0
 							&& (result.hasMemos || !hasMore),
-						blocked: status === "error" || status === "conflict",
+						blocked: status === "error",
 					};
 				}
 				return ({
@@ -1066,7 +1069,9 @@ export class KnomoView extends ItemView {
 				this.getRenderScope().registerDomEvent(target, type, listener);
 			},
 			createHiddenText: (container, name, text) => this.createHiddenText(container, name, text),
-			filterMemos: (memos, filter) => filterCatalogMemos(this.getMobileSearchCollection() === "favorites" && this.hasFavoriteStoreError() ? [] : memos, filter),
+			filterMemos: (memos, filter) => filterCatalogMemos(this.getMobileSearchCollection() === "favorites"
+				&& this.mobileSearchController?.hasCurrentFavoriteResults?.() === false
+				? memos.filter(memo => this.canReadFavorite(memo)) : memos, filter),
 			renderMemoCard: (container, memo, generation, index, reusedImagesEl, handoff) => {
 				return this.renderMemoCardInContainer(container, memo, generation, index, true, false, "mobile-search", null, reusedImagesEl, undefined, handoff);
 			},
@@ -1079,7 +1084,7 @@ export class KnomoView extends ItemView {
 			retainCard: (card, memo) => {
 				this.memoMarkdownRenderer.retainCard(card, memo);
 				this.relationCards?.observe(card, memo);
-				this.syncFavoriteCard(card, memo, this.getMobileSearchCollection() === "favorites");
+				if (this.favoriteService) syncMemoCardFavorite(card, this.getMemoFavoriteState(memo));
 			},
 			clearImages: (surface) => this.cardImageLoadQueue.clear(surface),
 			bindImageRoot: (root) => this.cardImageLoadQueue.bindSurface("mobile-search", root),
@@ -3187,7 +3192,7 @@ export class KnomoView extends ItemView {
 			&& !!this.catalogCoverage && isQueryCovered(this.catalogCoverage, result.filter)
 			&& !hasCatalogReadBlocker(this.catalogStatus, this.catalogCoverage)
 			&& !this.confirmedDailyMemos?.affectsQueryMembership
-			&& (this.activeNav !== "favorites" || (!!this.getCurrentFavoriteWindow() && !this.getCurrentFavoriteWindow()?.waiting && !this.favoriteQueryError));
+			&& (this.activeNav !== "favorites" || this.hasCurrentFavoriteWindow());
 	}
 
 	private catalogRefreshWindow: (CatalogRefreshWindow & { key: string }) | null = null;
@@ -5082,15 +5087,17 @@ export class KnomoView extends ItemView {
 
 	private handleFavoritesChanged(refresh: boolean, paths?: readonly string[]): void {
 		if (this.trashViewClosed) return;
+		if (this.favoriteWindow && this.favoriteWindow.identity !== this.favoriteService?.identity) {
+			this.cancelFavoriteRequest();
+			this.favoriteWindow = undefined;
+		}
+		if (refresh) this.favoriteQueryError = false;
 		const desktopSelection = this.desktopFavoriteSelection;
 		if (desktopSelection) {
 			const current = this.getMemoFavoriteState(desktopSelection.memo);
 			if (!desktopSelection.card.isConnected || current?.favoriteId !== desktopSelection.state.favoriteId
+				|| current?.selection !== desktopSelection.state.selection
 				|| current?.disabled !== desktopSelection.state.disabled) this.closeCardMenu();
-		}
-		if (this.mobileMenuController?.kind === "card" && this.activeMenuMemoId !== null) {
-			const openMenuMemo = this.findMemoById(this.activeMenuMemoId, this.mobileSearchPageOpen ? "mobile-search" : undefined);
-			if (!openMenuMemo || this.getMemoFavoriteState(openMenuMemo)?.disabled) this.closeCardMenu();
 		}
 		this.queueFavoriteRefresh(refresh, paths);
 	}
@@ -5112,7 +5119,7 @@ export class KnomoView extends ItemView {
 			this.favoriteRefresh = undefined;
 			if (this.trashViewClosed) return;
 			this.syncFavoriteCards(next.paths);
-			if (!next.refreshList || (this.activeNav !== "favorites" && this.activeNav !== "record-stats")) return;
+			if (!next.refreshList) return;
 			if (this.isPresentationHidden()) { this.pendingViewRefresh ??= false; return; }
 			if (this.mobileSearchPageOpen && this.getMobileSearchCollection() === "favorites") {
 				void this.mobileSearchController.refreshAppliedResults();
@@ -5122,61 +5129,51 @@ export class KnomoView extends ItemView {
 				if (this.isRecordStatsPageVisible()) this.renderRecordStatsPage(true);
 				return;
 			}
-			this.renderCardFlow();
-			void this.loadFavorites();
+			if (this.activeNav === "favorites") {
+				this.renderCardFlow();
+				void this.loadFavorites();
+			}
 		});
 		this.favoriteRefresh = next;
 	}
 
 	private syncFavoriteCards(paths?: ReadonlySet<string>): void {
-		const sync = (card: HTMLElement, memo: MemoRecord | null | undefined, inCollection: boolean) => {
+		if (!this.favoriteService) return;
+		const sync = (card: HTMLElement, memo: MemoRecord | null | undefined) => {
 			if (!memo?.catalog || (paths && !paths.has(memo.dailyRef.path))) return;
 			this.favoriteService?.checkVisible(memo.dailyRef.path);
-			this.syncFavoriteCard(card, memo, inCollection);
+			syncMemoCardFavorite(card, this.getMemoFavoriteState(memo));
 		};
-		const inCollection = this.activeNav === "favorites";
 		for (const card of this.cardFlowEl?.findAll(".knomo-card") ?? []) {
 			const key = card.getAttr("data-memo-render-key");
-			if (key) sync(card, this.renderedCardMemos.get(key), inCollection);
+			if (key) sync(card, this.renderedCardMemos.get(key));
 		}
-		this.mobileSearchController?.forEachRenderedCard((card, memo) => sync(card, memo, this.getMobileSearchCollection() === "favorites"));
+		this.mobileSearchController?.forEachRenderedCard(sync);
 		for (const card of this.relationsPage?.el?.findAll(".knomo-card") ?? []) {
 			const id = card.getAttr("data-memo-id");
-			if (id) sync(card, this.relationsPage?.findMemo(id), false);
+			if (id) sync(card, this.relationsPage?.findMemo(id));
 		}
-	}
-
-	private syncFavoriteCard(card: HTMLElement, memo: MemoRecord, inCollection: boolean): void {
-		if (!this.favoriteService) return;
-		const state = this.getMemoFavoriteState(memo);
-		// 已接纳的旧结果可供阅读。绑定未确认时，原节点暂停交互。
-		const marker = "data-knomo-favorite-pending";
-		if (inCollection && !state?.favoriteId) {
-			if (!card.hasAttribute("inert")) {
-				card.setAttribute(marker, "");
-				card.setAttribute("inert", "");
-			}
-			return;
-		}
-		if (card.hasAttribute(marker)) {
-			card.removeAttribute(marker);
-			card.removeAttribute("inert");
-		}
-		syncMemoCardFavorite(card, state);
 	}
 
 	private getCurrentFavoriteWindow() {
 		const current = this.favoriteWindow;
-		return current?.key === this.getCatalogQueryFingerprint(true) ? current : undefined;
+		return this.favoriteService?.isCurrent?.() !== false && current?.identity === this.favoriteService?.identity
+			&& current?.key === this.getCatalogQueryFingerprint(true) ? current : undefined;
 	}
 
 	private getVisibleFavorites(): MemoRecord[] {
-		return this.hasFavoriteStoreError() ? [] : this.getCurrentFavoriteWindow()?.memos ?? [];
+		const window = this.getCurrentFavoriteWindow();
+		return !window ? [] : this.hasCurrentFavoriteWindow() ? window.memos : window.memos.filter(memo => this.canReadFavorite(memo));
 	}
 
-	private hasFavoriteStoreError(): boolean {
-		const status = this.favoriteService?.status;
-		return status === "error" || status === "conflict";
+	private hasCurrentFavoriteWindow(): boolean {
+		const window = this.getCurrentFavoriteWindow();
+		return this.favoriteService?.status === "ready" && !!window && window.version === this.favoriteService.revision && !window.waiting
+			&& !this.favoriteQueryError;
+	}
+
+	private canReadFavorite(memo: MemoRecord): boolean {
+		return !!memo.catalog && !this.isDailyMemoRevoked(memo) && this.favoriteService?.canRead?.(memo.catalog.observationHandle) !== false;
 	}
 
 	private cancelFavoriteRequest(): void {
@@ -5190,7 +5187,7 @@ export class KnomoView extends ItemView {
 	private async loadFavorites(append = false, retries = 2): Promise<boolean> {
 		const service = this.favoriteService;
 		if (!service || this.activeNav !== "favorites" || this.trashViewClosed || this.isPresentationHidden() || this.mobileSearchPageOpen) return false;
-		if (service.status === "loading") {
+		if (service.isCurrent?.() === false || service.status !== "ready") {
 			this.cancelFavoriteRequest();
 			return true;
 		}
@@ -5200,7 +5197,7 @@ export class KnomoView extends ItemView {
 		const session = this.viewStateController.search;
 		const draftVersion = session.version;
 		const previous = this.getCurrentFavoriteWindow();
-		if (append && (!previous?.cursor || previous.version !== version || previous.waiting || this.favoriteRequest)) return false;
+		if (append && (!previous?.cursor || !this.hasCurrentFavoriteWindow() || this.favoriteRequest)) return false;
 		const pending = this.favoriteRequest;
 		if (!append && pending && !pending.append && pending.key === key && pending.version === version
 			&& pending.draftVersion === draftVersion) return true;
@@ -5209,9 +5206,9 @@ export class KnomoView extends ItemView {
 		const request = this.favoriteRequest = { controller, key, version, append, draftVersion };
 		const acceptSource = this.prepareCatalogResultAcceptance();
 		const current = () => !controller.signal.aborted && !this.trashViewClosed && this.activeNav === "favorites"
-			&& !this.mobileSearchPageOpen && key === this.getCatalogQueryFingerprint(true) && version === service.revision && draftVersion === session.version;
+			&& !this.mobileSearchPageOpen && key === this.getCatalogQueryFingerprint(true) && service.isCurrent?.() !== false
+			&& version === service.revision && draftVersion === session.version;
 		session.beginRequest();
-		this.favoriteQueryError = false;
 		try {
 			let cursor = append ? previous?.cursor : null;
 			const memos = append ? [...previous!.memos] : [];
@@ -5222,6 +5219,7 @@ export class KnomoView extends ItemView {
 			do {
 				page = await queryFavorites(this.catalogReadService, service, { ...filter, limit: CATALOG_PAGE_SIZE, cursor }, controller.signal);
 				if (!current() || !page.favoriteProgress) return false;
+				if (page.readState === "storage_unavailable" && page.favoriteProgress.persisted) throw new Error("Favorites query storage unavailable.");
 				if (page.invalidated) throw new CatalogDiscoveryInvalidatedError();
 				memos.push(...page.items.map(toCatalogMemoView));
 				cursor = page.nextCursor;
@@ -5229,6 +5227,7 @@ export class KnomoView extends ItemView {
 			} while (cursor && pages < pageBudget && memos.length < target);
 			if (!append && previous?.memos.length && page.favoriteProgress.waiting > 0) {
 				// 索引和 Daily 尚未对齐时，部分结果不能把已读窗口缩短。
+				this.favoriteQueryError = false;
 				this.favoriteWindow = { ...previous, waiting: page.favoriteProgress };
 				return true;
 			}
@@ -5239,7 +5238,8 @@ export class KnomoView extends ItemView {
 				this.pageRefreshError = null;
 				this.syncPageFeedback();
 			} else acceptSource(false);
-			this.favoriteWindow = { key, version, memos, cursor, progress: page.favoriteProgress,
+			this.favoriteQueryError = false;
+			this.favoriteWindow = { key, version, identity: service.identity, memos, cursor, progress: page.favoriteProgress,
 				pagesRead: (append ? previous!.pagesRead : 0) + pages, count: append ? previous?.count : undefined };
 			this.commitDesktopSearchResult(filter, page.catalogRevision, catalogCoverageKey(page.coverage), today);
 			if (!append && cursor && !page.favoriteProgress.waiting && !page.favoriteProgress.missing) {
@@ -5247,7 +5247,7 @@ export class KnomoView extends ItemView {
 				const count: { value: number | null; request?: AbortController } = { value: null, request: controller };
 				this.favoriteWindow.count = count;
 				void countFavorites(this.catalogReadService, service, filter, page, controller.signal).then(value => {
-					if (!controller.signal.aborted) count.value = value;
+					if (!controller.signal.aborted && current()) count.value = value;
 				}).catch(error => {
 					if (!controller.signal.aborted && !(error instanceof CatalogDiscoveryInvalidatedError)) logContinuationFailure("view", "favorites-count", error);
 				}).finally(() => {
@@ -5279,9 +5279,7 @@ export class KnomoView extends ItemView {
 		const window = this.getCurrentFavoriteWindow();
 		const memos = this.getVisibleFavorites();
 		const progress = window?.waiting ?? (window?.version === this.favoriteService?.revision ? window?.progress : undefined);
-		const status = this.favoriteService?.status ?? "loading";
-		const feedback = getFavoriteFeedback(status === "ready" && this.favoriteQueryError ? "error" : status,
-			progress, memos.length > 0, !!window?.cursor);
+		const feedback = getFavoriteFeedback(this.favoriteService, progress, memos.length > 0, !!window?.cursor, this.favoriteQueryError);
 		const count = this.getFavoriteResultCount();
 		const pending = !!feedback?.loading || (progress !== undefined && window?.count?.request !== undefined && !this.favoriteQueryError);
 		const copy = getRegularFilterCopy({
@@ -5289,16 +5287,18 @@ export class KnomoView extends ItemView {
 			searchQuery: this.searchQuery, searchDateFilter: this.searchDateFilter,
 		}, count, pending, window ? this.viewStateController.search.result : null, this.canApplySearchDateAction());
 		const headers: CardFlowHeader[] = copy ? [{ type: "result-summary", summary: copy.summary }] : [];
-		if (memos.length === 0 && feedback) return { type: "empty", ...feedback, headers };
-		if (feedback && !feedback.loading) headers.push({ type: "summary", text: `${feedback.title} ${feedback.description}`.trim(), feedback: true });
+		if (memos.length === 0 && feedback) return { type: "empty", title: feedback.title, description: feedback.description,
+			loading: feedback.loading, headers };
+		if (feedback && !feedback.loading) {
+			headers.push({ type: "summary", text: `${feedback.title} ${feedback.description}`.trim(), feedback: true });
+		}
 		return { type: "items", mode: "memo", headers, memos };
 	}
 
 	private getFavoriteResultCount(): number | null {
 		const window = this.getCurrentFavoriteWindow();
 		const accepted = window?.progress;
-		return !this.hasFavoriteStoreError() && !this.favoriteQueryError && !window?.waiting
-			&& window?.version === this.favoriteService?.revision && accepted && !accepted.missing && !accepted.waiting
+		return window && this.hasCurrentFavoriteWindow() && accepted && !accepted.missing && !accepted.waiting
 			? window.cursor ? window.count?.value ?? null : accepted.matched : null;
 	}
 
@@ -5572,7 +5572,7 @@ export class KnomoView extends ItemView {
 		}
 		const renderedCards: HTMLElement[] = [];
 		const syncTimeBuoy = presentation.mode === "memo" && this.isDefaultListState();
-		const inFavorites = !!this.favoriteService && this.activeNav === "favorites";
+		const syncFavorites = this.favoriteService && this.activeNav === "favorites";
 
 		for (const [index, memo] of visibleMemos.entries()) {
 			const renderKey = getMemoRenderKey(memo);
@@ -5606,7 +5606,7 @@ export class KnomoView extends ItemView {
 				if (presentation.mode === "memo") seedPlaceholder(memo, card);
 			}
 			if (this.isDailyMemoRevoked(memo)) card = this.keepReadonlyCard(card);
-			if (inFavorites) this.syncFavoriteCard(card, memo, true);
+			if (syncFavorites) syncMemoCardFavorite(card, this.getMemoFavoriteState(memo));
 			this.renderedCardMemos.set(renderKey, memo);
 			renderedCards.push(card);
 		}
@@ -5965,8 +5965,6 @@ export class KnomoView extends ItemView {
 			reusedImagesEl,
 		});
 		if (readonly) return makeReadonlyMemoCard(card);
-		const inFavorites = surface === "mobile-search" ? this.getMobileSearchCollection() === "favorites" : this.activeNav === "favorites";
-		if (surface !== "relations" && inFavorites) this.syncFavoriteCard(card, memo, true);
 		if (card.hasAttribute("data-beacon-top")) this.syncBeaconMotion(card);
 		const content = card.find(".knomo-card-content") ?? card.find(".knomo-card-body");
 		if (content && (reusedBodyEl !== null || !card.find(".knomo-card-content"))) this.memoMarkdownRenderer.refreshSearchHits(memo, content, surface);
@@ -6434,7 +6432,7 @@ export class KnomoView extends ItemView {
 			const expectedAction = selection?.state.favoriteId ? "unstar" : "star";
 			if (selection?.card.isConnected && !selection.state.disabled && action === expectedAction && memoId === this.activeMenuMemoId
 				&& sourceEl?.closest(".knomo-card") === selection.card) {
-				await this.handleMemoAction(action, selection.memo, focusVisible, undefined, selection.state.favoriteId);
+				await this.handleMemoAction(action, selection.memo, focusVisible, undefined, selection.state.favoriteId, selection.state.selection);
 			}
 			return;
 		}
@@ -6608,6 +6606,7 @@ export class KnomoView extends ItemView {
 		if (type === "things" || type === "favorites") {
 			const source = this.getRecordStatsCountSource();
 			if (!selected || source === null) return;
+			if (type === "favorites" && this.favoriteService?.isCurrent?.() === false) return;
 			const revision = this.favoriteService?.status === "ready" ? this.favoriteService.revision : undefined;
 			count = this.recordStatsCountsController?.getCount(type, source, selected, revision);
 		}
@@ -6758,20 +6757,26 @@ export class KnomoView extends ItemView {
 		throw new Error("The current memo source changed; refresh and retry.");
 	}
 
-	private async handleMemoAction(action: MemoAction, memo: MemoRecord, focusVisible = true, beaconSelection?: number, favoriteId?: string): Promise<void> {
+	private async handleMemoAction(action: MemoAction, memo: MemoRecord, focusVisible = true, beaconSelection?: number, favoriteId?: string,
+		favoriteSelection?: FavoriteSelection): Promise<void> {
 		this.closeCardMenu();
 		if (action === "star" || action === "unstar") {
 			if (memo.status !== "active" || !memo.catalog || !this.favoriteService) return;
 			const handle = memo.catalog.observationHandle;
 			try {
-				if (action === "star") await this.favoriteService.star(handle);
-				else if (favoriteId) await this.favoriteService.unstar(handle, favoriteId);
+				if (!favoriteSelection) throw new FavoriteUnavailableError("Favorites file unavailable.");
+				if (action === "star") await this.favoriteService.star(handle, favoriteSelection);
+				else if (favoriteId) await this.favoriteService.unstar(handle, favoriteId, favoriteSelection);
 			} catch (error) {
-				const stale = error instanceof FavoriteSelectionChangedError || error instanceof MarkdownMutationStaleError
-					|| error instanceof DailyAnchorChangedError || error instanceof DailyAnchorSourceUnlocatedError;
-				const unconfirmed = action === "star" ? "favorite.starUnconfirmed" : "favorite.unstarUnconfirmed";
-				new Notice(t(error instanceof DailyAnchorNotSavedError ? "favorite.saveDailyFirst"
-					: stale ? "favorite.selectionChanged" : unconfirmed));
+				if (this.trashViewClosed) return;
+				if (error instanceof DailyAnchorNotSavedError) { new Notice(t("favorite.saveDailyFirst")); return; }
+				if (error instanceof FavoriteSelectionChangedError || error instanceof MarkdownMutationStaleError
+					|| error instanceof DailyAnchorChangedError || error instanceof DailyAnchorSourceUnlocatedError) {
+					new Notice(t("favorite.selectionChanged"));
+					return;
+				}
+				new Notice(t(error instanceof FavoriteUnavailableError ? "favorite.fileUnavailable"
+					: action === "star" ? "favorite.starUnconfirmed" : "favorite.unstarUnconfirmed"));
 			}
 			return;
 		}
@@ -8941,7 +8946,9 @@ export class KnomoView extends ItemView {
 					menu.addItem(item => {
 						item.setSection(section).setTitle(createTitle(getMemoActionLabel(action), action === "edit" || action === "reference"))
 							.setIcon(MEMO_ACTION_ICONS[action]).setWarning(action === "delete")
-							.onClick(event => { const focusVisible = isKeyboardActivation(event); select(() => { void this.handleMemoAction(action, memo, focusVisible, beaconSelection, favorite?.favoriteId); }, focus); });
+							.onClick(event => { const focusVisible = isKeyboardActivation(event); select(() => {
+								void this.handleMemoAction(action, memo, focusVisible, beaconSelection, favorite?.favoriteId, favorite?.selection);
+							}, focus); });
 						if (favorite?.disabled && (action === "star" || action === "unstar")) item.setDisabled(true);
 					});
 				}
@@ -9344,8 +9351,7 @@ export class KnomoView extends ItemView {
 	private canLoadOlderMemoPeriods(): boolean {
 		if (this.activeNav === "favorites") {
 			const window = this.getCurrentFavoriteWindow();
-			return this.favoriteService?.status === "ready" && window?.version === this.favoriteService.revision
-				&& !!window.cursor && !window.waiting && !this.favoriteRequest;
+			return !!window?.cursor && this.hasCurrentFavoriteWindow() && !this.favoriteRequest;
 		}
 		if (this.activeNav === "trash") return this.trashMemoController.hasMore();
 		return (this.catalogCursor !== null || this.catalogHistoryExpansionPending
@@ -9514,13 +9520,11 @@ export class KnomoView extends ItemView {
 			const relationMemo = this.relationsPage.findMemo(memoId); if (relationMemo) return relationMemo;
 		}
 		if (surface === "mobile-search") {
-			const memo = this.mobileSearchController.getDisplayedMemos().find(item => item.id === memoId);
-			return memo && (this.getMobileSearchCollection() !== "favorites" || this.getMemoFavoriteState(memo)?.favoriteId) ? memo : null;
+			return this.mobileSearchController.getDisplayedMemos().find(item => item.id === memoId) ?? null;
 		}
 		if (this.randomDayOpen) return this.randomDayController.getSnapshot().memos.find(memo => memo.id === memoId) ?? null;
 		if (this.activeNav === "favorites") {
-			const memo = this.getVisibleFavorites().find(item => item.id === memoId);
-			return memo && this.getMemoFavoriteState(memo)?.favoriteId ? memo : null;
+			return this.getVisibleFavorites().find(item => item.id === memoId) ?? null;
 		}
 		return this.memos.find((memo) => memo.id === memoId)
 			?? (this.beaconService?.getSnapshot().memo?.id === memoId ? this.beaconService.getSnapshot().memo! : null)

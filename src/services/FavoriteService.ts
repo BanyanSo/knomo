@@ -4,7 +4,7 @@ import { favoriteLocation } from "../types/favorite";
 import type { MarkdownBlockReferenceResult } from "../types/memoOperations";
 import { observationHandleKey, type ConfirmedDailyMemoPresentation } from "./DailyMemoPresentationChange";
 import { confirmDailyAnchor, findDailyAnchor, indexDailyMemoAnchors, DailyAnchorError, DailyAnchorSourceUnlocatedError, type DailyAnchorSource } from "./DailyMemoAnchor";
-import type { FavoriteStore } from "./FavoriteStore";
+import { FavoriteSelectionChangedError, FavoriteUnavailableError, type FavoriteSelection, type FavoriteStore } from "./FavoriteStore";
 import { logContinuationFailure } from "../utils/continuationDiagnostics";
 
 interface FavoriteServiceOptions {
@@ -12,16 +12,15 @@ interface FavoriteServiceOptions {
 	getFileIdentity: (path: string) => object | null;
 	readSource: (path: string) => Promise<DailyAnchorSource>;
 	isSourceCurrent: (source: DailyAnchorSource) => Promise<boolean>;
-	createBlockReference: (handle: ObservationHandle) => Promise<MarkdownBlockReferenceResult>;
+	createBlockReference: (handle: ObservationHandle, guard?: () => void) => Promise<MarkdownBlockReferenceResult>;
 }
 
 export interface FavoriteCardState {
 	favoriteId?: string;
 	disabled: boolean;
 	checking?: true;
+	selection?: FavoriteSelection;
 }
-
-export class FavoriteSelectionChangedError extends Error {}
 
 interface FavoriteBinding extends ObservationHandle { favoriteId: string; time: string }
 type SourceState = { status: "missing" | "waiting" }
@@ -35,21 +34,25 @@ export class FavoriteService {
 	private readonly transfers = new Map<string, Transfer>();
 	private readonly deleted = new Map<string, { item: FavoriteItem; collectionId: string }>();
 	private readonly pending = new Map<string, ObservationHandle>();
-	private readonly repairing = new Set<string>();
+	private readonly repairing = new Map<string, object>();
 	private readonly sourceSequence = new Map<string, number>();
 	private readonly unsubscribe: () => void;
 	private collection: FavoriteCollection | null = null;
 	private byPath = new Map<string, FavoriteItem[]>();
 	private version = 0;
+	private workIdentity?: FavoriteSelection;
 	private configuration = 0;
 	private closed = false;
 
 	constructor(readonly store: FavoriteStore, private readonly options: FavoriteServiceOptions,
 		private readonly runMutation: <T>(action: () => Promise<T>) => Promise<T> = action => action()) {
-		this.unsubscribe = store.subscribe(() => this.storeChanged());
+		this.workIdentity = store.identity;
+		this.unsubscribe = store.subscribe(keepAnchorTracking => this.storeChanged(keepAnchorTracking));
 	}
 
 	get revision(): number { return this.version; }
+	get identity(): FavoriteSelection | undefined { return this.store.identity; }
+	isCurrent(): boolean { return this.store.isCurrent(); }
 	get status() { return this.store.getState().status; }
 	get persistedCount(): number { return this.collection?.items.length ?? 0; }
 	getDate(path: string): string | null { return this.options.getDate(path); }
@@ -71,22 +74,24 @@ export class FavoriteService {
 		this.deleted.clear();
 		this.transfers.clear();
 		this.pending.clear();
+		this.repairing.clear();
 	}
 
 	cardState(handle: ObservationHandle): FavoriteCardState {
+		const selection = this.store.select();
 		const state = this.sources.get(handle.sourcePath);
 		const key = observationHandleKey(handle);
-		const favorite = state?.status === "ready" ? state.bindings.get(key) : undefined;
+		const favorite = this.bindingFor(handle);
 		const status = this.status;
-		const ready = status === "ready";
+		const ready = !!selection;
 		const checking = status === "loading" || (ready && this.byPath.has(handle.sourcePath)
 			&& (!state || state.status === "waiting" || (state.status === "ready" && state.revision !== handle.sourceRevision)));
 		return {
 			...(checking ? { checking: true } as const : {}),
-			favoriteId: ready && favorite && sameObservationHandle(favorite, handle) ? favorite.favoriteId : undefined,
+			favoriteId: ready ? favorite?.favoriteId : undefined,
+			selection,
 			disabled: !ready || (state?.status === "ready" && state.blocked.has(key))
-				|| this.pending.has(key) || [...this.pending.values()].some(item => item.sourcePath === handle.sourcePath
-				&& item.startLine === handle.startLine),
+				|| this.hasPendingAction(handle),
 		};
 	}
 
@@ -94,70 +99,71 @@ export class FavoriteService {
 		if (this.status === "ready" && this.byPath.has(path) && !this.sources.has(path)) void this.resolve(path);
 	}
 
-	async star(handle: ObservationHandle): Promise<void> {
-		const original = { ...handle };
-		return this.runMutation(() => this.starSelection(original));
+	canRead(handle: ObservationHandle): boolean {
+		return !!this.bindingFor(handle);
 	}
 
-	private starSelection(original: ObservationHandle): Promise<void> {
-		return this.perform(original, () => this.store.run(async operation => {
+	private bindingFor(handle: ObservationHandle): FavoriteBinding | undefined {
+		const source = this.sources.get(handle.sourcePath);
+		const binding = source?.status === "ready" ? source.bindings.get(observationHandleKey(handle)) : undefined;
+		return binding && sameObservationHandle(binding, handle) ? binding : undefined;
+	}
+
+	async star(handle: ObservationHandle, selection = this.store.select()): Promise<void> {
+		const original = { ...handle };
+		if (!selection) throw new FavoriteUnavailableError("Favorites file unavailable.");
+		return this.perform(original, () => this.runMutation(() => this.store.run(async selected => {
 			const configuration = this.configuration;
 			const file = this.options.getFileIdentity(original.sourcePath);
-			const result = await this.options.createBlockReference(original);
-			let verifySource: () => void = () => { throw new Error("Favorites source is not confirmed."); };
-			const { source, observation } = await confirmDailyAnchor(original, result, this.options.readSource, current => {
-				verifySource = this.sourceGuard(current, configuration);
+			const guardAnchor = await this.store.guardAnchor(selected);
+			const result = await this.options.createBlockReference(original, guardAnchor);
+			const guardSource = this.sourceGuard(original.sourcePath, configuration, file);
+			const { source, observation } = await confirmDailyAnchor(original, result, this.options.readSource, async current => {
+				// 两种写入都在目标准备好后复核 Daily。创建目录时也可能有日记改动。
+				await this.store.prepareCreation(selected);
+				guardSource();
 				return this.options.isSourceCurrent(current);
 			});
-			verifySource();
-			if (!file || file !== this.options.getFileIdentity(original.sourcePath)) throw new Error("Favorites original Daily moved.");
+			guardSource();
 			const item: FavoriteItem = { favoriteId: crypto.randomUUID(), sourcePath: source.path, blockId: result.blockId,
 				memoTime: observation.time, starredAt: new Date().toISOString() };
 			const location = favoriteLocation(item.sourcePath, item.blockId);
-			const verifyCurrentSource = async () => {
-				verifySource();
-				if (!await this.options.isSourceCurrent(source)) throw new Error("Favorites Daily source changed.");
-				verifySource();
-			};
-			await this.store.commit(operation, items => {
+			await this.store.commit(selected, items => {
 				const existing = items.find(current => favoriteLocation(current.sourcePath, current.blockId) === location);
 				if ((existing && this.transfers.has(existing.favoriteId)) || this.hasIncomingTransfer(items, item)) {
 					throw new FavoriteSelectionChangedError("Favorites location is being relocated.");
 				}
 				return existing ? items : [...items, item];
-			}, verifySource, verifyCurrentSource);
-			await verifyCurrentSource();
-			this.acceptSource(source);
-		}));
+			}, guardSource);
+			guardSource();
+			// 文件通知可能晚于磁盘更新。接纳锚点绑定之前，再核对一次 Daily。
+			const sourceCurrent = await this.options.isSourceCurrent(source);
+			guardSource();
+			if (!sourceCurrent) {
+				this.sourceChanged(source.path, "change");
+				throw new FavoriteSelectionChangedError("Favorites Daily source changed.");
+			}
+			if (this.isCurrent()) this.acceptSource(source);
+		}, selection)));
 	}
 
-	async unstar(handle: ObservationHandle, favoriteId: string): Promise<void> {
-		const original = { ...handle };
+	async unstar(handle: ObservationHandle, favoriteId: string, selection = this.store.select()): Promise<void> {
+		if (!selection?.file) throw new FavoriteUnavailableError("Favorites file unavailable.");
 		const expected = this.collection?.items.find(item => item.favoriteId === favoriteId);
-		const collectionId = this.collection?.collectionId;
-		if (!expected || this.cardState(original).favoriteId !== favoriteId) throw new FavoriteSelectionChangedError("Favorites selection changed.");
-		const file = this.options.getFileIdentity(original.sourcePath);
-		return this.perform(original, () => this.store.run(async operation => {
-			if (operation.copy?.data.collectionId !== collectionId || !file || file !== this.options.getFileIdentity(original.sourcePath)) {
-				throw new FavoriteSelectionChangedError("Favorites selection changed.");
-			}
-			const configuration = this.configuration;
-			const source = await this.options.readSource(original.sourcePath);
-			const guard = this.sourceGuard(source, configuration, file);
-			const observation = findDailyAnchor(source, expected.blockId);
-			if (!sameObservationHandle(observation, original) || !await this.options.isSourceCurrent(source))
-				throw new FavoriteSelectionChangedError("Favorites source changed.");
-			await this.store.commit(operation, items => {
-				if (!items.some(item => sameLocation(item, expected)) || this.transfers.has(favoriteId) || this.hasIncomingTransfer(items, expected)) {
-					throw new FavoriteSelectionChangedError("Favorites selection changed.");
-				}
-				return items.filter(item => item.favoriteId !== favoriteId);
-			}, guard);
-		}));
+		if (!expected || this.bindingFor(handle)?.favoriteId !== favoriteId) {
+			throw new FavoriteSelectionChangedError("Favorites selection changed.");
+		}
+		// 取消只移除所选集合中的关系。Daily 是否仍可读不影响这次写入。
+		return this.perform({ ...handle }, () => this.store.run(selected => this.store.commit(selected, items => {
+			const item = items.find(current => sameLocation(current, expected));
+			if (!item || this.transfers.has(favoriteId)) throw new FavoriteSelectionChangedError("Favorites selection changed.");
+			return items.filter(current => current !== item);
+		}), selection));
 	}
 
 	sourceChanged(path: string, kind: "change" | "delete" | "rename", newPath?: string): void {
 		if (this.closed) return;
+		this.isCurrent();
 		const affected = new Set([...this.byPath.keys(), ...Array.from(this.pending.values(), handle => handle.sourcePath)]
 			.filter(current => within(current, path)));
 		if (kind === "rename" && newPath) {
@@ -220,6 +226,8 @@ export class FavoriteService {
 
 	trashConfirmed(snapshotId: string, presentation: ConfirmedDailyMemoPresentation, deleted?: MemoObservation,
 		beforeAnchors?: Readonly<Record<string, number>>, restored?: MemoObservation): void {
+		if (this.closed) return;
+		this.isCurrent();
 		const collection = this.collection;
 		const { change } = presentation;
 		// 重读期间先记下本轮删除和上次确认的收藏。跨路径写入仍须在队列内核对该收藏。
@@ -253,7 +261,7 @@ export class FavoriteService {
 		if (retry) this.sources.delete(path);
 		const items = this.byPath.get(path);
 		if (!items || this.closed || this.status !== "ready") return Promise.resolve({ status: "waiting" });
-		const current = () => !this.closed && this.status === "ready" && this.reads.get(path) === task;
+		const current = () => !this.closed && this.isCurrent() && this.status === "ready" && this.reads.get(path) === task;
 		const task = Promise.resolve().then(async (): Promise<SourceState> => {
 			try {
 				const source = parsed ?? await this.options.readSource(path);
@@ -323,20 +331,22 @@ export class FavoriteService {
 	private repair(source: DailyAnchorSource, expected: FavoriteItem, observation: MemoObservation, transfer?: Transfer): void {
 		const id = expected.favoriteId;
 		if (this.repairing.has(id)) return;
-		const collectionId = this.collection?.collectionId;
+		const selection = this.store.select();
+		if (!selection) return;
 		const configuration = this.configuration;
-		this.repairing.add(id);
-		void this.store.run(async operation => {
-			if (operation.copy?.data.collectionId !== collectionId || this.transfers.get(id) !== transfer) return;
+		const task = {};
+		this.repairing.set(id, task);
+		void this.store.run(async selected => {
+			if (this.transfers.get(id) !== transfer) return;
 			const file = this.options.getFileIdentity(source.path);
 			if (transfer && transfer.file !== file) return;
-			const current = this.sourceGuard(source, configuration, file);
+			const current = this.sourceGuard(source.path, configuration, file, source.logicalDate);
 			if (!await this.options.isSourceCurrent(source)) return;
 			const guard = () => {
 				current();
 				if (this.transfers.get(id) !== transfer) throw new Error("Favorites relocation changed.");
 			};
-			await this.store.commit(operation, items => {
+			await this.store.commit(selected, items => {
 				const item = items.find(item => sameLocation(item, expected) && item.memoTime === expected.memoTime);
 				if (!item) throw new Error("Favorites item changed during reconciliation.");
 				if (items.some(other => other.favoriteId !== id && other.blockId === item.blockId
@@ -344,10 +354,13 @@ export class FavoriteService {
 					throw new Error("Favorites destination already contains this anchor.");
 				return items.map(other => other === item ? { ...item, sourcePath: source.path, memoTime: observation.time } : other);
 			}, guard);
-		}).catch(error => this.report("reconcile-anchor", error)).finally(() => this.repairing.delete(id));
+		}, selection).catch(error => this.report("reconcile-anchor", error)).finally(() => {
+			if (this.repairing.get(id) === task) this.repairing.delete(id);
+		});
 	}
 
 	private retryRepairs(): void {
+		if (this.status !== "ready") return;
 		for (const [path, items] of this.byPath) {
 			const status = this.sources.get(path)?.status;
 			if (status === "waiting" || items.some(item => this.transfers.has(item.favoriteId)
@@ -362,36 +375,59 @@ export class FavoriteService {
 		return state?.status === "ready" && [...state.bindings.values()].some(binding => binding.favoriteId === item.favoriteId && binding.time !== item.memoTime);
 	}
 
-	private sourceGuard(source: DailyAnchorSource, configuration: number, file = this.options.getFileIdentity(source.path)): () => void {
-		const sequence = this.sourceSequence.get(source.path);
+	private sourceGuard(path: string, configuration: number, file: object | null, date = this.options.getDate(path)): () => void {
+		const sequence = this.sourceSequence.get(path);
 		return () => {
-			if (this.closed || configuration !== this.configuration || sequence !== this.sourceSequence.get(source.path)
-				|| !file || this.options.getFileIdentity(source.path) !== file || this.options.getDate(source.path) !== source.logicalDate) {
-				throw new Error("Favorites Daily source changed.");
+			if (this.closed || configuration !== this.configuration || sequence !== this.sourceSequence.get(path)
+				|| !file || this.options.getFileIdentity(path) !== file || this.options.getDate(path) !== date) {
+				throw new FavoriteSelectionChangedError("Favorites Daily source changed.");
 			}
 		};
 	}
 
+	private hasPendingAction(handle: ObservationHandle): boolean {
+		return [...this.pending.values()].some(item => item.sourcePath === handle.sourcePath && item.startLine === handle.startLine);
+	}
+
 	private async perform(handle: ObservationHandle, action: () => Promise<void>): Promise<void> {
 		const key = observationHandleKey(handle);
-		if (this.closed || this.cardState(handle).disabled) throw new Error("Favorites action is already pending.");
+		const source = this.sources.get(handle.sourcePath);
+		if (this.closed || source?.status === "ready" && source.blocked.has(key) || this.hasPendingAction(handle)) {
+			throw new FavoriteSelectionChangedError("Favorites selection changed.");
+		}
 		this.pending.set(key, handle);
 		this.notify(false, [handle.sourcePath]);
 		try { await action(); }
-		finally { this.pending.delete(key);
-			if (!this.byPath.has(handle.sourcePath)) this.sourceSequence.delete(handle.sourcePath);
-			this.notify(false, [handle.sourcePath]); }
+		finally {
+			if (this.pending.get(key) === handle) {
+				this.pending.delete(key);
+				if (!this.byPath.has(handle.sourcePath) && ![...this.pending.values()].some(item => item.sourcePath === handle.sourcePath)) {
+					this.sourceSequence.delete(handle.sourcePath);
+				}
+				this.notify(false, [handle.sourcePath]);
+			}
+		}
 	}
 
-	private storeChanged(): void {
+	private storeChanged(keepAnchorTracking: boolean): void {
 		const state = this.store.getState();
+		const identity = this.store.identity;
+		const selectionChanged = this.workIdentity !== identity;
+		if (selectionChanged) {
+			this.workIdentity = identity;
+			this.sources.clear();
+			this.reads.clear();
+			this.repairing.clear();
+		}
+		if (!keepAnchorTracking && (selectionChanged || !identity)) {
+			this.collection = null;
+			this.byPath.clear();
+			this.deleted.clear();
+			this.transfers.clear();
+		}
 		if (state.status === "ready") {
 			const next = state.copy?.data ?? null;
-			if (next?.collectionId !== this.collection?.collectionId) {
-				this.deleted.clear();
-				this.transfers.clear();
-			}
-			if (JSON.stringify(next) !== JSON.stringify(this.collection)) {
+			if (next !== this.collection) {
 				const previous = this.byPath;
 				const nextItems = new Map((next?.items ?? []).map(item => [item.favoriteId, item]));
 				for (const [snapshotId, proof] of this.deleted) {
@@ -404,15 +440,28 @@ export class FavoriteService {
 				}
 				this.collection = next;
 				this.groupItems();
-				for (const [path, items] of previous) if (JSON.stringify(items) !== JSON.stringify(this.byPath.get(path))) {
-					this.sources.delete(path);
+				for (const [path, items] of previous) {
+					const remaining = this.byPath.get(path);
+					const remainingItems = JSON.stringify(remaining);
+					if (JSON.stringify(items) === remainingItems) continue;
 					this.reads.delete(path);
+					const source = this.sources.get(path);
+					// 只移除收藏关系时，同篇 Daily 的其他已确认锚点仍可用。
+					if (source?.status === "ready" && source.blocked.size === 0 && remaining && remaining.length < items.length
+						&& JSON.stringify(items.filter(item => nextItems.has(item.favoriteId))) === remainingItems) {
+						const bindings = new Map(source.bindings);
+						for (const [key, binding] of bindings) if (!nextItems.has(binding.favoriteId)) bindings.delete(key);
+						this.sources.set(path, { ...source, bindings });
+					} else {
+						this.sources.delete(path);
+					}
 				}
 			}
 		} else {
 			this.reads.clear();
 		}
 		this.changed();
+		if (state.status === "ready") this.retryRepairs();
 	}
 
 	private groupItems(): void {

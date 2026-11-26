@@ -787,7 +787,9 @@ export async function favoriteRefreshGeometry(mobile: boolean) {
 	render(); await frames();
 	const reloading = cards();
 	const retained = reloading.length === before.length && reloading.every((card, index) => card === before[index]);
-	const paused = reloading.every(card => card.hasAttribute("inert"));
+	const actionsAvailable = reloading.every(card => !card.hasAttribute("inert"))
+		&& view.findMemoById(memos[readingIndex].id) === memos[readingIndex];
+	const countUnconfirmed = view.getFavoriteResultCount() === null;
 	const waitingScroll = flow.scrollTop;
 	// 用户可以在等待期间继续向下读。以查询接纳前的位置为准。
 	flow.scrollTop += 18;
@@ -796,7 +798,7 @@ export async function favoriteRefreshGeometry(mobile: boolean) {
 	favoriteService.status = "ready"; favoriteService.revision++; removed = true;
 	view.favoriteWindow = { ...view.favoriteWindow, version: favoriteService.revision, memos: memos.filter((_, index) => index !== readingIndex) };
 	render(); await frames();
-	return { retained, paused, start, waitingScroll, interactiveAgain: !neighbor.hasAttribute("inert"),
+	return { retained, actionsAvailable, countUnconfirmed, start, waitingScroll, neighborInteractive: !neighbor.hasAttribute("inert"),
 		count: cards().length, neighborOffset, finalOffset: offset(neighbor), sameImage: !!image && image === neighbor.querySelector("img") && neighbor.isConnected };
 }
 

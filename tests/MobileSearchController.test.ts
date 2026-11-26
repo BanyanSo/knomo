@@ -243,7 +243,7 @@ test("移动拾星搜索等待本次结果，按当前可见卡片显示来源�
 	let release!: (page: MobileSearchPage) => void;
 	const pending = new Promise<MobileSearchPage>(resolve => { release = resolve; });
 	let response = pending;
-	const service = { status: "ready", revision: 1, cardState: () => ({ favoriteId: "star" }) };
+	const service = { status: "ready", revision: 1, identity: 1, persistedCount: 2, cardState: () => ({ favoriteId: "star" }) };
 	const view = Object.assign(Object.create(KnomoView.prototype), {
 		viewStateController: { activeNav: "favorites" },
 		favoriteService: service,
@@ -282,6 +282,32 @@ test("移动拾星搜索等待本次结果，按当前可见卡片显示来源�
 		await h.controller.refreshAppliedResults();
 		assert.equal(h.root.find(".knomo-card"), null);
 		assert.equal(feedback(), `${t("favorite.missing.title")} ${t("favorite.missing.description")}`);
+
+		service.revision++;
+		response = Promise.resolve({ ...makeRemotePage([createReferenceMemo()]), favoriteProgress: { persisted: 1, located: 1, matched: 1, waiting: 0, missing: 0 } });
+		await h.controller.refreshAppliedResults();
+		const retained = h.root.find(".knomo-card");
+		assert.ok(retained);
+		response = Promise.resolve({ ...makeRemotePage([]), readState: "storage_unavailable",
+			favoriteProgress: { persisted: 1, located: 0, matched: 0, waiting: 0, missing: 0 } });
+		await h.controller.refreshAppliedResults();
+		assert.equal(h.root.find(".knomo-card"), retained);
+		assert.equal(h.controller.getDisplayedMemos().length, 1);
+		assert.equal(h.controller.hasCurrentFavoriteResults(), false);
+		assert.equal(h.controller.getDisplayedCount(), null);
+		assert.equal(h.root.find(".knomo-mobile-search-more"), null);
+		assert.equal(feedback(), t("feedback.refreshFailed"));
+		assert.equal(h.root.find(".knomo-search-result-feedback")?.find("button") ?? null, null);
+		assert.equal(Reflect.get(h.controller, "canApplySearchDateAction").call(h.controller), false);
+		service.identity++; service.revision++; service.status = "loading";
+		await h.controller.refreshAppliedResults();
+		assert.equal(h.root.find(".knomo-card"), null);
+		assert.equal(h.controller.getDisplayedCount(), null);
+
+		service.status = "ready"; service.revision++; service.persistedCount = 0;
+		response = Promise.resolve({ ...makeRemotePage([]), favoriteProgress: { persisted: 0, located: 0, matched: 0, waiting: 0, missing: 0 } });
+		await h.controller.refreshAppliedResults();
+		assert.equal(feedback(), `${t("favorite.empty.title")} ${t("favorite.empty.description")}`);
 	} finally { h.controller.removePage(); }
 });
 
@@ -352,7 +378,7 @@ test("移动拾星搜索确认零条后显示计数，并可把日期改为文�
 
 		progress.waiting = 0;
 		await h.controller.refreshAppliedResults();
-		assert.equal(h.root.find(".knomo-search-result-feedback")?.getText(), `${t("favorite.noMatch.title")} ${t("favorite.noMatch.description")}`);
+		assert.equal(h.root.find(".knomo-search-result-feedback")?.getText(), t("favorite.noMatch.title") + " " + t("favorite.noMatch.description"));
 		assert.equal(h.controller.getDisplayedCount(), 0);
 		assert.equal(h.root.find(".knomo-result-summary-value")?.getText(), "0");
 		const button = h.root.find("[data-search-date-action]");

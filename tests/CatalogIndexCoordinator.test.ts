@@ -200,6 +200,91 @@ test("热启动和显式刷新仅核对文件头，未变化 Daily 不重读正�
 	}
 });
 
+test("Daily A→B→C 时旧范围不能发布分区或完整覆盖", async t => {
+	await ensureObsidianStub();
+	const { CatalogIndexCoordinator } = await import("../src/services/CatalogIndexCoordinator");
+	const { DiaryMemoParser } = await import("../src/services/DiaryMemoParser");
+	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
+	const { InMemoryMemoCatalogStore } = await import("../src/services/MemoCatalogStore");
+	for (const stage of ["partition", "coverage"] as const) await t.test(stage, { timeout: 5000 }, async t => {
+		const paths = ["A/2026-08-01.md", "B/2026-08-02.md", "C/2026-08-03.md"];
+		const fixture = await createCoordinatorFixture(paths.map((path, i) => ({ path, content: `- 09:00 memo ${i}\n`, mtime: 1 })));
+		const store = new InMemoryMemoCatalogStore();
+		let folder = "A";
+		const coordinator = new CatalogIndexCoordinator(fixture.app, new MemoCatalogService(store), new DiaryMemoParser(),
+			async () => ({ folder, format: "YYYY-MM-DD" }));
+		let entered!: () => void, release!: () => void;
+		const waiting = new Promise<void>(resolve => { entered = resolve; });
+		const blocked = new Promise<void>(resolve => { release = resolve; });
+		const published: string[] = [], completeDates: Array<string | null> = [];
+		const replace = store.replaceFilePartition.bind(store);
+		t.mock.method(store, "replaceFilePartition", async (...args: Parameters<typeof replace>) => {
+			const [partition] = args;
+			if (stage === "partition" && partition.file.sourcePath === paths[1]) { entered(); await blocked; }
+			const result = await replace(...args);
+			published.push(partition.file.sourcePath);
+			return result;
+		});
+		const setCoverage = store.setCoverage.bind(store);
+		t.mock.method(store, "setCoverage", async (...args: Parameters<typeof setCoverage>) => {
+			const [coverage] = args;
+			if (coverage.kind === "complete" && stage === "coverage" && coverage.coveredFromDate === "2026-08-02") {
+				entered(); await blocked;
+			}
+			await setCoverage(...args);
+			if (coverage.kind === "complete") completeDates.push(coverage.coveredFromDate);
+		});
+		coordinator.start(fixture.owner);
+		try {
+			await coordinator.initialize(); await coordinator.waitForIdle();
+			folder = "B"; coordinator.invalidateDailyScope();
+			const old = coordinator.refreshLocalCatalog();
+			await waiting;
+			folder = "C"; coordinator.invalidateDailyScope();
+			const latest = coordinator.refreshLocalCatalog();
+			release(); await Promise.all([old, latest]);
+			assert.deepEqual(published, stage === "partition" ? [paths[0], paths[2]] : paths);
+			assert.deepEqual(completeDates, ["2026-08-01", "2026-08-03"]);
+			assert.deepEqual((await store.listFileHeaders()).map(row => row.sourcePath), [paths[2]]);
+			assert.equal((await store.getCoverage()).coveredFromDate, "2026-08-03");
+		} finally { release(); fixture.unload(); }
+	});
+});
+
+test("新 Daily 范围清单取样中到达的创建事件仍被索引", { timeout: 5000 }, async t => {
+	await ensureObsidianStub();
+	const { CatalogIndexCoordinator } = await import("../src/services/CatalogIndexCoordinator");
+	const { DiaryMemoParser } = await import("../src/services/DiaryMemoParser");
+	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
+	const { InMemoryMemoCatalogStore } = await import("../src/services/MemoCatalogStore");
+	const old = "A/2026-08-01.md", first = "B/2026-08-02.md", added = "B/2026-08-03.md";
+	const fixture = await createCoordinatorFixture([old, first].map(path => ({ path, content: "- 09:00 memo\n", mtime: 1 })));
+	const app: App = fixture.app;
+	const getFiles = app.vault.getMarkdownFiles.bind(app.vault);
+	t.mock.method(app.vault, "getMarkdownFiles", () => [...getFiles()]);
+	const store = new InMemoryMemoCatalogStore();
+	let folder = "A", blockedOnce = false;
+	let entered!: () => void, release!: () => void;
+	const waiting = new Promise<void>(resolve => { entered = resolve; });
+	const blocked = new Promise<void>(resolve => { release = resolve; });
+	const coordinator = new CatalogIndexCoordinator(app, new MemoCatalogService(store), new DiaryMemoParser(),
+		async () => ({ folder, format: "YYYY-MM-DD" }), { sliceBudgetMs: 0, yieldControl: async () => {
+			if (folder === "B" && !blockedOnce) { blockedOnce = true; entered(); await blocked; }
+		} });
+	coordinator.start(fixture.owner);
+	try {
+		await coordinator.initialize(); await coordinator.waitForIdle();
+		folder = "B"; coordinator.invalidateDailyScope();
+		const refresh = coordinator.refreshLocalCatalog();
+		await waiting;
+		fixture.setFile(added, "- 09:00 arriving memo\n", 2);
+		fixture.emitVaultEvent("create", fixture.file(added));
+		release(); await refresh;
+		assert.deepEqual((await store.listFileHeaders()).map(row => row.sourcePath).sort(), [first, added]);
+		assert.equal((await store.getCoverage()).coveredFileCount, 2);
+	} finally { release(); fixture.unload(); }
+});
+
 test("索引准备分片期间修改、直接提交和卸载不会发布旧分区", async t => {
 	await ensureObsidianStub();
 	const { CatalogIndexCoordinator } = await import("../src/services/CatalogIndexCoordinator");

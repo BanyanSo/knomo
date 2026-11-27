@@ -32,6 +32,7 @@ export interface CatalogPartitionInput {
 
 export interface CatalogPartitionRuntime extends CooperativeTaskRuntime {
 	isCurrent: () => boolean;
+	signal?: AbortSignal;
 }
 
 export class MemoCatalogService {
@@ -61,13 +62,15 @@ export class MemoCatalogService {
 		if (runtime?.isCurrent() === false) return null;
 		const partition = runtime === undefined ? buildCatalogPartition(input) : await buildCatalogPartitionCooperatively(input, runtime);
 		if (runtime?.isCurrent() === false) return null;
-		const revision = await this.store.replaceFilePartition(partition);
+		const revision = await this.store.replaceFilePartition(partition, runtime?.signal);
+		runtime?.signal?.throwIfAborted();
 		this.changed(partition.file.sourcePath, partition.file);
 		return revision;
 	}
 
-	async deleteFile(sourcePath: string): Promise<number> {
-		const revision = await this.store.deleteFilePartition(sourcePath);
+	async deleteFile(sourcePath: string, signal?: AbortSignal): Promise<number> {
+		const revision = await this.store.deleteFilePartition(sourcePath, signal);
+		signal?.throwIfAborted();
 		this.changed(sourcePath);
 		return revision;
 	}

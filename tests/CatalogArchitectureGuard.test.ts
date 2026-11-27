@@ -76,7 +76,7 @@ test("Monthly 与 Catalog 共享低优先级队列并分片执行", () => {
 	const catalogCoordinator = fs.readFileSync("src/services/CatalogIndexCoordinator.ts", "utf8");
 	assert.equal((main.match(/workQueue: lowPriorityWorkQueue/gu) ?? []).length, 2);
 	assert.match(main, /initializeCatalogRuntime\(\{/u);
-	assert.match(main, /trackCatalogInventory\(this\.catalogIndexCoordinator\.initialize\(\)\)/u);
+	assert.match(main, /trackCatalogInventory\(getDailyScope\(\), this\.catalogIndexCoordinator\.initialize\(\)\)/u);
 	assert.match(main, /initializeCatalog: \(\) => catalogInitialization/u);
 	const startup = fs.readFileSync("src/services/CatalogStartup.ts", "utf8");
 	const initializeCatalog = startup.indexOf("await options.initializeCatalog()");

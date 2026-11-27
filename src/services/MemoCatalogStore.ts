@@ -61,9 +61,9 @@ export interface MemoCatalogStore {
 	getRuntimeGeneration(): string;
 	readFileChangesSince(previous?: CatalogChangeCursor): Promise<CatalogFileChanges>;
 	getCatalogRevision(): Promise<number>;
-	replaceFilePartition(partition: CatalogFilePartition): Promise<number>;
-	replaceFilePartitions(partitions: readonly CatalogFilePartition[]): Promise<number>;
-	deleteFilePartition(sourcePath: string): Promise<number>;
+	replaceFilePartition(partition: CatalogFilePartition, signal?: AbortSignal): Promise<number>;
+	replaceFilePartitions(partitions: readonly CatalogFilePartition[], signal?: AbortSignal): Promise<number>;
+	deleteFilePartition(sourcePath: string, signal?: AbortSignal): Promise<number>;
 	getFile(sourcePath: string): Promise<CatalogFileRecord | null>;
 	getFileRevisionBatch(sourcePath: string): Promise<CatalogFileRevisionBatch | null>;
 	getObservation(observationKey: string): Promise<CatalogObservation | null>;
@@ -76,11 +76,11 @@ export interface MemoCatalogStore {
 	listDailyAggregates(fromDate?: string, toDate?: string): Promise<CatalogDailyAggregate[]>;
 	readAggregateSnapshot(): Promise<CatalogAggregateSnapshot>;
 	getCoverage(): Promise<CatalogCoverage>;
-	setCoverage(coverage: CatalogCoverage): Promise<void>;
-	saveScanProgress(coverage: CatalogCoverage, metadata: readonly CatalogMetaEntry[]): Promise<void>;
+	setCoverage(coverage: CatalogCoverage, signal?: AbortSignal): Promise<void>;
+	saveScanProgress(coverage: CatalogCoverage, metadata: readonly CatalogMetaEntry[], signal?: AbortSignal): Promise<void>;
 	getMeta<T>(key: string): Promise<T | null>;
-	setMeta<T>(key: string, value: T): Promise<void>;
-	deleteMeta(key: string): Promise<void>;
+	setMeta<T>(key: string, value: T, signal?: AbortSignal): Promise<void>;
+	deleteMeta(key: string, signal?: AbortSignal): Promise<void>;
 	clear(preserveMetaKeys?: readonly string[]): Promise<void>;
 }
 
@@ -121,11 +121,12 @@ export class InMemoryMemoCatalogStore implements MemoCatalogStore {
 		return { state: "ready", persistent: false, writable: true, reason: null };
 	}
 
-	async replaceFilePartition(partition: CatalogFilePartition): Promise<number> {
-		return this.replaceFilePartitions([partition]);
+	async replaceFilePartition(partition: CatalogFilePartition, signal?: AbortSignal): Promise<number> {
+		return this.replaceFilePartitions([partition], signal);
 	}
 
-	async replaceFilePartitions(partitions: readonly CatalogFilePartition[]): Promise<number> {
+	async replaceFilePartitions(partitions: readonly CatalogFilePartition[], signal?: AbortSignal): Promise<number> {
+		signal?.throwIfAborted();
 		if (partitions.length === 0) {
 			return this.catalogRevision;
 		}
@@ -147,7 +148,8 @@ export class InMemoryMemoCatalogStore implements MemoCatalogStore {
 		return this.catalogRevision;
 	}
 
-	async deleteFilePartition(sourcePath: string): Promise<number> {
+	async deleteFilePartition(sourcePath: string, signal?: AbortSignal): Promise<number> {
+		signal?.throwIfAborted();
 		if (!this.files.has(sourcePath)) {
 			return this.catalogRevision;
 		}
@@ -360,11 +362,13 @@ export class InMemoryMemoCatalogStore implements MemoCatalogStore {
 		return clone(this.coverage);
 	}
 
-	async setCoverage(coverage: CatalogCoverage): Promise<void> {
+	async setCoverage(coverage: CatalogCoverage, signal?: AbortSignal): Promise<void> {
+		signal?.throwIfAborted();
 		this.applyCoverage(coverage);
 	}
 
-	async saveScanProgress(coverage: CatalogCoverage, metadata: readonly CatalogMetaEntry[]): Promise<void> {
+	async saveScanProgress(coverage: CatalogCoverage, metadata: readonly CatalogMetaEntry[], signal?: AbortSignal): Promise<void> {
+		signal?.throwIfAborted();
 		this.applyCoverage(coverage);
 		for (const entry of metadata) this.metadata.set(entry.key, clone(entry.value));
 	}
@@ -395,11 +399,13 @@ export class InMemoryMemoCatalogStore implements MemoCatalogStore {
 		return value === undefined ? null : clone(value as T);
 	}
 
-	async setMeta<T>(key: string, value: T): Promise<void> {
+	async setMeta<T>(key: string, value: T, signal?: AbortSignal): Promise<void> {
+		signal?.throwIfAborted();
 		this.metadata.set(key, clone(value));
 	}
 
-	async deleteMeta(key: string): Promise<void> {
+	async deleteMeta(key: string, signal?: AbortSignal): Promise<void> {
+		signal?.throwIfAborted();
 		this.metadata.delete(key);
 	}
 
@@ -523,14 +529,14 @@ export class FallbackMemoCatalogStore implements MemoCatalogStore {
 		return { ...this.lifecycle };
 	}
 
-	replaceFilePartition(partition: CatalogFilePartition): Promise<number> {
-		return this.run((store) => store.replaceFilePartition(partition));
+	replaceFilePartition(partition: CatalogFilePartition, signal?: AbortSignal): Promise<number> {
+		return this.run((store) => store.replaceFilePartition(partition, signal), signal);
 	}
-	replaceFilePartitions(partitions: readonly CatalogFilePartition[]): Promise<number> {
-		return this.run((store) => store.replaceFilePartitions(partitions));
+	replaceFilePartitions(partitions: readonly CatalogFilePartition[], signal?: AbortSignal): Promise<number> {
+		return this.run((store) => store.replaceFilePartitions(partitions, signal), signal);
 	}
-	deleteFilePartition(sourcePath: string): Promise<number> {
-		return this.run((store) => store.deleteFilePartition(sourcePath));
+	deleteFilePartition(sourcePath: string, signal?: AbortSignal): Promise<number> {
+		return this.run((store) => store.deleteFilePartition(sourcePath, signal), signal);
 	}
 	getFile(sourcePath: string): Promise<CatalogFileRecord | null> {
 		return this.run((store) => store.getFile(sourcePath));
@@ -596,14 +602,14 @@ export class FallbackMemoCatalogStore implements MemoCatalogStore {
 		return this.run((store) => store.listDailyAggregates(fromDate, toDate));
 	}
 	getCoverage(): Promise<CatalogCoverage> { return this.run((store) => store.getCoverage()); }
-	setCoverage(coverage: CatalogCoverage): Promise<void> {
-		return this.saveScanProgress(coverage, []);
+	setCoverage(coverage: CatalogCoverage, signal?: AbortSignal): Promise<void> {
+		return this.saveScanProgress(coverage, [], signal);
 	}
 
-	async saveScanProgress(coverage: CatalogCoverage, metadata: readonly CatalogMetaEntry[]): Promise<void> {
+	async saveScanProgress(coverage: CatalogCoverage, metadata: readonly CatalogMetaEntry[], signal?: AbortSignal): Promise<void> {
 		await this.run(async (store) => {
 			if (store !== this.fallback) {
-				await store.saveScanProgress(coverage, metadata);
+				await store.saveScanProgress(coverage, metadata, signal);
 				return;
 			}
 			const files = await store.listFiles();
@@ -614,15 +620,16 @@ export class FallbackMemoCatalogStore implements MemoCatalogStore {
 				coveredFromDate: files.map((file) => file.logicalDate).sort()[0] ?? null,
 				coveredFileCount,
 				pendingFileCount: Math.max(0, coverage.totalFileCount - coveredFileCount),
-			}, metadata);
-		});
+			}, metadata, signal);
+		}, signal);
+		signal?.throwIfAborted();
 		this.lifecycle = coverage.kind === "rebuilding"
 			? { state: "rebuilding", persistent: !this.fallbackActive, writable: true, reason: null }
 			: this.fallbackActive ? degradedLifecycle("indexeddb_unavailable") : this.primary.getLifecycle();
 	}
 	getMeta<T>(key: string): Promise<T | null> { return this.run((store) => store.getMeta<T>(key)); }
-	setMeta<T>(key: string, value: T): Promise<void> { return this.run((store) => store.setMeta(key, value)); }
-	deleteMeta(key: string): Promise<void> { return this.run((store) => store.deleteMeta(key)); }
+	setMeta<T>(key: string, value: T, signal?: AbortSignal): Promise<void> { return this.run(store => store.setMeta(key, value, signal), signal); }
+	deleteMeta(key: string, signal?: AbortSignal): Promise<void> { return this.run(store => store.deleteMeta(key, signal), signal); }
 	clear(preserveMetaKeys?: readonly string[]): Promise<void> {
 		return this.run((store) => store.clear(preserveMetaKeys));
 	}

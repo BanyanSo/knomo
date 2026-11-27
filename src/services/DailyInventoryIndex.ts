@@ -21,6 +21,7 @@ export class DailyInventoryIndex {
 		entries: readonly CatalogInventoryEntry[],
 		scopeKey: string,
 		runtime: CooperativeTaskRuntime,
+		signal?: AbortSignal,
 	): Promise<void> {
 		const next = new DailyInventoryIndex();
 		const yieldController = new CooperativeYieldController(runtime);
@@ -28,6 +29,7 @@ export class DailyInventoryIndex {
 			next.upsertEntry(entry);
 			if (yieldController.shouldYield()) await yieldController.yieldNow();
 		}
+		signal?.throwIfAborted();
 		this.byPath = next.byPath;
 		this.pathsByPeriod = next.pathsByPeriod;
 		this.scopeKey = scopeKey;

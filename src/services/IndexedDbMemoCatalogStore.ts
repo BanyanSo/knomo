@@ -226,12 +226,13 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 		return { ...this.lifecycle };
 	}
 
-	async replaceFilePartition(partition: CatalogFilePartition): Promise<number> {
-		return this.replaceFilePartitions([partition]);
+	async replaceFilePartition(partition: CatalogFilePartition, signal?: AbortSignal): Promise<number> {
+		return this.replaceFilePartitions([partition], signal);
 	}
 
-	async replaceFilePartitions(partitions: readonly CatalogFilePartition[]): Promise<number> {
+	async replaceFilePartitions(partitions: readonly CatalogFilePartition[], signal?: AbortSignal): Promise<number> {
 		await this.open();
+		signal?.throwIfAborted();
 		if (partitions.length === 0) {
 			return this.getCatalogRevision();
 		}
@@ -240,7 +241,8 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 			[FILES_STORE, FILE_HEADERS_STORE, OBSERVATIONS_STORE, POSTINGS_STORE, TIME_BUOYS_STORE, AGGREGATES_STORE, META_STORE],
 			"readwrite",
 		);
-		const done = waitForTransaction(transaction);
+		const done = waitForTransaction(transaction, signal);
+		void done.catch(() => undefined);
 		const files = transaction.objectStore(FILES_STORE);
 		const observations = transaction.objectStore(OBSERVATIONS_STORE);
 		const postings = transaction.objectStore(POSTINGS_STORE);
@@ -278,6 +280,7 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 				Promise.all(partitionRequests),
 				revisionRequest,
 			]);
+			signal?.throwIfAborted();
 			for (const { partition, observationKeys, postingKeys, buoyKeys, existingObservations, reuseExisting } of partitionsWithKeys) {
 				files.put(partition.file);
 				transaction.objectStore(FILE_HEADERS_STORE).put(toCatalogFileHeader(partition.file));
@@ -326,14 +329,16 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 		}
 	}
 
-	async deleteFilePartition(sourcePath: string): Promise<number> {
+	async deleteFilePartition(sourcePath: string, signal?: AbortSignal): Promise<number> {
 		await this.open();
+		signal?.throwIfAborted();
 		const generation = this.snapshotGeneration;
 		const transaction = this.getDatabase().transaction(
 			[FILES_STORE, FILE_HEADERS_STORE, OBSERVATIONS_STORE, POSTINGS_STORE, TIME_BUOYS_STORE, AGGREGATES_STORE, META_STORE],
 			"readwrite",
 		);
-		const done = waitForTransaction(transaction);
+		const done = waitForTransaction(transaction, signal);
+		void done.catch(() => undefined);
 		const files = transaction.objectStore(FILES_STORE);
 		const observations = transaction.objectStore(OBSERVATIONS_STORE);
 		const postings = transaction.objectStore(POSTINGS_STORE);
@@ -362,6 +367,7 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 			return currentRevision;
 		}
 		try {
+			signal?.throwIfAborted();
 			transaction.objectStore(FILE_HEADERS_STORE).delete(sourcePath);
 			for (const key of observationKeys) observations.delete(key);
 			for (const key of postingKeys) postings.delete(key);
@@ -892,24 +898,25 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 		return (await this.getMeta<CatalogCoverage>(COVERAGE_META)) ?? { ...DEFAULT_CATALOG_COVERAGE };
 	}
 
-	setCoverage(coverage: CatalogCoverage): Promise<void> {
-		return this.saveScanProgress(coverage, []);
+	setCoverage(coverage: CatalogCoverage, signal?: AbortSignal): Promise<void> {
+		return this.saveScanProgress(coverage, [], signal);
 	}
 
-	async saveScanProgress(coverage: CatalogCoverage, metadata: readonly CatalogMetaEntry[]): Promise<void> {
-		if (coverage.kind === "rebuilding") {
-			this.lifecycle = { state: "rebuilding", persistent: true, writable: true, reason: null };
-		}
+	async saveScanProgress(coverage: CatalogCoverage, metadata: readonly CatalogMetaEntry[], signal?: AbortSignal): Promise<void> {
 		await this.open();
+		signal?.throwIfAborted();
 		const transaction = this.getDatabase().transaction(META_STORE, "readwrite");
-		const done = waitForTransaction(transaction);
+		const done = waitForTransaction(transaction, signal);
 		const store = transaction.objectStore(META_STORE);
 		store.put({ key: COVERAGE_META, value: coverage } satisfies CatalogMetaRecord<CatalogCoverage>);
 		for (const entry of metadata) {
 			store.put({ key: entry.key, value: entry.value } satisfies CatalogMetaRecord);
 		}
 		await done;
-		if (coverage.kind !== "rebuilding") {
+		signal?.throwIfAborted();
+		if (coverage.kind === "rebuilding") {
+			this.lifecycle = { state: "rebuilding", persistent: true, writable: true, reason: null };
+		} else {
 			this.lifecycle = { state: "ready", persistent: true, writable: true, reason: null };
 		}
 	}
@@ -923,18 +930,20 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 		return record?.value ?? null;
 	}
 
-	async setMeta<T>(key: string, value: T): Promise<void> {
+	async setMeta<T>(key: string, value: T, signal?: AbortSignal): Promise<void> {
 		await this.open();
+		signal?.throwIfAborted();
 		const transaction = this.getDatabase().transaction(META_STORE, "readwrite");
-		const done = waitForTransaction(transaction);
+		const done = waitForTransaction(transaction, signal);
 		transaction.objectStore(META_STORE).put({ key, value } satisfies CatalogMetaRecord<T>);
 		await done;
 	}
 
-	async deleteMeta(key: string): Promise<void> {
+	async deleteMeta(key: string, signal?: AbortSignal): Promise<void> {
 		await this.open();
+		signal?.throwIfAborted();
 		const transaction = this.getDatabase().transaction(META_STORE, "readwrite");
-		const done = waitForTransaction(transaction);
+		const done = waitForTransaction(transaction, signal);
 		transaction.objectStore(META_STORE).delete(key);
 		await done;
 	}
@@ -1398,10 +1407,18 @@ function requestResult<T>(request: IDBRequest<T>): Promise<T> {
 	});
 }
 
-function waitForTransaction(transaction: IDBTransaction): Promise<void> {
+function waitForTransaction(transaction: IDBTransaction, signal?: AbortSignal): Promise<void> {
 	return new Promise<void>((resolve, reject) => {
-		transaction.oncomplete = () => resolve();
-		transaction.onerror = () => reject(transaction.error ?? new Error("Memo Catalog IndexedDB transaction failed."));
-		transaction.onabort = () => reject(transaction.error ?? new Error("Memo Catalog IndexedDB transaction aborted."));
+		const abort = () => { try { transaction.abort(); } catch { /* 事务已经结束。 */ } };
+		const cleanup = () => signal?.removeEventListener("abort", abort);
+		signal?.addEventListener("abort", abort, { once: true });
+		transaction.oncomplete = () => { cleanup(); resolve(); };
+		transaction.onerror = () => {
+			if (!signal?.aborted) reject(transaction.error ?? new Error("Memo Catalog IndexedDB transaction failed."));
+		};
+		transaction.onabort = () => {
+			cleanup();
+			reject(signal?.aborted ? signal.reason : transaction.error ?? new Error("Memo Catalog IndexedDB transaction aborted."));
+		};
 	});
 }

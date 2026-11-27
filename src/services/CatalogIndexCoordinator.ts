@@ -59,9 +59,11 @@ export interface CatalogIndexCoordinatorOptions {
 	now?: () => number;
 	onProgress?: (coverage: CatalogCoverage, scan: CatalogScanSnapshot) => void | Promise<void>;
 	onCatalogSettled?: () => void | Promise<void>;
+	onInventoryReconciled?: (dailyScope: string) => void;
 	onDailyPeriodsChanged?: (periods: readonly string[]) => void | Promise<void>;
 	preserveMetaKeysOnRebuild?: readonly string[];
 	isConfigurationComplete?: () => boolean;
+	isDailyScopeCurrent?: (scope: string) => boolean;
 	dailyInventory?: DailyInventoryIndex;
 	workQueue?: LowPriorityWorkRunner;
 	yieldControl?: () => Promise<void>;
@@ -80,9 +82,11 @@ export class CatalogIndexCoordinator {
 	private readonly onSourceEvent: CatalogIndexCoordinatorOptions["onSourceEvent"];
 	private readonly deferSourceModify: CatalogIndexCoordinatorOptions["deferSourceModify"];
 	private readonly onCatalogSettled: (() => void | Promise<void>) | null;
+	private readonly onInventoryReconciled: CatalogIndexCoordinatorOptions["onInventoryReconciled"];
 	private readonly onDailyPeriodsChanged: ((periods: readonly string[]) => void | Promise<void>) | null;
 	private readonly preserveMetaKeysOnRebuild: readonly string[];
 	private readonly isConfigurationComplete: () => boolean;
+	private readonly isDailyScopeCurrent: (scope: string) => boolean;
 	private readonly dailyInventory: DailyInventoryIndex | null;
 	private readonly workQueue: LowPriorityWorkRunner | null;
 	private readonly externalYieldControl: (() => Promise<void>) | null;
@@ -100,6 +104,9 @@ export class CatalogIndexCoordinator {
 	private coveredFileCount = 0;
 	private activePath: string | null = null;
 	private dailyConfig: DailyNotesConfig | null = null;
+	private inventoryScope: string | null = null;
+	private scopeController = new AbortController();
+	private inventorySignal = this.scopeController.signal;
 	private settingsFingerprint = "";
 	private checkpointStartedAt = 0;
 	private processedSinceCheckpoint = 0;
@@ -141,9 +148,11 @@ export class CatalogIndexCoordinator {
 		this.onSourceEvent = options.onSourceEvent;
 		this.deferSourceModify = options.deferSourceModify;
 		this.onCatalogSettled = options.onCatalogSettled ?? null;
+		this.onInventoryReconciled = options.onInventoryReconciled;
 		this.onDailyPeriodsChanged = options.onDailyPeriodsChanged ?? null;
 		this.preserveMetaKeysOnRebuild = [...new Set(options.preserveMetaKeysOnRebuild ?? [])];
 		this.isConfigurationComplete = options.isConfigurationComplete ?? (() => true);
+		this.isDailyScopeCurrent = options.isDailyScopeCurrent ?? (() => true);
 		this.dailyInventory = options.dailyInventory ?? null;
 		this.workQueue = options.workQueue ?? null;
 		this.externalYieldControl = options.yieldControl ?? null;
@@ -178,6 +187,19 @@ export class CatalogIndexCoordinator {
 		await this.reconcileInventory();
 	}
 
+	hasInventoryFailure(): boolean {
+		return this.failedPaths.has("");
+	}
+
+	invalidateDailyScope(): void {
+		this.scopeController.abort(new Error("Catalog Daily scope changed."));
+		this.scopeController = new AbortController();
+		// 新范围完整发现会重建队列，旧范围的定向请求必须结束。
+		this.queue = [];
+		this.pendingDeletedPaths.clear();
+		for (const path of this.pathResolvers.keys()) this.resolvePath(path);
+	}
+
 	waitForIdle(): Promise<void> {
 		if (this.isIdle()) {
 			return Promise.resolve();
@@ -197,6 +219,8 @@ export class CatalogIndexCoordinator {
 
 	async refreshPaths(paths: readonly string[]): Promise<void> {
 		if (!this.opened || this.isStopped()) throw new Error("Memo Catalog is not available.");
+		const signal = this.inventorySignal;
+		signal.throwIfAborted();
 		const normalizedPaths = [...new Set(paths.map((path) => normalizePath(path)))];
 		const refreshed = normalizedPaths.map((path) => new Promise<void>((resolve) => {
 			const resolvers = this.pathResolvers.get(path) ?? [];
@@ -216,6 +240,7 @@ export class CatalogIndexCoordinator {
 		}
 		this.scheduleDrain();
 		await Promise.all(refreshed);
+		if (!this.isStopped()) signal.throwIfAborted();
 	}
 
 	// 定向读取只核对文件对象。调用方按磁盘字节复核版本，索引重扫或迟到的文件时间通知不撤销读取。
@@ -230,9 +255,9 @@ export class CatalogIndexCoordinator {
 		return { path, logicalDate, ...parsed };
 	}
 
-	private notifyPresentationSource(source: BeaconSource, revision: CatalogPathRevision, settings: string): void {
+	private notifyPresentationSource(source: BeaconSource, revision: CatalogPathRevision, settings: string, signal: AbortSignal): void {
 		queueMicrotask(() => {
-			if (!this.isStopped() && settings === this.settingsFingerprint && this.isPathRevisionCurrent(source.path, revision)) {
+			if (this.isInventoryCurrent(signal) && settings === this.settingsFingerprint && this.isPathRevisionCurrent(source.path, revision)) {
 				this.onPresentationSource?.(source);
 			}
 		});
@@ -240,6 +265,8 @@ export class CatalogIndexCoordinator {
 
 	async replaceCommittedFile(input: MarkdownCatalogCommitInput): Promise<void> {
 		if (!this.opened || this.isStopped()) throw new Error("Memo Catalog is not available.");
+		const signal = this.inventorySignal;
+		signal.throwIfAborted();
 		const sourcePath = normalizePath(input.file.path);
 		const inventory: CatalogInventoryEntry = {
 			sourcePath,
@@ -250,10 +277,11 @@ export class CatalogIndexCoordinator {
 		this.bumpPathGeneration(sourcePath);
 		const revision = { generation: this.getPathGeneration(sourcePath), mtime: input.file.stat.mtime, size: input.file.stat.size };
 		const settingsFingerprint = this.settingsFingerprint;
-		this.notifyPresentationSource({ path: sourcePath, logicalDate: input.logicalDate, ...input.parsed }, revision, settingsFingerprint);
+		this.notifyPresentationSource({ path: sourcePath, logicalDate: input.logicalDate, ...input.parsed }, revision, settingsFingerprint, signal);
 		if (this.reconciling || this.reconcileQueued) this.reconcileAgain = true;
 		await this.runPathSerial(sourcePath, async () => {
 			if (this.isStopped()) throw new Error("Memo Catalog is not available.");
+			signal.throwIfAborted();
 			const catalogRevision = await this.catalogService.replaceFile({
 				inventory,
 				sourceRevision: input.parsed.sourceRevision,
@@ -264,9 +292,11 @@ export class CatalogIndexCoordinator {
 				auditedAt: this.now(),
 			}, {
 				sliceBudgetMs: Math.max(1, Math.min(8, this.sliceBudgetMs)), yieldControl: () => this.yieldToEventLoop(),
-				isCurrent: () => !this.isStopped() && settingsFingerprint === this.settingsFingerprint && this.isPathRevisionCurrent(sourcePath, revision),
+				signal,
+				isCurrent: () => this.isInventoryCurrent(signal) && settingsFingerprint === this.settingsFingerprint && this.isPathRevisionCurrent(sourcePath, revision),
 			});
 			if (this.isStopped()) throw new Error("Memo Catalog is not available.");
+			signal.throwIfAborted();
 			if (catalogRevision === null) {
 				this.requeueCurrentPath(sourcePath);
 				throw new Error("Memo Catalog source changed during preparation.");
@@ -275,7 +305,8 @@ export class CatalogIndexCoordinator {
 			this.setPathCovered(sourcePath, true);
 			this.failedPaths.delete(sourcePath);
 			const coverage = this.buildCoverage();
-			await this.catalogService.getStore().setCoverage(coverage);
+			await this.catalogService.getStore().setCoverage(coverage, signal);
+			signal.throwIfAborted();
 			this.notifyProgress(coverage);
 			this.notifyDailyPeriodsChanged([inventory.logicalDate.slice(0, 7)]);
 		});
@@ -301,10 +332,11 @@ export class CatalogIndexCoordinator {
 		} finally {
 			if (this.rebuilding) {
 				this.rebuilding = false;
-				if (!this.isStopped()) {
+				if (!this.isStopped() && !this.inventorySignal.aborted) {
 					const coverage = this.buildCoverage();
-					await this.catalogService.getStore().setCoverage(coverage).catch(() => undefined);
-					this.notifyProgress(coverage);
+					const signal = this.inventorySignal;
+					await this.catalogService.getStore().setCoverage(coverage, signal).catch(() => undefined);
+					if (!signal.aborted) this.notifyProgress(coverage);
 				}
 			}
 		}
@@ -326,6 +358,7 @@ export class CatalogIndexCoordinator {
 			return;
 		}
 		if (!confirmed) this.onSourceEvent?.(file.path, "change");
+		if (this.deferEventDuringScopeChange()) return;
 		const entry = this.toInventoryEntry(file);
 		if (entry === null) return;
 		if (this.reconciling || this.reconcileQueued) this.reconcileAgain = true;
@@ -338,6 +371,7 @@ export class CatalogIndexCoordinator {
 
 	private handleFileRenamed(file: unknown, oldPath: string): void {
 		if (file instanceof TFile || file instanceof TFolder) this.onSourceEvent?.(oldPath, "rename", file.path);
+		if (this.deferEventDuringScopeChange()) return;
 		const normalizedOldPath = normalizePath(oldPath);
 		if (file instanceof TFolder) {
 			if (this.reconciling || this.reconcileQueued) this.reconcileAgain = true;
@@ -370,6 +404,7 @@ export class CatalogIndexCoordinator {
 
 	private handleFileDeleted(file: unknown): void {
 		if (file instanceof TFile || file instanceof TFolder) this.onSourceEvent?.(file.path, "delete");
+		if (this.deferEventDuringScopeChange()) return;
 		if (file instanceof TFolder) {
 			if (this.reconciling || this.reconcileQueued) this.reconcileAgain = true;
 			this.enqueueDeletedFolderPaths(normalizePath(file.path));
@@ -384,6 +419,13 @@ export class CatalogIndexCoordinator {
 		if (this.reconciling || this.reconcileQueued) this.reconcileAgain = true;
 		this.enqueueDeletedPath(sourcePath);
 		this.scheduleDrain();
+	}
+
+	private deferEventDuringScopeChange(): boolean {
+		if (!this.inventorySignal.aborted) return false;
+		// 新范围的清单可能已经取样，期间的文件事件须留给下一轮发现。
+		if (this.reconciling) this.reconcileAgain = true;
+		return true;
 	}
 
 	private handleVisibilityChange(): void {
@@ -432,37 +474,39 @@ export class CatalogIndexCoordinator {
 
 	private async reconcileInventoryNow(): Promise<void> {
 		if (!this.opened || this.isStopped()) return;
+		const signal = this.scopeController.signal;
 		this.reconcileQueued = false;
 		this.reconciling = true;
 		try {
-			this.dailyConfig = await this.getDailyConfig();
-			if (this.isStopped()) return;
-			this.settingsFingerprint = buildSettingsFingerprint(this.dailyConfig);
-			const runtime = this.createCooperativeRuntime();
-			const inventory = await collectDailyInventory(this.app, this.dailyConfig, runtime);
-			if (this.isStopped()) return;
+			const dailyConfig = await this.getDailyConfig();
+			if (signal.aborted || this.isStopped()) return;
+			const dailyScope = buildDailyInventoryScopeKey(dailyConfig);
+			const runtime = this.createCooperativeRuntime(signal);
+			const inventory = await collectDailyInventory(this.app, dailyConfig, runtime);
+			if (signal.aborted || this.isStopped()) return;
 			const yieldController = new CooperativeYieldController(runtime);
 			const nextInventoryByPath = new Map<string, CatalogInventoryEntry>();
 			for (const entry of inventory) {
 				nextInventoryByPath.set(entry.sourcePath, entry);
 				if (yieldController.shouldYield()) {
 					await yieldController.yieldNow();
-					if (this.isStopped()) return;
+					if (signal.aborted || this.isStopped()) return;
 				}
 			}
+			if (!this.isDailyScopeCurrent(dailyScope) || signal.aborted || this.isStopped()) return;
+			await this.dailyInventory?.replaceCooperatively(inventory, dailyScope, runtime, signal);
+			if (signal.aborted || this.isStopped()) return;
 			this.inventoryByPath = nextInventoryByPath;
-			await this.dailyInventory?.replaceCooperatively(
-				inventory,
-				buildDailyInventoryScopeKey(this.dailyConfig),
-				runtime,
-			);
-			if (this.isStopped()) return;
+			this.dailyConfig = dailyConfig;
+			this.inventoryScope = dailyScope;
+			this.settingsFingerprint = buildSettingsFingerprint(dailyConfig);
+			this.inventorySignal = signal;
 
 			const store = this.catalogService.getStore();
 			const storedFiles = await store.listFileHeaders();
-			if (this.isStopped()) return;
+			if (signal.aborted || this.isStopped()) return;
 			const previousCoverage = await store.getCoverage();
-			if (this.isStopped()) return;
+			if (signal.aborted || this.isStopped()) return;
 			this.suppressScannedPeriodChanges = storedFiles.length === 0 && previousCoverage.kind !== "complete";
 			if (storedFiles.length === 0 && inventory.length > 0) this.rebuilding = true;
 			const storedByPath = new Map<string, CatalogFileHeader>();
@@ -472,31 +516,32 @@ export class CatalogIndexCoordinator {
 			}
 			const changedPeriods = new Set<string>();
 			for (const storedFile of storedFiles) {
-				if (this.isStopped()) return;
+				if (signal.aborted || this.isStopped()) return;
 				if (!this.inventoryByPath.has(storedFile.sourcePath)) {
-					await this.deleteCatalogPathIfAbsent(storedFile.sourcePath);
+					await this.deleteCatalogPathIfAbsent(storedFile.sourcePath, signal);
 					changedPeriods.add(storedFile.logicalDate.slice(0, 7));
 				}
 				if (yieldController.shouldYield()) await yieldController.yieldNow();
 			}
 			for (const deletedPath of this.pendingDeletedPaths) {
-				if (this.isStopped()) return;
+				if (signal.aborted || this.isStopped()) return;
 				const stored = storedByPath.get(deletedPath);
-				await this.deleteCatalogPathIfAbsent(deletedPath);
+				await this.deleteCatalogPathIfAbsent(deletedPath, signal);
 				if (stored !== undefined) changedPeriods.add(stored.logicalDate.slice(0, 7));
 				storedByPath.delete(deletedPath);
 				if (yieldController.shouldYield()) await yieldController.yieldNow();
 			}
+			if (signal.aborted || this.isStopped()) return;
 			this.pendingDeletedPaths.clear();
 			if (!this.suppressScannedPeriodChanges) this.notifyDailyPeriodsChanged([...changedPeriods]);
 
 			const checkpoint = await store.getMeta<CatalogCheckpoint>(CATALOG_CHECKPOINT_META_KEY);
-			if (this.isStopped()) return;
+			if (signal.aborted || this.isStopped()) return;
 			const checkpointCompatible = checkpoint !== null
 				&& checkpoint.settingsFingerprint === this.settingsFingerprint
 				&& checkpoint.parserVersion === CATALOG_PARSER_VERSION;
 			const lastFullAuditAt = await store.getMeta<number>(CATALOG_LAST_FULL_AUDIT_META_KEY);
-			if (this.isStopped()) return;
+			if (signal.aborted || this.isStopped()) return;
 			const resumingFullAudit = checkpointCompatible && checkpoint.fullAudit;
 			const fullAuditDue = lastFullAuditAt === null
 				|| this.now() - lastFullAuditAt >= this.fullAuditIntervalMs;
@@ -533,21 +578,24 @@ export class CatalogIndexCoordinator {
 			}
 			await this.rebuildCoverageCounters(runtime);
 
-			this.queue = await sortPathsNewestFirst([...pending], this.inventoryByPath, runtime);
+			const queue = await sortPathsNewestFirst([...pending], this.inventoryByPath, runtime);
+			if (signal.aborted || this.isStopped()) return;
+			this.queue = queue;
 			this.fullAuditScheduled = resumingFullAudit || startingFullAudit;
 			this.checkpointStartedAt = checkpointCompatible ? checkpoint.startedAt : this.now();
 			this.processedSinceCheckpoint = 0;
 			this.lastCheckpointAt = this.now();
 			this.failedPaths.clear();
-			await this.saveProgress(true, true);
-			if (this.isStopped()) return;
+			await this.saveProgress(true, true, signal);
+			if (signal.aborted || this.isStopped()) return;
 			if (this.queue.length === 0) {
-				await this.finishScan();
+				await this.finishScan(signal);
 			} else {
 				this.scheduleDrain();
 			}
+			if (this.isInventoryCurrent(signal)) this.onInventoryReconciled?.(dailyScope);
 		} catch (error) {
-			if (this.isStopped()) return;
+			if (signal.aborted || this.isStopped()) return;
 			this.rebuilding = false;
 			const failure = {
 				sourcePath: "",
@@ -555,8 +603,8 @@ export class CatalogIndexCoordinator {
 			};
 			this.failedPaths.set("", failure);
 			const store = this.catalogService.getStore();
-			await store.setMeta<CatalogFailure[]>(CATALOG_FAILED_PATHS_META_KEY, [failure]);
-			await store.setCoverage(this.buildCoverage()).catch(() => undefined);
+			await store.setMeta<CatalogFailure[]>(CATALOG_FAILED_PATHS_META_KEY, [failure], signal);
+			await store.setCoverage(this.buildCoverage(), signal).catch(() => undefined);
 		} finally {
 			this.reconciling = false;
 			this.closeStoreWhenSafe();
@@ -569,7 +617,7 @@ export class CatalogIndexCoordinator {
 	}
 
 	private scheduleDrain(): void {
-		if (this.isStopped() || this.paused || this.processing || this.drainQueued || this.drainTimer !== null
+		if (this.isStopped() || this.inventorySignal.aborted || this.paused || this.processing || this.drainQueued || this.drainTimer !== null
 			|| (this.queue.length === 0 && this.pendingDeletedPaths.size === 0)) {
 			return;
 		}
@@ -585,7 +633,8 @@ export class CatalogIndexCoordinator {
 	}
 
 	private async drainSlice(): Promise<void> {
-		if (this.processing || this.paused || this.isStopped()) {
+		const signal = this.inventorySignal;
+		if (signal.aborted || this.processing || this.paused || this.isStopped()) {
 			return;
 		}
 		this.processing = true;
@@ -595,7 +644,8 @@ export class CatalogIndexCoordinator {
 				const deletedPath = this.pendingDeletedPaths.values().next().value;
 				if (deletedPath !== undefined) {
 					this.pendingDeletedPaths.delete(deletedPath);
-					await this.deleteCatalogPathIfAbsent(deletedPath);
+					await this.deleteCatalogPathIfAbsent(deletedPath, signal);
+					if (signal.aborted || this.isStopped()) return;
 					this.failedPaths.delete(deletedPath);
 					if (!this.queue.includes(deletedPath)) this.resolvePath(deletedPath);
 					this.processedSinceCheckpoint += 1;
@@ -607,7 +657,8 @@ export class CatalogIndexCoordinator {
 					break;
 				}
 				this.activePath = sourcePath;
-				await this.processPath(sourcePath);
+				await this.processPath(sourcePath, signal);
+				if (signal.aborted || this.isStopped()) return;
 				this.activePath = null;
 				if (!this.queue.includes(sourcePath) && !this.pendingDeletedPaths.has(sourcePath)) {
 					this.resolvePath(sourcePath);
@@ -620,7 +671,7 @@ export class CatalogIndexCoordinator {
 				&& monotonicNow() - sliceStartedAt < this.sliceBudgetMs);
 			if (!this.isStopped()) await this.saveProgress(this.paused);
 			if (!this.isStopped() && this.queue.length === 0 && this.pendingDeletedPaths.size === 0) {
-				await this.finishScan();
+				await this.finishScan(signal);
 			}
 		} finally {
 			this.activePath = null;
@@ -636,12 +687,13 @@ export class CatalogIndexCoordinator {
 		}
 	}
 
-	private async processPath(sourcePath: string): Promise<void> {
-		if (this.isStopped()) return;
+	private async processPath(sourcePath: string, signal: AbortSignal): Promise<void> {
+		if (signal.aborted || this.isStopped()) return;
 		const inventory = this.inventoryByPath.get(sourcePath);
 		const abstractFile = this.app.vault.getAbstractFileByPath(sourcePath);
 		if (inventory === undefined || !(abstractFile instanceof TFile)) {
-			await this.deleteCatalogPathIfAbsent(sourcePath);
+			await this.deleteCatalogPathIfAbsent(sourcePath, signal);
+			if (signal.aborted || this.isStopped()) return;
 			this.removeInventoryEntry(sourcePath);
 			return;
 		}
@@ -653,7 +705,7 @@ export class CatalogIndexCoordinator {
 		const settingsFingerprint = this.settingsFingerprint;
 		try {
 			const raw = await this.app.vault.readBinary(abstractFile);
-			if (this.isStopped()) return;
+			if (signal.aborted || this.isStopped()) return;
 			const bytes = new Uint8Array(raw);
 			const parsed = await this.parser.parse({
 				sourcePath,
@@ -663,15 +715,16 @@ export class CatalogIndexCoordinator {
 				sliceBudgetMs: Math.max(1, Math.min(8, this.sliceBudgetMs)),
 				yieldControl: () => this.yieldToEventLoop(),
 			});
-			if (this.isStopped()) return;
-			this.notifyPresentationSource({ path: sourcePath, logicalDate: inventory.logicalDate, ...parsed }, revision, settingsFingerprint);
+			if (signal.aborted || this.isStopped()) return;
+			this.notifyPresentationSource({ path: sourcePath, logicalDate: inventory.logicalDate, ...parsed }, revision, settingsFingerprint, signal);
 			await this.runPathSerial(sourcePath, async () => {
+				if (signal.aborted || this.isStopped()) return;
 				if (!this.isPathRevisionCurrent(sourcePath, revision)) {
 					this.requeueCurrentPath(sourcePath);
 					return;
 				}
 				const stored = await this.catalogService.getStore().getFile(sourcePath);
-				if (this.isStopped()) return;
+				if (signal.aborted || this.isStopped()) return;
 				if (!this.isPathRevisionCurrent(sourcePath, revision)) {
 					this.requeueCurrentPath(sourcePath);
 					return;
@@ -701,9 +754,10 @@ export class CatalogIndexCoordinator {
 						auditedAt: this.now(),
 					}, {
 						sliceBudgetMs: Math.max(1, Math.min(8, this.sliceBudgetMs)), yieldControl: () => this.yieldToEventLoop(),
-						isCurrent: () => !this.isStopped() && settingsFingerprint === this.settingsFingerprint && this.isPathRevisionCurrent(sourcePath, revision),
+						signal,
+						isCurrent: () => this.isInventoryCurrent(signal) && settingsFingerprint === this.settingsFingerprint && this.isPathRevisionCurrent(sourcePath, revision),
 					});
-					if (this.isStopped()) return;
+					if (signal.aborted || this.isStopped()) return;
 					if (catalogRevision === null) {
 						this.requeueCurrentPath(sourcePath);
 						return;
@@ -716,7 +770,7 @@ export class CatalogIndexCoordinator {
 				this.failedPaths.delete(sourcePath);
 			});
 		} catch (error) {
-			if (this.isStopped()) return;
+			if (signal.aborted || this.isStopped()) return;
 			this.setPathCovered(sourcePath, false);
 			this.failedPaths.set(sourcePath, { sourcePath, message: getErrorMessage(error) });
 		}
@@ -736,10 +790,13 @@ export class CatalogIndexCoordinator {
 		return this.workQueue?.run(CATALOG_SCAN_WORK_PRIORITY, action) ?? action();
 	}
 
-	private createCooperativeRuntime(): CooperativeTaskRuntime {
+	private createCooperativeRuntime(signal?: AbortSignal): CooperativeTaskRuntime {
 		return {
 			sliceBudgetMs: this.sliceBudgetMs,
-			yieldControl: () => this.yieldToEventLoop(),
+			yieldControl: async () => {
+				await this.yieldToEventLoop();
+				signal?.throwIfAborted();
+			},
 		};
 	}
 
@@ -751,8 +808,9 @@ export class CatalogIndexCoordinator {
 	private async saveProgress(
 		forceCheckpoint = false,
 		forceProgress = false,
+		signal = this.inventorySignal,
 	): Promise<void> {
-		if (this.isStopped() || (!forceCheckpoint && !this.shouldSaveProgress())) return;
+		if ((!forceCheckpoint && !this.shouldSaveProgress()) || !this.isInventoryCurrent(signal)) return;
 		const store = this.catalogService.getStore();
 		const coverage = this.buildCoverage();
 		const pendingPaths = [...new Set([
@@ -776,8 +834,8 @@ export class CatalogIndexCoordinator {
 		await store.saveScanProgress(coverage, [
 			{ key: CATALOG_CHECKPOINT_META_KEY, value: checkpoint },
 			{ key: CATALOG_FAILED_PATHS_META_KEY, value: failures },
-		]);
-		if (this.isStopped()) return;
+		], signal);
+		if (signal.aborted || this.isStopped()) return;
 		this.notifyProgress(coverage, forceProgress);
 	}
 
@@ -789,8 +847,8 @@ export class CatalogIndexCoordinator {
 		void Promise.resolve(this.onProgress({ ...coverage }, this.getScanSnapshot())).catch(() => undefined);
 	}
 
-	private async finishScan(): Promise<void> {
-		if (this.isStopped()) return;
+	private async finishScan(signal: AbortSignal): Promise<void> {
+		if (!this.isInventoryCurrent(signal)) return;
 		const store = this.catalogService.getStore();
 		if (this.failedPaths.size > 0) {
 			this.rebuilding = false;
@@ -804,10 +862,10 @@ export class CatalogIndexCoordinator {
 				totalFileCount: coverage.totalFileCount,
 				startedAt: this.checkpointStartedAt,
 				updatedAt: this.now(),
-			});
-			if (this.isStopped()) return;
-			await store.setCoverage(coverage);
-			if (this.isStopped()) return;
+			}, signal);
+			if (signal.aborted || this.isStopped()) return;
+			await store.setCoverage(coverage, signal);
+			if (signal.aborted || this.isStopped()) return;
 			this.fullAuditScheduled = false;
 			this.scheduleFailedPathRetry();
 			this.notifyProgress(coverage, true);
@@ -815,16 +873,16 @@ export class CatalogIndexCoordinator {
 			return;
 		}
 		if (this.fullAuditScheduled) {
-			await store.setMeta(CATALOG_LAST_FULL_AUDIT_META_KEY, this.now());
-			if (this.isStopped()) return;
+			await store.setMeta(CATALOG_LAST_FULL_AUDIT_META_KEY, this.now(), signal);
+			if (signal.aborted || this.isStopped()) return;
 			this.scheduleAuditWake(this.now(), false);
 		}
 		this.rebuilding = false;
-		await store.deleteMeta(CATALOG_CHECKPOINT_META_KEY);
-		if (this.isStopped()) return;
+		await store.deleteMeta(CATALOG_CHECKPOINT_META_KEY, signal);
+		if (signal.aborted || this.isStopped()) return;
 		const coverage = this.buildCoverage();
-		await store.setCoverage(coverage);
-		if (this.isStopped()) return;
+		await store.setCoverage(coverage, signal);
+		if (signal.aborted || this.isStopped()) return;
 		this.fullAuditScheduled = false;
 		this.suppressScannedPeriodChanges = false;
 		this.notifyProgress(coverage, true);
@@ -954,7 +1012,7 @@ export class CatalogIndexCoordinator {
 	}
 
 	private toInventoryEntry(file: TFile): CatalogInventoryEntry | null {
-		if (this.dailyConfig === null) return null;
+		if (this.inventorySignal.aborted || this.dailyConfig === null) return null;
 		const sourcePath = normalizePath(file.path);
 		const date = parseDailyNoteDateFromPath(sourcePath, this.dailyConfig);
 		return date === null ? null : {
@@ -966,7 +1024,7 @@ export class CatalogIndexCoordinator {
 	}
 
 	private matchesDailyPath(sourcePath: string): boolean {
-		return this.dailyConfig !== null
+		return !this.inventorySignal.aborted && this.dailyConfig !== null
 			&& parseDailyNoteDateFromPath(sourcePath, this.dailyConfig) !== null;
 	}
 
@@ -1045,10 +1103,10 @@ export class CatalogIndexCoordinator {
 		this.pathGenerations.set(sourcePath, this.getPathGeneration(sourcePath) + 1);
 	}
 
-	private async deleteCatalogPathIfAbsent(sourcePath: string): Promise<void> {
+	private async deleteCatalogPathIfAbsent(sourcePath: string, signal: AbortSignal): Promise<void> {
 		await this.runPathSerial(sourcePath, async () => {
-			if (this.isStopped() || this.inventoryByPath.has(sourcePath)) return;
-			await this.catalogService.deleteFile(sourcePath);
+			if (!this.isInventoryCurrent(signal) || this.inventoryByPath.has(sourcePath)) return;
+			await this.catalogService.deleteFile(sourcePath, signal);
 		});
 	}
 
@@ -1107,6 +1165,7 @@ export class CatalogIndexCoordinator {
 	private stop(): void {
 		if (this.stopped) return;
 		this.stopped = true;
+		this.scopeController.abort(new Error("Catalog indexing stopped."));
 		const win = this.app.workspace.containerEl.win;
 		for (const timer of [this.drainTimer, this.reconcileTimer, this.auditTimer]) {
 			if (timer !== null) {
@@ -1153,6 +1212,11 @@ export class CatalogIndexCoordinator {
 
 	private isStopped(): boolean {
 		return this.stopped || this.workQueue?.signal.aborted === true;
+	}
+
+	private isInventoryCurrent(signal: AbortSignal): boolean {
+		return !this.isStopped() && !signal.aborted
+			&& (this.inventoryScope === null || this.isDailyScopeCurrent(this.inventoryScope)) && !signal.aborted;
 	}
 
 	private resolveIdleIfNeeded(): void {

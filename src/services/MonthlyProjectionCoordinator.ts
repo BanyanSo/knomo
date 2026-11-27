@@ -148,6 +148,10 @@ export class MonthlyProjectionCoordinator {
 		if (this.discoveryPending) await this.discoverHistoricalPeriods(false);
 	}
 
+	needsConfigurationRecovery(): boolean {
+		return this.configuration !== null && (!this.projectionAllowed || this.reconciliationVersion !== this.reconciledVersion);
+	}
+
 	async handleConfigurationChanged(): Promise<void> {
 		const generation = ++this.configurationGeneration;
 		const previous = this.configuration;
@@ -230,6 +234,7 @@ export class MonthlyProjectionCoordinator {
 	run(ignoreCooldown = false): Promise<{ projected: number; failed: number }> {
 		if (this.isStopped()) return Promise.resolve({ projected: 0, failed: 0 });
 		if (!this.isProjectionAllowed()) {
+			this.projectionAllowed = false;
 			this.notifyStateChanged();
 			return Promise.resolve({ projected: 0, failed: 0 });
 		}
@@ -687,6 +692,7 @@ export class MonthlyProjectionCoordinator {
 		try {
 			if (!this.isProjectionAllowed()) {
 				// 不读取未知配置；恢复后从完整 inventory 和现有投影补齐漏掉的事件。
+				this.projectionAllowed = false;
 				this.reconciliationVersion++;
 				this.configurationGeneration++;
 				this.backgroundFailed = false;

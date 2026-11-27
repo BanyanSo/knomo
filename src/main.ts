@@ -13,7 +13,7 @@ import {
 	createCatalogDatabaseName,
 } from "./services/CatalogIndexCoordinator";
 import { DailyNoteService } from "./services/DailyNoteService";
-import { DailyInventoryIndex } from "./services/DailyInventoryIndex";
+import { buildDailyInventoryScopeKey, DailyInventoryIndex } from "./services/DailyInventoryIndex";
 import { DailyNotesProvider } from "./services/DailyNotesProvider";
 import { DiaryMemoParser } from "./services/DiaryMemoParser";
 import { DailyMemoWriteGateway } from "./services/DailyMemoWriteGateway";
@@ -129,45 +129,87 @@ export default class KnomoPlugin extends Plugin {
 			}),
 		]);
 		if (lowPriorityWorkQueue.signal.aborted) return;
+		const getDailyScope = (): string | null => {
+			const dailyConfig = dailyNotesProvider.getConfig();
+			return dailyConfig === null ? null : buildDailyInventoryScopeKey(dailyConfig);
+		};
+		let catalogInventoryScope: string | null = null;
+		let catalogInitialized = false;
+		let monthlyConfiguration: { key: string; operation: Promise<void> } | null = null;
+		let appliedMonthlyConfiguration: string | null = null;
+		const invalidateCatalogInventory = () => {
+			catalogInventoryScope = null;
+			catalogInitialized = false;
+			monthlyConfiguration = null;
+			appliedMonthlyConfiguration = null;
+		};
+		const acceptCatalogInventory = (scope: string) => {
+			if (lowPriorityWorkQueue.signal.aborted || getDailyScope() !== scope) return false;
+			const recovered = !catalogInitialized;
+			catalogInventoryScope = scope;
+			catalogInitialized = true;
+			return recovered;
+		};
 		const knomoCurrentConfigService = new KnomoCurrentConfigService(this.settingsService, dailyNotesProvider, () => getLanguage(), {
 			cancellationSignal: lowPriorityWorkQueue.signal,
 			prepareInitialization: async (reload) => {
+				if (knomoCurrentConfigService.getLastError() !== null) invalidateCatalogInventory();
 				if (reload) await this.initializeTimeBuoyDefaultSafely();
 				if (lowPriorityWorkQueue.signal.aborted) return;
 				if (this.settingsService.getLoadStatus() === "ready") await this.initializeMonthlyExcludeDefaultSafely();
 			},
 		});
+		const canProjectMonthly = () => !lowPriorityWorkQueue.signal.aborted && catalogInitialized
+			&& knomoCurrentConfigService.isMonthlyProjectionAllowed();
 		let catalogInitialization: Promise<void>;
-		let catalogInitialized = false;
-		const trackCatalogInventory = <T>(operation: Promise<T>): Promise<T> => {
+		const trackCatalogInventory = <T>(scope: string | null, operation: Promise<T>): Promise<T> => {
+			if (catalogInventoryScope !== scope) catalogInitialized = false;
+			catalogInventoryScope = scope;
+			const isCurrent = () => catalogInitialization === completion && catalogInventoryScope === scope
+				&& !lowPriorityWorkQueue.signal.aborted;
 			const tracked = operation.then(result => {
-				if (catalogInitialization === completion && !lowPriorityWorkQueue.signal.aborted) catalogInitialized = true;
+				if (isCurrent()) {
+					if (this.catalogIndexCoordinator!.hasInventoryFailure()) invalidateCatalogInventory();
+					else if (scope !== null) acceptCatalogInventory(scope);
+				}
 				return result;
+			}, error => {
+				if (isCurrent()) invalidateCatalogInventory();
+				throw error;
 			});
 			const completion = catalogInitialization = tracked.then(() => undefined);
 			// 调用方处理原始错误；共享等待也立即接住失败。
 			void catalogInitialization.catch(() => undefined);
 			return tracked;
 		};
-		const refreshCatalogInventory = (): Promise<CatalogRefreshResult> => {
+		const refreshCatalogInventory = (scope = getDailyScope()): Promise<CatalogRefreshResult> => {
 			const previous = catalogInitialization;
-			return trackCatalogInventory((async () => {
+			return trackCatalogInventory(scope, (async () => {
 				await previous.catch(() => undefined);
 				if (lowPriorityWorkQueue.signal.aborted) throw new Error("Catalog refresh cancelled.");
 				return this.catalogIndexCoordinator!.refreshLocalCatalog();
 			})());
 		};
 		let monthlyInitialization: Promise<void> | null = null;
+		const trackMonthlyConfiguration = (key: string, operation: Promise<void>): Promise<void> => {
+			const tracked = operation.then(() => {
+				if (monthlyConfiguration?.operation === tracked) appliedMonthlyConfiguration = key;
+			}).finally(() => {
+				if (monthlyConfiguration?.operation === tracked) monthlyConfiguration = null;
+			});
+			monthlyConfiguration = { key, operation: tracked };
+			return tracked;
+		};
 		const initializeMonthly = async () => {
 			// 配置通知可能排入新的 inventory，旧尝试完成不能提前放行 Monthly。
 			let inventory: Promise<void>;
 			do {
 				inventory = catalogInitialization;
-				await inventory;
+				await inventory.catch(() => undefined);
 			} while (inventory !== catalogInitialization);
-			if (lowPriorityWorkQueue.signal.aborted || !knomoCurrentConfigService.isMonthlyProjectionAllowed()) return;
+			if (!canProjectMonthly()) return;
 			if (monthlyInitialization === null) {
-				monthlyInitialization = this.monthlyProjectionCoordinator!.initialize().catch(error => {
+				monthlyInitialization = trackMonthlyConfiguration(getMonthlyConfigurationKey(), this.monthlyProjectionCoordinator!.initialize()).catch(error => {
 					monthlyInitialization = null;
 					throw error;
 				});
@@ -196,6 +238,24 @@ export default class KnomoPlugin extends Plugin {
 				locale: monthly.locale,
 			};
 		};
+		const getMonthlyConfigurationKey = () => JSON.stringify([getDailyScope(), getEffectiveMonthlySettings()]);
+		const refreshMonthlyConfiguration = async () => {
+			await initializeMonthly();
+			if (!canProjectMonthly()) return;
+			const key = getMonthlyConfigurationKey();
+			// 设置通知和设置页显式刷新共用同一次 Monthly 更新。
+			const monthly = this.monthlyProjectionCoordinator!;
+			if (monthlyConfiguration?.key === key) {
+				await monthlyConfiguration.operation.catch(error => {
+					if (!monthly.needsConfigurationRecovery()) throw error;
+				});
+				if (!canProjectMonthly() || getMonthlyConfigurationKey() !== key) return;
+				if (monthlyConfiguration?.key === key) return monthlyConfiguration.operation;
+			}
+			if (monthlyConfiguration !== null || key !== appliedMonthlyConfiguration || monthly.needsConfigurationRecovery()) {
+				await trackMonthlyConfiguration(key, monthly.handleConfigurationChanged());
+			}
+		};
 
 		const startupBootstrapService = new KnomoStartupBootstrapService(this.app, {
 			currentConfig: knomoCurrentConfigService,
@@ -223,7 +283,7 @@ export default class KnomoPlugin extends Plugin {
 					if (this.catalogReadService === null) throw new Error("Catalog read service is not available.");
 					return this.catalogReadService.listMonthlyProjectionPeriods();
 				},
-				isProjectionAllowed: () => catalogInitialized && knomoCurrentConfigService.isMonthlyProjectionAllowed(),
+				isProjectionAllowed: canProjectMonthly,
 				workQueue: lowPriorityWorkQueue,
 				onStateChanged: () => {
 					const failureVisible = this.monthlyProjectionCoordinator?.getProjectionState() === "failed";
@@ -252,7 +312,14 @@ export default class KnomoPlugin extends Plugin {
 					this.favoriteService?.sourceChanged(path, kind, newPath);
 				},
 				isConfigurationComplete: () => dailyNotesProvider.getConfig() !== null,
+				isDailyScopeCurrent: scope => getDailyScope() === scope,
 				onProgress: (coverage, scan) => this.updateOpenViewCatalogProgress(coverage, scan),
+				onInventoryReconciled: scope => {
+					if (acceptCatalogInventory(scope)) {
+						void configurationInitialization.catch(() => undefined)
+							.then(refreshMonthlyConfiguration).catch(() => settingTab?.refreshAttentionIfVisible());
+					}
+				},
 				onDailyPeriodsChanged: (periods) => this.monthlyProjectionCoordinator?.invalidateChangedPeriods(periods),
 				preserveMetaKeysOnRebuild: [MONTHLY_PROJECTION_CHECKPOINT_META_KEY],
 				onCatalogSettled: async () => {
@@ -443,15 +510,24 @@ export default class KnomoPlugin extends Plugin {
 			isActive: () => !lowPriorityWorkQueue.signal.aborted,
 		});
 
+		let observedDailyScope = getDailyScope();
+		let confirmedDailyScope = observedDailyScope;
+		this.register(dailyNotesProvider.onChanged(() => {
+			const scope = getDailyScope();
+			if (scope === observedDailyScope) return;
+			observedDailyScope = scope;
+			this.catalogIndexCoordinator!.invalidateDailyScope();
+			invalidateCatalogInventory();
+		}));
 		this.app.workspace.onLayoutReady(() => {
 			if (lowPriorityWorkQueue.signal.aborted) return;
-			let confirmedDailyConfiguration = JSON.stringify(dailyNotesProvider.getConfig());
-			knomoCurrentConfigService.start(this, async () => {
-				const nextDailyConfiguration = JSON.stringify(dailyNotesProvider.getConfig());
-				if (nextDailyConfiguration !== confirmedDailyConfiguration) {
+			const onConfigurationChanged = async () => {
+				const nextDailyScope = getDailyScope();
+				const dailyScopeChanged = nextDailyScope !== confirmedDailyScope;
+				if (dailyScopeChanged) {
 					this.beaconService?.configurationChanged();
 					this.favoriteService?.configurationChanged();
-					confirmedDailyConfiguration = nextDailyConfiguration;
+					confirmedDailyScope = nextDailyScope;
 					for (const leaf of this.app.workspace.getLeavesOfType(KNOMO_VIEW_TYPE)) {
 						if (leaf.view instanceof KnomoView) leaf.view.invalidateConfirmedDailyMemos();
 					}
@@ -459,20 +535,29 @@ export default class KnomoPlugin extends Plugin {
 				const nextTrashConfiguration = JSON.stringify([this.settingsService.getLoadStatus(), this.settingsService.getSettings().monthlyMemoFolder]);
 				trashStore.invalidateConfiguration(nextTrashConfiguration !== trashConfiguration);
 				trashConfiguration = nextTrashConfiguration;
+				if (this.settingsService.getLoadStatus() === "unavailable") invalidateCatalogInventory();
+				const dailyRefresh = dailyScopeChanged ? refreshCatalogInventory(nextDailyScope).catch(() => undefined) : null;
 				if (knomoCurrentConfigService.getStatus() !== "ready") await knomoCurrentConfigService.initialize();
 				if (lowPriorityWorkQueue.signal.aborted) return;
-				// 先恢复当前 inventory；Monthly 失败不能阻断独立索引与视图刷新。
-				await refreshCatalogInventory().catch(() => undefined);
+				// 标题、模板和 Monthly 输出规则不参与 Daily 范围键。
+				const scope = getDailyScope();
+				if (dailyRefresh !== null) {
+					await dailyRefresh;
+				} else if (scope !== catalogInventoryScope
+					|| (catalogInitialized && this.catalogIndexCoordinator!.hasInventoryFailure())) {
+					await refreshCatalogInventory(scope).catch(() => undefined);
+				}
 				try {
-					await initializeMonthly();
-					if (!lowPriorityWorkQueue.signal.aborted) await this.monthlyProjectionCoordinator?.handleConfigurationChanged();
+					await refreshMonthlyConfiguration();
 				} catch {
 					settingTab?.refreshAttentionIfVisible();
 				}
 				if (lowPriorityWorkQueue.signal.aborted) return;
 				void this.beaconService?.refresh();
 				await this.queueRefreshOpenViews();
-			});
+			};
+			knomoCurrentConfigService.start(this, onConfigurationChanged);
+			if (getDailyScope() !== confirmedDailyScope) void onConfigurationChanged().catch(() => settingTab?.refreshAttentionIfVisible());
 			this.registerDomEvent(this.app.workspace.containerEl.win, "focus", () => {
 				if (!lowPriorityWorkQueue.signal.aborted) void dailyNotesProvider.loadConfig().catch(() => settingTab?.refreshAttentionIfVisible());
 			});
@@ -602,7 +687,7 @@ export default class KnomoPlugin extends Plugin {
 		// 前台默认值已完成；后台配置串行链与 inventory 同步启动。
 		const configurationInitialization = knomoCurrentConfigService.initialize();
 		void startupBootstrapService.initialize(configurationInitialization).catch(() => undefined);
-		void trackCatalogInventory(this.catalogIndexCoordinator.initialize());
+		void trackCatalogInventory(getDailyScope(), this.catalogIndexCoordinator.initialize()).catch(() => undefined);
 		this.runtimeInitializationPromise = initializeCatalogRuntime({
 			initializeCatalog: () => catalogInitialization,
 			primeCatalog: async () => { await this.catalogReadService?.prime(); },

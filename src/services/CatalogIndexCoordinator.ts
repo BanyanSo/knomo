@@ -46,6 +46,8 @@ interface CatalogPathRevision {
 	size: number;
 }
 
+export type CatalogDailyPeriodChange = "changed" | "verify-sources" | "source-readable";
+
 export interface CatalogIndexCoordinatorOptions {
 	deferSourceModify?: (file: TFile, finish: (confirmed: boolean) => void) => boolean;
 	onPresentationSource?: (source: BeaconSource) => void;
@@ -60,7 +62,7 @@ export interface CatalogIndexCoordinatorOptions {
 	onProgress?: (coverage: CatalogCoverage, scan: CatalogScanSnapshot) => void | Promise<void>;
 	onCatalogSettled?: () => void | Promise<void>;
 	onInventoryReconciled?: (dailyScope: string) => void;
-	onDailyPeriodsChanged?: (periods: readonly string[]) => void | Promise<void>;
+	onDailyPeriodsChanged?: (periods: readonly string[], change: CatalogDailyPeriodChange) => void | Promise<void>;
 	preserveMetaKeysOnRebuild?: readonly string[];
 	isConfigurationComplete?: () => boolean;
 	isDailyScopeCurrent?: (scope: string) => boolean;
@@ -83,7 +85,7 @@ export class CatalogIndexCoordinator {
 	private readonly deferSourceModify: CatalogIndexCoordinatorOptions["deferSourceModify"];
 	private readonly onCatalogSettled: (() => void | Promise<void>) | null;
 	private readonly onInventoryReconciled: CatalogIndexCoordinatorOptions["onInventoryReconciled"];
-	private readonly onDailyPeriodsChanged: ((periods: readonly string[]) => void | Promise<void>) | null;
+	private readonly onDailyPeriodsChanged: NonNullable<CatalogIndexCoordinatorOptions["onDailyPeriodsChanged"]> | null;
 	private readonly preserveMetaKeysOnRebuild: readonly string[];
 	private readonly isConfigurationComplete: () => boolean;
 	private readonly isDailyScopeCurrent: (scope: string) => boolean;
@@ -94,6 +96,7 @@ export class CatalogIndexCoordinator {
 	private readonly coveredPaths = new Set<string>();
 	private readonly coverageByDate = new Map<string, { total: number; covered: number }>();
 	private readonly pendingDeletedPaths = new Set<string>();
+	private readonly pendingPeriodChecks = new Map<string, "verify-sources" | "source-readable">();
 	private readonly failedPaths = new Map<string, CatalogFailure>();
 	private readonly idleResolvers: Array<() => void> = [];
 	private readonly pathResolvers = new Map<string, Array<() => void>>();
@@ -197,6 +200,7 @@ export class CatalogIndexCoordinator {
 		// 新范围完整发现会重建队列，旧范围的定向请求必须结束。
 		this.queue = [];
 		this.pendingDeletedPaths.clear();
+		this.pendingPeriodChecks.clear();
 		for (const path of this.pathResolvers.keys()) this.resolvePath(path);
 	}
 
@@ -482,6 +486,7 @@ export class CatalogIndexCoordinator {
 			if (signal.aborted || this.isStopped()) return;
 			const dailyScope = buildDailyInventoryScopeKey(dailyConfig);
 			const runtime = this.createCooperativeRuntime(signal);
+			const inventoryBeforeLayout = !this.app.workspace.layoutReady;
 			const inventory = await collectDailyInventory(this.app, dailyConfig, runtime);
 			if (signal.aborted || this.isStopped()) return;
 			const yieldController = new CooperativeYieldController(runtime);
@@ -533,7 +538,9 @@ export class CatalogIndexCoordinator {
 			}
 			if (signal.aborted || this.isStopped()) return;
 			this.pendingDeletedPaths.clear();
-			if (!this.suppressScannedPeriodChanges) this.notifyDailyPeriodsChanged([...changedPeriods]);
+			if (!this.suppressScannedPeriodChanges) {
+				this.notifyDailyPeriodsChanged([...changedPeriods], inventoryBeforeLayout ? "verify-sources" : "changed");
+			}
 
 			const checkpoint = await store.getMeta<CatalogCheckpoint>(CATALOG_CHECKPOINT_META_KEY);
 			if (signal.aborted || this.isStopped()) return;
@@ -676,6 +683,9 @@ export class CatalogIndexCoordinator {
 		} finally {
 			this.activePath = null;
 			this.processing = false;
+			if (this.paused || (this.queue.length === 0 && this.pendingDeletedPaths.size === 0)) {
+				this.flushDailyPeriodChecks(signal);
+			}
 			this.closeStoreWhenSafe();
 			if (this.reconcileAgain && !this.isStopped()) {
 				this.reconcileAgain = false;
@@ -763,7 +773,16 @@ export class CatalogIndexCoordinator {
 						return;
 					}
 					if (!this.suppressScannedPeriodChanges) {
-						this.notifyDailyPeriodsChanged([inventory.logicalDate.slice(0, 7)]);
+						const period = inventory.logicalDate.slice(0, 7);
+						if (stored === null) {
+							// 同批缺失分区只提示一次，Monthly 仍从实际 Daily 核验。
+							this.pendingPeriodChecks.set(period, "verify-sources");
+						} else if (stored.sourceRevision !== parsed.sourceRevision || stored.logicalDate !== inventory.logicalDate) {
+							this.notifyDailyPeriodsChanged([period]);
+						} else if (!this.pendingPeriodChecks.has(period)) {
+							// 仅更新文件头时，只唤醒等待读取恢复的 Monthly。
+							this.pendingPeriodChecks.set(period, "source-readable");
+						}
 					}
 				}
 				this.setPathCovered(sourcePath, true);
@@ -781,9 +800,21 @@ export class CatalogIndexCoordinator {
 		void Promise.resolve(this.onCatalogSettled()).catch(() => undefined);
 	}
 
-	private notifyDailyPeriodsChanged(periods: readonly string[]): void {
+	private notifyDailyPeriodsChanged(periods: readonly string[], change: CatalogDailyPeriodChange = "changed"): void {
 		if (this.isStopped() || this.onDailyPeriodsChanged === null || periods.length === 0) return;
-		void Promise.resolve(this.onDailyPeriodsChanged([...new Set(periods)])).catch(() => undefined);
+		void Promise.resolve(this.onDailyPeriodsChanged([...new Set(periods)], change)).catch(() => undefined);
+	}
+
+	private flushDailyPeriodChecks(signal: AbortSignal): void {
+		if (this.pendingPeriodChecks.size === 0 || !this.isInventoryCurrent(signal)) return;
+		const verify: string[] = [];
+		const readable: string[] = [];
+		for (const [period, change] of this.pendingPeriodChecks) {
+			(change === "verify-sources" ? verify : readable).push(period);
+		}
+		this.pendingPeriodChecks.clear();
+		this.notifyDailyPeriodsChanged(verify, "verify-sources");
+		this.notifyDailyPeriodsChanged(readable, "source-readable");
 	}
 
 	private runLowPriorityTask<T>(action: () => Promise<T>): Promise<T> {
@@ -849,6 +880,7 @@ export class CatalogIndexCoordinator {
 
 	private async finishScan(signal: AbortSignal): Promise<void> {
 		if (!this.isInventoryCurrent(signal)) return;
+		this.flushDailyPeriodChecks(signal);
 		const store = this.catalogService.getStore();
 		if (this.failedPaths.size > 0) {
 			this.rebuilding = false;
@@ -1183,6 +1215,7 @@ export class CatalogIndexCoordinator {
 		for (const path of this.queue) this.resolvePath(path);
 		this.queue = [];
 		this.pendingDeletedPaths.clear();
+		this.pendingPeriodChecks.clear();
 		for (const path of this.pathResolvers.keys()) this.resolvePath(path);
 		this.closeWhenIdle = this.opened;
 		this.closeStoreWhenSafe();

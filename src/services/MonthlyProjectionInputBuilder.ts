@@ -15,7 +15,7 @@ import {
 import type { MonthlyProjectionSettings } from "./MonthlyProjection";
 import type { DailyNotesConfig } from "./DailyNoteService";
 import { DailyInventoryIndex, buildDailyInventoryScopeKey } from "./DailyInventoryIndex";
-import { DiaryMemoParser } from "./DiaryMemoParser";
+import { CATALOG_PARSER_VERSION, DiaryMemoParser } from "./DiaryMemoParser";
 import { CooperativeYieldController } from "./CooperativeTask";
 import type { CooperativeTaskRuntime } from "./CooperativeTask";
 
@@ -48,6 +48,12 @@ export interface MonthlyProjectionConfigurationSnapshot {
 	dailyPeriods: string[];
 }
 
+interface MonthlyDailyRevision {
+	sourcePath: string;
+	logicalDate: string;
+	sourceRevision: string;
+}
+
 // 职责：从实际 Daily 文件构造完整月份输入；Catalog 和 identity state 不参与正向数据选择。
 export class MonthlyProjectionInputBuilder {
 	private readonly dailyInventory: DailyInventoryIndex;
@@ -76,24 +82,33 @@ export class MonthlyProjectionInputBuilder {
 		return [...new Set(periods)].sort();
 	}
 
-	async readOwnedMonthlyOutputHashes(runtime?: CooperativeTaskRuntime & { assertCurrent: () => void }): Promise<Map<string, string>> {
+	listMonthlyCandidatePeriods(): string[] {
 		const settings = this.getSettings();
-		const hashes = new Map<string, string>();
-		for (const file of this.listMonthlyFiles(settings)) {
-			runtime?.assertCurrent();
-			const monthlyPeriod = getMonthlyCanonicalPeriod(settings, file.path);
-			if (monthlyPeriod === null) continue;
-			await runtime?.yieldControl();
-			runtime?.assertCurrent();
-			const bytes = new Uint8Array(await this.app.vault.readBinary(file));
-			runtime?.assertCurrent();
-			if (hasKnomoMonthlyArchiveMarker(new TextDecoder().decode(bytes))) {
-				hashes.set(monthlyPeriod, await sha256Bytes(bytes));
-				runtime?.assertCurrent();
-			}
+		return this.listMonthlyFiles(settings).flatMap(file => {
+			const period = getMonthlyCanonicalPeriod(settings, file.path);
+			return period === null ? [] : [period];
+		});
+	}
+
+	async readSourceDigest(period: string, runtime: CooperativeTaskRuntime, assertCurrent: () => void): Promise<string | null> {
+		const dailyConfig = await this.ensureDailyInventory(runtime);
+		const settings = this.getSettings();
+		const yieldController = new CooperativeYieldController(runtime);
+		const revisions: MonthlyDailyRevision[] = [];
+		for (const { sourcePath, logicalDate } of this.dailyInventory.listPeriod(period)) {
+			assertCurrent();
+			const file = this.app.vault.getAbstractFileByPath(sourcePath);
+			if (!(file instanceof TFile)) return null;
+			const { mtime, size } = file.stat;
+			const sourceRevision = await sha256Bytes(new Uint8Array(await this.app.vault.readBinary(file)));
+			assertCurrent();
+			if (file.path !== sourcePath || this.app.vault.getAbstractFileByPath(sourcePath) !== file
+				|| file.stat.mtime !== mtime || file.stat.size !== size) return null;
+			revisions.push({ sourcePath, logicalDate, sourceRevision });
+			if (yieldController.shouldYield()) await yieldController.yieldNow();
 		}
-		runtime?.assertCurrent();
-		return hashes;
+		assertCurrent();
+		return digestMonthlySources(period, dailyConfig, settings, revisions);
 	}
 
 	async build(period: string, runtime?: CooperativeTaskRuntime): Promise<MonthlyProjectionBuildResult> {
@@ -101,12 +116,7 @@ export class MonthlyProjectionInputBuilder {
 		const dailyConfig = await this.ensureDailyInventory(runtime);
 		const settings = this.getSettings();
 		const yieldController = runtime === undefined ? null : new CooperativeYieldController(runtime);
-		const parsedFiles: Array<{
-			sourcePath: string;
-			logicalDate: string;
-			sourceRevision: string;
-			observationCount: number;
-		}> = [];
+		const parsedFiles: MonthlyDailyRevision[] = [];
 		const observations: MemoObservation[] = [];
 		const inventory = this.dailyInventory.listPeriod(period);
 		for (const { sourcePath, logicalDate } of inventory) {
@@ -126,10 +136,9 @@ export class MonthlyProjectionInputBuilder {
 				bytes: new Uint8Array(bytes),
 			}, runtime);
 			parsedFiles.push({
-				sourcePath: file.path,
+				sourcePath,
 				logicalDate,
 				sourceRevision: parsed.sourceRevision,
-				observationCount: parsed.observations.length,
 			});
 			for (const observation of parsed.observations) {
 				observations.push(observation);
@@ -137,13 +146,7 @@ export class MonthlyProjectionInputBuilder {
 			}
 			if (yieldController?.shouldYield()) await yieldController.yieldNow();
 		}
-		const sourceDigest = await sha256Text(canonicalJson({
-			outputRuleVersion: MONTHLY_OUTPUT_RULE_VERSION,
-			period,
-			daily: { config: dailyConfig, files: parsedFiles },
-			monthly: settings,
-			targetPath: getMonthlyArchivePath(settings, period),
-		}));
+		const sourceDigest = await digestMonthlySources(period, dailyConfig, settings, parsedFiles);
 		return {
 			status: "complete",
 			period,
@@ -237,6 +240,19 @@ export class MonthlyProjectionInputBuilder {
 			locale: settings.locale,
 		};
 	}
+}
+
+function digestMonthlySources(
+	period: string, dailyConfig: DailyNotesConfig, settings: MonthlyProjectionSettings, files: MonthlyDailyRevision[],
+): Promise<string> {
+	return sha256Text(canonicalJson({
+		outputRuleVersion: MONTHLY_OUTPUT_RULE_VERSION,
+		parserVersion: CATALOG_PARSER_VERSION,
+		period,
+		daily: { scope: buildDailyInventoryScopeKey(dailyConfig), files },
+		monthly: settings,
+		targetPath: getMonthlyArchivePath(settings, period),
+	}));
 }
 
 function toInventoryEntry(file: TFile, logicalDate: string): CatalogInventoryEntry {

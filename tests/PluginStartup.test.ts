@@ -243,6 +243,7 @@ for (const degraded of [false, true]) test(`首次生成灯标锚点后文件通
 for (const mode of ["not-ready", "disabled", "settings-failed"] as const) {
 	test(`生产装配的 Monthly 事件在 ${mode} 时保留待协调状态，卸载后不再发布`, async t => {
 		const h = harness(t, mode === "disabled" ? "disabled" : "ready", true);
+		h.plugin.app.workspace.layoutReady = true;
 		const listeners = new Map<string, (...args: unknown[]) => void>();
 		const start = Monthly.prototype.start;
 		t.mock.method(Monthly.prototype, "start", function (this: InstanceType<typeof Monthly>, owner: import("obsidian").Component) {

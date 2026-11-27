@@ -320,7 +320,7 @@ export default class KnomoPlugin extends Plugin {
 							.then(refreshMonthlyConfiguration).catch(() => settingTab?.refreshAttentionIfVisible());
 					}
 				},
-				onDailyPeriodsChanged: (periods) => this.monthlyProjectionCoordinator?.invalidateChangedPeriods(periods),
+				onDailyPeriodsChanged: (periods, change) => this.monthlyProjectionCoordinator?.handleCatalogPeriodsChanged(periods, change),
 				preserveMetaKeysOnRebuild: [MONTHLY_PROJECTION_CHECKPOINT_META_KEY],
 				onCatalogSettled: async () => {
 					void this.beaconService?.refreshIfNeeded();

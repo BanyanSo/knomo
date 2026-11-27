@@ -777,7 +777,9 @@ test("DAILY-RENAME / DAILY-MOVE / CATALOG-OFFLINE-CHANGES：启动 inventory dif
 	second.unload();
 });
 
-test("同 size、同 mtime 的离线修改不做启动全读，由到期后台 SHA 审计发现", async () => {
+for (const contentChanged of [true, false]) test(contentChanged
+	? "同 size、同 mtime 的离线修改不做启动全读，由到期后台 SHA 审计发现"
+	: "启动修正 Catalog 文件头时，Daily 字节不变则不失效 Monthly", async () => {
 	await ensureObsidianStub();
 	const { CatalogIndexCoordinator } = await import("../src/services/CatalogIndexCoordinator");
 	const { DiaryMemoParser } = await import("../src/services/DiaryMemoParser");
@@ -805,10 +807,13 @@ test("同 size、同 mtime 的离线修改不做启动全读，由到期后台 S
 	assert.deepEqual(initialChangedPeriods, []);
 	first.unload();
 
+	const memo = contentChanged ? "bravo" : "alpha";
+	const mtime = contentChanged ? 10 : 11;
 	const second = await createCoordinatorFixture([
-		{ path: "Journal/2026-08-09.md", content: "## Memos\n- 09:00 bravo", mtime: 10 },
+		{ path: "Journal/2026-08-09.md", content: `## Memos\n- 09:00 ${memo}`, mtime },
 	]);
 	const changedPeriods: string[] = [];
+	const readablePeriods: string[] = [];
 	const secondCoordinator = new CatalogIndexCoordinator(
 		second.app,
 		new MemoCatalogService(store),
@@ -817,16 +822,58 @@ test("同 size、同 mtime 的离线修改不做启动全读，由到期后台 S
 		{
 			now: () => 2_001,
 			fullAuditIntervalMs: 1_000,
-			onDailyPeriodsChanged: (periods) => { changedPeriods.push(...periods); },
+			onDailyPeriodsChanged: (periods, change) => {
+				(change === "source-readable" ? readablePeriods : changedPeriods).push(...periods);
+			},
 		},
 	);
 	secondCoordinator.start(second.owner);
 	await secondCoordinator.initialize();
 	assert.equal(second.readCount(), 0);
 	await secondCoordinator.waitForIdle();
-	assert.deepEqual((await store.query({ limit: 50 })).items.map((item) => item.content), ["bravo"]);
-	assert.deepEqual(changedPeriods, ["2026-08"]);
+	assert.deepEqual((await store.query({ limit: 50 })).items.map((item) => item.content), [memo]);
+	assert.equal((await store.listFiles())[0]?.mtime, mtime);
+	assert.deepEqual(changedPeriods, contentChanged ? ["2026-08"] : []);
+	assert.deepEqual(readablePeriods, contentChanged ? [] : ["2026-08"]);
 	second.unload();
+});
+
+test("最后一个分区已补齐时，扫描进度写入失败也交付该批月份核验", async () => {
+	await ensureObsidianStub();
+	const { CatalogIndexCoordinator } = await import("../src/services/CatalogIndexCoordinator");
+	const { DiaryMemoParser } = await import("../src/services/DiaryMemoParser");
+	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
+	const { InMemoryMemoCatalogStore } = await import("../src/services/MemoCatalogStore");
+	const path = "Journal/2026-08-09.md";
+	const fixture = await createCoordinatorFixture([{ path, content: "## Memos\n- 09:00 recovered", mtime: 10 }]);
+	const store = new InMemoryMemoCatalogStore();
+	const notifications: Array<{ periods: readonly string[]; change: string }> = [];
+	const coordinator = new CatalogIndexCoordinator(
+		fixture.app, new MemoCatalogService(store), new DiaryMemoParser(async bytes => sha256(bytes)),
+		async () => ({ folder: "Journal", format: "YYYY-MM-DD" }), {
+			checkpointBatchSize: 1,
+			onDailyPeriodsChanged: (periods, change) => { notifications.push({ periods, change }); },
+		},
+	);
+	coordinator.start(fixture.owner);
+	try {
+		await coordinator.initialize();
+		await coordinator.waitForIdle();
+		await store.deleteFilePartition(path);
+		const saveScanProgress = store.saveScanProgress.bind(store);
+		let failed = false;
+		store.saveScanProgress = async (coverage, metadata, signal) => {
+			if (coverage.pendingFileCount === 0) {
+				failed = true;
+				throw new Error("scan progress unavailable");
+			}
+			return saveScanProgress(coverage, metadata, signal);
+		};
+		await coordinator.refreshLocalCatalog();
+		assert.equal(failed, true);
+		assert.ok(await store.getFile(path));
+		assert.deepEqual(notifications, [{ periods: ["2026-08"], change: "verify-sources" }]);
+	} finally { fixture.unload(); }
 });
 
 test("warm start 在审计未到期时不读取未变化 Daily 正文", async () => {

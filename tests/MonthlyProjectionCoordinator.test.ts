@@ -8,7 +8,7 @@ import {
 	MonthlyProjectionCoordinator,
 } from "../src/services/MonthlyProjectionCoordinator";
 import { MonthlyProjectionInputBuilder } from "../src/services/MonthlyProjectionInputBuilder";
-import { CATALOG_LAST_FULL_AUDIT_META_KEY, CatalogIndexCoordinator } from "../src/services/CatalogIndexCoordinator";
+import { CatalogIndexCoordinator } from "../src/services/CatalogIndexCoordinator";
 import type { MonthlyProjectionSettings } from "../src/services/MonthlyProjection";
 import { DiaryMemoParser } from "../src/services/DiaryMemoParser";
 import { InMemoryMemoCatalogStore } from "../src/services/MemoCatalogStore";
@@ -354,65 +354,6 @@ test("Catalog 补齐通知合并普通 pending，并唤醒因读取失败暂停�
 	assert.deepEqual(await f.coordinator.run(), { projected: 1, failed: 0 });
 	assert.match(f.replica.read(MONTHLY_PATH) ?? "", /recovered/u);
 	assert.equal(f.coordinator.getProjectionState(), "ready");
-});
-
-test("到期审计提交时同路径定向刷新接管扫描，Monthly 仍发布真实正文变化", async t => {
-	const path = "Daily/2026-08-09.md";
-	const store = new InMemoryMemoCatalogStore();
-	const service = new MemoCatalogService(store);
-	const f = createFixture({ [path]: "- 09:00 alpha\n" }, () => true, {
-		checkpointStore: store,
-		listCatalogPeriods: async () => (await service.listDailyAggregates()).map(row => row.logicalDate.slice(0, 7)),
-	});
-	const catalogApp = {
-		...f.replica.app,
-		vault: { ...f.replica.app.vault, on: () => ({}) },
-		workspace: { layoutReady: true, containerEl: { doc: { visibilityState: "visible" }, win: { setTimeout, clearTimeout } } },
-	} as unknown as typeof f.replica.app;
-	const callbacks: Promise<void>[] = [], cleanups: Array<() => void> = [];
-	const changes: string[] = [];
-	const catalog = new CatalogIndexCoordinator(catalogApp, service,
-		new DiaryMemoParser(async bytes => createHash("sha256").update(bytes).digest("hex")),
-		async () => ({ folder: "Daily", format: "YYYY-MM-DD" }), {
-			now: () => 1000, fullAuditIntervalMs: 500,
-			onCatalogSettled: () => { callbacks.push(f.coordinator.handleCatalogSettled()); },
-			onDailyPeriodsChanged: (periods, change) => {
-				changes.push(change);
-				callbacks.push(f.coordinator.handleCatalogPeriodsChanged(periods, change));
-			},
-		});
-	catalog.start({ registerEvent() {}, registerDomEvent() {}, register: (callback: () => void) => cleanups.push(callback) } as never);
-	try {
-		await catalog.initialize();
-		await catalog.waitForIdle();
-		await Promise.all(callbacks.splice(0));
-		await f.coordinator.initialize();
-		await f.coordinator.run(true);
-		assert.match(f.replica.read(MONTHLY_PATH)!, /alpha/u);
-
-		const file = f.replica.app.vault.getAbstractFileByPath(path);
-		assert.ok(file instanceof TFile);
-		const stat = { ...file.stat };
-		f.replica.replace(path, "- 09:00 bravo\n");
-		file.stat = stat;
-		const put = store.replaceFilePartition.bind(store);
-		let refresh: Promise<void> | undefined;
-		t.mock.method(store, "replaceFilePartition", (...args: Parameters<typeof put>) => {
-			refresh ??= catalog.refreshPaths([path]);
-			return put(...args);
-		});
-		await store.setMeta(CATALOG_LAST_FULL_AUDIT_META_KEY, 0);
-		assert.equal((await catalog.refreshLocalCatalog()).failed, 0);
-		assert.ok(refresh);
-		await refresh;
-		await Promise.all(callbacks);
-		assert.equal((await store.getCoverage()).kind, "complete");
-		assert.equal((await store.query({ limit: 10 })).items[0].content, "bravo");
-		assert.deepEqual(changes, ["changed"]);
-		assert.deepEqual(await f.coordinator.run(true), { projected: 1, failed: 0 });
-		assert.match(f.replica.read(MONTHLY_PATH)!, /bravo/u);
-		assert.doesNotMatch(f.replica.read(MONTHLY_PATH)!, /alpha/u);
-	} finally { cleanups.forEach(cleanup => cleanup()); }
 });
 
 test("晚补齐八个 Catalog 分区只核验一次已收敛的月份，后续批次仍可触发核验", async () => {

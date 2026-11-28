@@ -7,11 +7,9 @@ import type {
 	CatalogCheckpoint,
 	CatalogCoverage,
 	CatalogFileHeader,
-	CatalogAuditPartition,
 	CatalogInventoryEntry,
 	CatalogRefreshResult,
 } from "../types/catalog";
-import { catalogObservationKey, sameObservationHandle } from "../types/catalog";
 import { formatDatePart } from "../utils/date";
 import { parseDailyNoteDateFromPath } from "../utils/dailyNotes";
 import { hashText } from "../utils/hash";
@@ -43,7 +41,6 @@ interface CatalogFailure {
 }
 
 interface CatalogPathRevision {
-	file: TFile;
 	generation: number;
 	mtime: number;
 	size: number;
@@ -282,7 +279,7 @@ export class CatalogIndexCoordinator {
 			size: new TextEncoder().encode(input.content).byteLength,
 		};
 		this.bumpPathGeneration(sourcePath);
-		const revision = { file: input.file, generation: this.getPathGeneration(sourcePath), mtime: input.file.stat.mtime, size: input.file.stat.size };
+		const revision = { generation: this.getPathGeneration(sourcePath), mtime: input.file.stat.mtime, size: input.file.stat.size };
 		const settingsFingerprint = this.settingsFingerprint;
 		this.notifyPresentationSource({ path: sourcePath, logicalDate: input.logicalDate, ...input.parsed }, revision, settingsFingerprint, signal);
 		if (this.reconciling || this.reconcileQueued) this.reconcileAgain = true;
@@ -711,89 +708,48 @@ export class CatalogIndexCoordinator {
 			return;
 		}
 		const revision: CatalogPathRevision = {
-			file: abstractFile,
 			generation: this.getPathGeneration(sourcePath),
 			mtime: abstractFile.stat.mtime,
 			size: abstractFile.stat.size,
 		};
 		const settingsFingerprint = this.settingsFingerprint;
-		const isCurrent = () => this.isInventoryCurrent(signal) && settingsFingerprint === this.settingsFingerprint;
-		const keepCurrentPath = () => {
-			if (!isCurrent()) return false;
-			if (this.isPathRevisionCurrent(sourcePath, revision)) return true;
-			this.requeueCurrentPath(sourcePath);
-			return false;
-		};
-		let partitionRead: { generation: string; snapshot: Promise<CatalogAuditPartition | null> } | undefined;
 		try {
-			const store = this.catalogService.getStore();
-			const auditing = this.fullAuditScheduled;
-			const rawRead = this.app.vault.readBinary(abstractFile);
-			// 两个只读 I/O 可以重叠，分区仍须等摘要完成后在路径串行内决定是否接纳。
-			if (auditing && !this.pathSerialTails.has(sourcePath)) {
-				partitionRead = { generation: store.getRuntimeGeneration(), snapshot: store.getAuditPartition(sourcePath).catch(() => null) };
-			}
-			const raw = await rawRead;
-			if (!keepCurrentPath()) return;
+			const raw = await this.app.vault.readBinary(abstractFile);
+			if (signal.aborted || this.isStopped()) return;
 			const bytes = new Uint8Array(raw);
-			const auditRevision = auditing ? await this.parser.getSourceRevision(bytes) : undefined;
-			let verifiedPartitionGeneration: string | undefined;
-			if (auditRevision !== undefined) {
-				if (!keepCurrentPath()) return;
-				if (bytes.byteLength !== revision.size) {
-					throw new Error("Daily byte length differs from the current file size.");
-				}
-				const handled = await this.runPathSerial(sourcePath, async () => {
-					if (!keepCurrentPath()) return true;
-					// 无法证明分区有效时从已读字节修复，修复失败仍走既有失败恢复流程。
-					const snapshotGeneration = partitionRead?.generation ?? store.getRuntimeGeneration();
-					const batch = await (partitionRead?.snapshot ?? store.getAuditPartition(sourcePath).catch(() => null));
-					if (!keepCurrentPath()) return true;
-					if (store.getRuntimeGeneration() !== snapshotGeneration
-						|| !isReusableAuditPartition(batch, inventory, auditRevision, settingsFingerprint)) return false;
-					const blockAnchors = await this.parser.readAuditBlockAnchors(bytes, batch.observations, this.createCooperativeRuntime(signal));
-					if (!keepCurrentPath()) return true;
-					if (store.getRuntimeGeneration() !== snapshotGeneration || blockAnchors === null) return false;
-					const storedAnchors = batch.file.relations!.anchors;
-					const anchorEntries = Object.entries(blockAnchors);
-					if (Object.keys(storedAnchors).length !== anchorEntries.length
-						|| !anchorEntries.every(([id, count]) => storedAnchors[id] === count)) return false;
-					// 派生记录已核验，只有文件统计变化时沿用原有的文件头更新。
-					if (batch.file.mtime !== revision.mtime || batch.file.size !== revision.size) {
-						verifiedPartitionGeneration = snapshotGeneration;
-						return false;
-					}
-					this.notifyPresentationSource({
-						path: sourcePath, logicalDate: inventory.logicalDate, sourceRevision: auditRevision,
-						observations: batch.observations,
-						blockAnchors,
-					}, revision, settingsFingerprint, signal);
-					this.setPathCovered(sourcePath, true);
-					this.failedPaths.delete(sourcePath);
-					return true;
-				});
-				if (handled || !keepCurrentPath()) return;
-			}
 			const parsed = await this.parser.parse({
 				sourcePath,
 				logicalDate: inventory.logicalDate,
 				bytes,
 			}, {
 				sliceBudgetMs: Math.max(1, Math.min(8, this.sliceBudgetMs)),
-				yieldControl: this.createCooperativeRuntime(signal).yieldControl,
-			}, auditRevision);
-			if (!keepCurrentPath()) return;
+				yieldControl: () => this.yieldToEventLoop(),
+			});
+			if (signal.aborted || this.isStopped()) return;
 			this.notifyPresentationSource({ path: sourcePath, logicalDate: inventory.logicalDate, ...parsed }, revision, settingsFingerprint, signal);
 			await this.runPathSerial(sourcePath, async () => {
-				if (!keepCurrentPath()) return;
-				const stored = await store.getFile(sourcePath);
-				if (!keepCurrentPath()) return;
-				if (auditRevision !== undefined || stored?.sourceRevision !== parsed.sourceRevision
-					|| stored.logicalDate !== inventory.logicalDate
+				if (signal.aborted || this.isStopped()) return;
+				if (!this.isPathRevisionCurrent(sourcePath, revision)) {
+					this.requeueCurrentPath(sourcePath);
+					return;
+				}
+				const stored = await this.catalogService.getStore().getFile(sourcePath);
+				if (signal.aborted || this.isStopped()) return;
+				if (!this.isPathRevisionCurrent(sourcePath, revision)) {
+					this.requeueCurrentPath(sourcePath);
+					return;
+				}
+				if (stored?.sourceRevision !== parsed.sourceRevision
 					|| stored.parserVersion !== CATALOG_PARSER_VERSION
-					|| stored.settingsFingerprint !== settingsFingerprint
+					|| stored.settingsFingerprint !== this.settingsFingerprint
 					|| stored.mtime !== revision.mtime
 					|| stored.size !== revision.size) {
+					if (this.isStopped()) return;
+					if (!this.isPathRevisionCurrent(sourcePath, revision)) {
+						this.requeueCurrentPath(sourcePath);
+						return;
+					}
+					if (this.isStopped()) return;
 					const catalogRevision = await this.catalogService.replaceFile({
 						inventory: {
 							...inventory,
@@ -809,10 +765,9 @@ export class CatalogIndexCoordinator {
 					}, {
 						sliceBudgetMs: Math.max(1, Math.min(8, this.sliceBudgetMs)), yieldControl: () => this.yieldToEventLoop(),
 						signal,
-						repairPartition: auditRevision !== undefined && verifiedPartitionGeneration !== store.getRuntimeGeneration(),
-						isCurrent: () => isCurrent() && this.isPathRevisionCurrent(sourcePath, revision),
+						isCurrent: () => this.isInventoryCurrent(signal) && settingsFingerprint === this.settingsFingerprint && this.isPathRevisionCurrent(sourcePath, revision),
 					});
-					if (!isCurrent()) return;
+					if (signal.aborted || this.isStopped()) return;
 					if (catalogRevision === null) {
 						this.requeueCurrentPath(sourcePath);
 						return;
@@ -823,24 +778,20 @@ export class CatalogIndexCoordinator {
 							// 同批缺失分区只提示一次，Monthly 仍从实际 Daily 核验。
 							this.pendingPeriodChecks.set(period, "verify-sources");
 						} else if (stored.sourceRevision !== parsed.sourceRevision || stored.logicalDate !== inventory.logicalDate) {
-							// 已提交的真实变化须通知 Monthly，即使新一轮定向刷新接管了该路径。
 							this.notifyDailyPeriodsChanged([period]);
 						} else if (!this.pendingPeriodChecks.has(period)) {
 							// 仅更新文件头时，只唤醒等待读取恢复的 Monthly。
 							this.pendingPeriodChecks.set(period, "source-readable");
 						}
 					}
-					if (!keepCurrentPath()) return;
 				}
 				this.setPathCovered(sourcePath, true);
 				this.failedPaths.delete(sourcePath);
 			});
 		} catch (error) {
-			if (!keepCurrentPath()) return;
+			if (signal.aborted || this.isStopped()) return;
 			this.setPathCovered(sourcePath, false);
 			this.failedPaths.set(sourcePath, { sourcePath, message: getErrorMessage(error) });
-		} finally {
-			if (partitionRead !== undefined) await partitionRead.snapshot;
 		}
 	}
 
@@ -1171,8 +1122,6 @@ export class CatalogIndexCoordinator {
 		if (this.getPathGeneration(sourcePath) !== revision.generation) return false;
 		const abstractFile = this.app.vault.getAbstractFileByPath(sourcePath);
 		return abstractFile instanceof TFile
-			&& abstractFile === revision.file
-			&& abstractFile.path === sourcePath
 			&& abstractFile.extension === "md"
 			&& abstractFile.stat.mtime === revision.mtime
 			&& abstractFile.stat.size === revision.size;
@@ -1379,51 +1328,6 @@ function isCurrentFileRecord(
 		&& record.size === inventory.size
 		&& record.parserVersion === CATALOG_PARSER_VERSION
 		&& record.settingsFingerprint === settingsFingerprint;
-}
-
-function isReusableAuditPartition(
-	batch: CatalogAuditPartition | null,
-	inventory: CatalogInventoryEntry,
-	sourceRevision: string,
-	settingsFingerprint: string,
-): batch is CatalogAuditPartition {
-	if (batch === null || !batch.indexesComplete) return false;
-	const { file, header, aggregate, observations } = batch;
-	const { sourcePath, logicalDate } = inventory;
-	const { observationCount, observationKeys, relations } = file;
-	const matches = (record: CatalogFileHeader | null) => record !== null
-		&& record.sourcePath === sourcePath && record.logicalDate === logicalDate
-		&& record.sourceRevision === sourceRevision && record.parserVersion === CATALOG_PARSER_VERSION
-		&& record.settingsFingerprint === settingsFingerprint && record.mtime === file.mtime
-		&& record.size === file.size && record.observationCount === observationCount && record.auditedAt === file.auditedAt;
-	if (!matches(file) || !matches(header)
-		|| !Number.isFinite(file.mtime) || !Number.isSafeInteger(file.size) || file.size < 0
-		|| aggregate?.sourcePath !== sourcePath || aggregate.logicalDate !== logicalDate || aggregate.memoCount !== observationCount
-		|| !Array.isArray(observationKeys) || !Array.isArray(relations?.nodes)
-		|| observations.length !== observationCount || observationKeys.length !== observationCount
-		|| relations.nodes.length !== observationCount) return false;
-	const { anchors, nodes } = relations;
-	if (anchors == null || typeof anchors !== "object" || Array.isArray(anchors)
-		|| !Object.entries(anchors).every(([id, count]) => /^[A-Za-z0-9-]+$/u.test(id) && Number.isSafeInteger(count) && count > 0)) return false;
-
-	// 同一事务读取的记录必须一一对应，并且描述这份当前 Daily 的 occurrence。
-	let previousEnd = -1;
-	for (let index = 0; index < observations.length; index++) {
-		const memo = observations[index];
-		const node = nodes[index];
-		if (memo.sourcePath !== sourcePath || memo.sourceRevision !== sourceRevision || memo.logicalDate !== logicalDate
-			|| !Number.isSafeInteger(memo.startLine) || !Number.isSafeInteger(memo.endLine)
-			|| memo.startLine <= previousEnd || memo.endLine < memo.startLine || typeof memo.rawBlockHash !== "string"
-			|| memo.observationKey !== observationKeys[index] || memo.observationKey !== catalogObservationKey(memo)
-			|| !node?.handle || !sameObservationHandle(node.handle, memo) || node.logicalDate !== logicalDate
-			|| node.time !== memo.time || node.blockId !== memo.existingBlockId || node.blockId !== memo.relationBlockId
-			|| !Array.isArray(node.targets)
-			|| typeof memo.content !== "string" || typeof memo.contentHash !== "string" || typeof memo.time !== "string"
-			|| !Array.isArray(memo.tags) || !Array.isArray(memo.links) || !Array.isArray(memo.images)
-			|| !Array.isArray(memo.tasks) || !Array.isArray(memo.timeBuoyDates) || !Array.isArray(memo.searchBody)) return false;
-		previousEnd = memo.endLine;
-	}
-	return true;
 }
 
 function sortPathsNewestFirst(

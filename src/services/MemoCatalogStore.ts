@@ -8,7 +8,6 @@ import type {
 	CatalogFileRecord,
 	CatalogFileHeader,
 	CatalogFileRevisionBatch,
-	CatalogAuditPartition,
 	CatalogObservation,
 	CatalogObservationSnapshot,
 	CatalogQuery,
@@ -62,12 +61,11 @@ export interface MemoCatalogStore {
 	getRuntimeGeneration(): string;
 	readFileChangesSince(previous?: CatalogChangeCursor): Promise<CatalogFileChanges>;
 	getCatalogRevision(): Promise<number>;
-	replaceFilePartition(partition: CatalogFilePartition, signal?: AbortSignal, repairPartition?: boolean): Promise<number>;
+	replaceFilePartition(partition: CatalogFilePartition, signal?: AbortSignal): Promise<number>;
 	replaceFilePartitions(partitions: readonly CatalogFilePartition[], signal?: AbortSignal): Promise<number>;
 	deleteFilePartition(sourcePath: string, signal?: AbortSignal): Promise<number>;
 	getFile(sourcePath: string): Promise<CatalogFileRecord | null>;
 	getFileRevisionBatch(sourcePath: string): Promise<CatalogFileRevisionBatch | null>;
-	getAuditPartition(sourcePath: string): Promise<CatalogAuditPartition | null>;
 	getObservation(observationKey: string): Promise<CatalogObservation | null>;
 	readObservationSnapshot(observationKeys: readonly string[], signal?: AbortSignal): Promise<CatalogObservationSnapshot>;
 	listFiles(): Promise<CatalogFileRecord[]>;
@@ -176,13 +174,6 @@ export class InMemoryMemoCatalogStore implements MemoCatalogStore {
 			})
 			.sort((left, right) => left.observationKey.localeCompare(right.observationKey));
 		return { file: clone(file), observations, catalogRevision: this.catalogRevision };
-	}
-
-	async getAuditPartition(sourcePath: string): Promise<CatalogAuditPartition | null> {
-		const aggregate = clone(this.aggregates.get(sourcePath) ?? null);
-		const batch = await this.getFileRevisionBatch(sourcePath);
-		return batch === null ? null : { file: batch.file, header: toCatalogFileHeader(batch.file),
-			aggregate, indexesComplete: true, observations: batch.observations };
 	}
 
 	async getObservation(observationKey: string): Promise<CatalogObservation | null> {
@@ -538,8 +529,8 @@ export class FallbackMemoCatalogStore implements MemoCatalogStore {
 		return { ...this.lifecycle };
 	}
 
-	replaceFilePartition(partition: CatalogFilePartition, signal?: AbortSignal, repairPartition?: boolean): Promise<number> {
-		return this.run((store) => store.replaceFilePartition(partition, signal, repairPartition), signal);
+	replaceFilePartition(partition: CatalogFilePartition, signal?: AbortSignal): Promise<number> {
+		return this.run((store) => store.replaceFilePartition(partition, signal), signal);
 	}
 	replaceFilePartitions(partitions: readonly CatalogFilePartition[], signal?: AbortSignal): Promise<number> {
 		return this.run((store) => store.replaceFilePartitions(partitions, signal), signal);
@@ -552,9 +543,6 @@ export class FallbackMemoCatalogStore implements MemoCatalogStore {
 	}
 	getFileRevisionBatch(sourcePath: string): Promise<CatalogFileRevisionBatch | null> {
 		return this.run((store) => store.getFileRevisionBatch(sourcePath));
-	}
-	getAuditPartition(sourcePath: string): Promise<CatalogAuditPartition | null> {
-		return this.run((store) => store.getAuditPartition(sourcePath));
 	}
 	getObservation(observationKey: string): Promise<CatalogObservation | null> {
 		return this.run((store) => store.getObservation(observationKey));

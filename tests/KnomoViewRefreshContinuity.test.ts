@@ -350,7 +350,7 @@ test("菜单删除与旧游标恢复保住全历史三页，使用新游标继�
 		Object.assign(h.view, {
 			memoCommandService: { delete: remove }, resolveCatalogMemo: (memo: MemoViewItem) => memo.catalog,
 			closeCardMenu() {}, syncCardMenuState() {},
-			randomReunionController: { removeMemo() {} }, shuffleDayController: { removeMemo() {} },
+			randomReunionController: { removeMemo() {}, getSnapshot: () => ({ memos: null }) }, shuffleDayController: { removeMemo() {} },
 			reportViewRefreshFailure: (error: unknown) => { throw error; },
 		});
 		h.requests.length = 0;

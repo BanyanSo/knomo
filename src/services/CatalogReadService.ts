@@ -167,6 +167,25 @@ export class CatalogReadService {
 		signal?.throwIfAborted();
 	}
 
+	captureMemoListVersionCheck(): (revision: number, coverage: CatalogCoverage, status: CatalogReadStatus) => Promise<boolean> {
+		const store = this.options.catalog.getStore();
+		const generation = store.getRuntimeGeneration();
+		const lifecycle = JSON.stringify(store.getLifecycle());
+		const isCurrent = () => store === this.options.catalog.getStore() && store.getRuntimeGeneration() === generation
+			&& JSON.stringify(store.getLifecycle()) === lifecycle;
+		return async (revision, coverage, status) => {
+			if (!isCurrent()) return false;
+			// 在同一只读事务核对版本与覆盖范围，无需重读任何 Memo 或游标页。
+			const snapshot = await store.readObservationSnapshot([]);
+			if (snapshot.invalidated || !isCurrent() || snapshot.lifecycle.state !== "ready" || !isCompleteCoverage(snapshot.coverage)
+				|| revision !== snapshot.catalogRevision || JSON.stringify(coverage) !== JSON.stringify(snapshot.coverage)) return false;
+			const current = this.getReadStatus(snapshot.coverage, snapshot.lifecycle, false);
+			return current.scan?.state !== "waiting-retry" && current.scan?.state !== "paused"
+				&& current.settings === status.settings && current.currentConfiguration === status.currentConfiguration
+				&& current.content === status.content && current.catalog === status.catalog && current.projection === status.projection;
+		};
+	}
+
 	async getFileSourceRevision(sourcePath: string, expectedCatalogRevision?: number, signal?: AbortSignal): Promise<string | null> {
 		signal?.throwIfAborted();
 		const store = this.options.catalog.getStore(), generation = expectedCatalogRevision === undefined ? undefined : store.getRuntimeGeneration();

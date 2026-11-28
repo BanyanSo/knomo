@@ -37,6 +37,7 @@ import { LowPriorityWorkQueue } from "./services/LowPriorityWorkQueue";
 import { MemoCatalogService } from "./services/MemoCatalogService";
 import { MemoCommandService } from "./services/MemoCommandService";
 import { MarkdownMutationService, type MarkdownCatalogCommitInput } from "./services/MarkdownMutationService";
+import type { ConfirmedDailyMemoPresentation, DailyMemoPresentationChange } from "./services/DailyMemoPresentationChange";
 import { FallbackMemoCatalogStore, InMemoryMemoCatalogStore } from "./services/MemoCatalogStore";
 import { ObsidianExcludeService } from "./services/ObsidianExcludeService";
 import { PluginDataStore } from "./services/PluginDataStore";
@@ -335,6 +336,18 @@ export default class KnomoPlugin extends Plugin {
 		);
 
 		const dailyWriteGateway = new DailyMemoWriteGateway(this.app, diaryMemoParser, { cancellationSignal: lowPriorityWorkQueue.signal });
+		const canPresentDailyChange = (change: DailyMemoPresentationChange) => {
+			if (lowPriorityWorkQueue.signal.aborted) return false;
+			const date = parseDailyNoteDateFromPath(change.sourcePath, getEffectiveDailyConfig());
+			return date !== null && formatDatePart(date) === change.logicalDate;
+		};
+		const presentDailyChange = (presentation: ConfirmedDailyMemoPresentation, deleted = false) => {
+			for (const leaf of this.app.workspace.getLeavesOfType(KNOMO_VIEW_TYPE)) {
+				if (!(leaf.view instanceof KnomoView)) continue;
+				try { leaf.view.handleConfirmedDailyMemoChange(presentation, deleted); }
+				catch (error) { leaf.view.reportViewRefreshFailure(error, "confirmed-render"); }
+			}
+		};
 		const markdownMutationService = new MarkdownMutationService(this.app, {
 			onCatalogUpdateSettled: change => {
 				if (lowPriorityWorkQueue.signal.aborted) return;
@@ -342,21 +355,13 @@ export default class KnomoPlugin extends Plugin {
 					if (leaf.view instanceof KnomoView) leaf.view.handleConfirmedCatalogSettled(change);
 				}
 			},
-			canPresentDailyChange: change => {
-				if (lowPriorityWorkQueue.signal.aborted) return false;
-				const date = parseDailyNoteDateFromPath(change.sourcePath, getEffectiveDailyConfig());
-				return date !== null && formatDatePart(date) === change.logicalDate;
-			},
+			canPresentDailyChange,
 			onDailyConfirmed: (presentation) => {
 				const notifyBeacon = this.beaconService?.stageConfirmedAnchor(presentation);
 				if (!notifyBeacon) this.beaconService?.confirmed(presentation);
 				this.favoriteService?.confirmed(presentation);
 				void this.beaconService?.refreshIfNeeded();
-				for (const leaf of this.app.workspace.getLeavesOfType(KNOMO_VIEW_TYPE)) {
-					if (!(leaf.view instanceof KnomoView)) continue;
-					try { leaf.view.handleConfirmedDailyMemoChange(presentation); }
-					catch (error) { leaf.view.reportViewRefreshFailure(error, "confirmed-render"); }
-				}
+				presentDailyChange(presentation);
 				notifyBeacon?.();
 			},
 			getWriteHeading: getEffectiveWriteHeading,
@@ -385,10 +390,16 @@ export default class KnomoPlugin extends Plugin {
 		this.register(() => trashStore.dispose());
 		let trashConfiguration = JSON.stringify([this.settingsService.getLoadStatus(), this.settingsService.getSettings().monthlyMemoFolder]);
 		const trashService = new IndependentTrashService(this.app, trashStore, {
+			onDeleteCommitStarted: (file, sourceRevision, settled) => {
+				for (const leaf of this.app.workspace.getLeavesOfType(KNOMO_VIEW_TYPE)) {
+					if (leaf.view instanceof KnomoView) leaf.view.deferDeleteListRefresh(file, sourceRevision, settled);
+				}
+			},
 			onDailyConfirmed: (presentation, target, anchors, snapshotId, restored) => {
 				if (snapshotId) this.favoriteService?.trashConfirmed(snapshotId, presentation, target, anchors, restored);
 				this.beaconService?.confirmed(presentation, target, anchors);
 				void this.beaconService?.refreshIfNeeded();
+				if (target && canPresentDailyChange(presentation.change)) presentDailyChange(presentation, true);
 			},
 			assertActive: () => {
 				if (lowPriorityWorkQueue.signal.aborted

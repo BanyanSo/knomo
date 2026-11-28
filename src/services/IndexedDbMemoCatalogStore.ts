@@ -10,6 +10,7 @@ import type {
 	CatalogFileRecord,
 	CatalogFileHeader,
 	CatalogFileRevisionBatch,
+	CatalogAuditPartition,
 	CatalogObservation,
 	CatalogObservationSnapshot,
 	CatalogPostingKind,
@@ -226,11 +227,11 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 		return { ...this.lifecycle };
 	}
 
-	async replaceFilePartition(partition: CatalogFilePartition, signal?: AbortSignal): Promise<number> {
-		return this.replaceFilePartitions([partition], signal);
+	async replaceFilePartition(partition: CatalogFilePartition, signal?: AbortSignal, repairPartition?: boolean): Promise<number> {
+		return this.replaceFilePartitions([partition], signal, repairPartition);
 	}
 
-	async replaceFilePartitions(partitions: readonly CatalogFilePartition[], signal?: AbortSignal): Promise<number> {
+	async replaceFilePartitions(partitions: readonly CatalogFilePartition[], signal?: AbortSignal, repairPartition = false): Promise<number> {
 		await this.open();
 		signal?.throwIfAborted();
 		if (partitions.length === 0) {
@@ -252,6 +253,16 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 		const partitionRequests = partitions.map((partition) =>
 			(requestResult(files.get(partition.file.sourcePath)) as Promise<CatalogFileRecord | undefined>)
 				.then(async (existingFile) => {
+					if (repairPartition) {
+						// 审计已拒绝复用。按路径清点实际子记录，避免信任损坏的头或旧 key 清单。
+						const path = partition.file.sourcePath;
+						const [observationKeys, postingKeys, buoyKeys] = await Promise.all([
+							requestResult(observations.index(BY_SOURCE_PATH).getAllKeys(path)),
+							requestResult(postings.index(BY_SOURCE_PATH).getAllKeys(path)),
+							requestResult(timeBuoys.index(BY_SOURCE_PATH).getAllKeys(path)),
+						]);
+						return { partition, observationKeys, postingKeys, buoyKeys, existingObservations: [], reuseExisting: false };
+					}
 					if (existingFile === undefined) {
 						return { partition, observationKeys: [], postingKeys: [], buoyKeys: [] as IDBValidKey[], existingObservations: [], reuseExisting: false };
 					}
@@ -410,6 +421,32 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 			file,
 			observations: observations.sort((left, right) => left.observationKey.localeCompare(right.observationKey)),
 			catalogRevision: revisionRecord?.value ?? 0,
+		};
+	}
+
+	async getAuditPartition(sourcePath: string): Promise<CatalogAuditPartition | null> {
+		await this.open();
+		const transaction = this.getDatabase().transaction(
+			[FILES_STORE, FILE_HEADERS_STORE, OBSERVATIONS_STORE, POSTINGS_STORE, TIME_BUOYS_STORE, AGGREGATES_STORE], "readonly");
+		const done = waitForTransaction(transaction);
+		const file = transaction.objectStore(FILES_STORE).get(sourcePath);
+		const header = transaction.objectStore(FILE_HEADERS_STORE).get(sourcePath);
+		const observations = transaction.objectStore(OBSERVATIONS_STORE).index(BY_SOURCE_PATH).getAll(sourcePath);
+		const postingKeys = transaction.objectStore(POSTINGS_STORE).index(BY_SOURCE_PATH).getAllKeys(sourcePath);
+		const buoyKeys = transaction.objectStore(TIME_BUOYS_STORE).index(BY_SOURCE_PATH).getAllKeys(sourcePath);
+		const aggregate = transaction.objectStore(AGGREGATES_STORE).get(sourcePath);
+		// 整个只读快照只等待一次事务完成，无需逐请求回调。
+		await done;
+		const record = file.result as CatalogFileRecord | undefined;
+		if (record === undefined) return null;
+		const memos = observations.result as CatalogObservation[];
+		return {
+			file: record,
+			header: (header.result as CatalogFileHeader | undefined) ?? null,
+			aggregate: (aggregate.result as CatalogFileAggregate | undefined) ?? null,
+			indexesComplete: hasCompleteDerivedKeys(memos, postingKeys.result, buoyKeys.result),
+			// 同一来源在索引内按 observation 主键排列，主键包含补齐的起始行号。
+			observations: memos,
 		};
 	}
 
@@ -1136,6 +1173,22 @@ function deleteCatalogDatabase(factory: IDBFactory, databaseName: string): Promi
 		request.onerror = () => reject(request.error ?? new Error("Memo Catalog IndexedDB delete failed."));
 		request.onblocked = () => reject(new CatalogDatabaseBlockedError());
 	});
+}
+
+function hasCompleteDerivedKeys(
+	observations: readonly CatalogObservation[], postingKeys: readonly IDBValidKey[], buoyKeys: readonly IDBValidKey[],
+): boolean {
+	if (postingKeys.length !== observations.length) return false;
+	const postings = new Set(postingKeys);
+	const buoys = new Set(buoyKeys.map(key => JSON.stringify(key)));
+	for (const memo of observations) {
+		if (!postings.delete(memo.observationKey) || !Array.isArray(memo.timeBuoyDates)) return false;
+		if (memo.timeBuoyDates.length === 0) continue;
+		for (const posting of buildTimeBuoyPostings(memo)) {
+			if (!buoys.delete(JSON.stringify(posting.key))) return false;
+		}
+	}
+	return buoys.size === 0;
 }
 
 function buildPostingRecord(observation: CatalogObservation): CatalogPostingRecord {

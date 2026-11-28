@@ -66,8 +66,42 @@ interface ParsedDiaryMemoBlock {
 export class DiaryMemoParser {
 	constructor(private readonly digestBytes: CatalogDigestBytes = sha256Bytes) {}
 
-	async parse(input: DiaryMemoParseInput, runtime?: DiaryMemoParseRuntime): Promise<DiaryMemoParseResult> {
-		const sourceRevision = await this.digestBytes(input.bytes);
+	getSourceRevision(bytes: Uint8Array): Promise<string> {
+		return this.digestBytes(bytes);
+	}
+
+	async readAuditBlockAnchors(
+		bytes: Uint8Array, observations: readonly MemoObservation[], runtime: CooperativeTaskRuntime,
+	): Promise<Record<string, number> | null> {
+		if (!bytes.includes(0x5e)) {
+			return observations.every(memo => memo.existingBlockId === null && memo.blockAnchor == null)
+				? Object.create(null) as Record<string, number> : null;
+		}
+		const content = decodeUtf8(bytes);
+		const lines = splitMarkdownLines(content);
+		const yieldController = new CooperativeYieldController(runtime);
+		for (const memo of observations) {
+			if (yieldController.shouldYield()) await yieldController.yieldNow();
+			const raw = lines.slice(memo.startLine, memo.endLine + 1).join("\n");
+			const anchor = findMemoBlockAnchor(raw);
+			const cached = memo.blockAnchor ?? null;
+			if (memo.existingBlockId !== (anchor?.blockId ?? null)) return null;
+			if (anchor === null) {
+				if (cached !== null) return null;
+				continue;
+			}
+			// 局部候选须来自同一条原文；能否绑定仍取决于后面的整文件计数。
+			const firstLine = lines[memo.startLine];
+			if (!isMemoStartLine(firstLine) || !hasValidMemoTime(firstLine) || hashText(raw) !== memo.rawBlockHash
+				|| cached === null || cached.blockId !== anchor.blockId || cached.kind !== anchor.kind
+				|| cached.from !== anchor.from || cached.to !== anchor.to || cached.trailingWhitespace !== anchor.trailingWhitespace) return null;
+		}
+		return collectRelationBlockAnchors(content);
+	}
+
+	// 到期审计可传入刚从同一份 bytes 计算的摘要，回退解析无需再次计算。
+	async parse(input: DiaryMemoParseInput, runtime?: DiaryMemoParseRuntime, verifiedSourceRevision?: string): Promise<DiaryMemoParseResult> {
+		const sourceRevision = verifiedSourceRevision ?? await this.getSourceRevision(input.bytes);
 		const content = decodeUtf8(input.bytes);
 		const revisionInput = {
 			sourcePath: input.sourcePath,

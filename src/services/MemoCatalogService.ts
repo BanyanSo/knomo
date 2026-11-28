@@ -31,6 +31,7 @@ export interface CatalogPartitionInput {
 }
 
 export interface CatalogPartitionRuntime extends CooperativeTaskRuntime {
+	repairPartition?: boolean;
 	isCurrent: () => boolean;
 	signal?: AbortSignal;
 }
@@ -62,7 +63,7 @@ export class MemoCatalogService {
 		if (runtime?.isCurrent() === false) return null;
 		const partition = runtime === undefined ? buildCatalogPartition(input) : await buildCatalogPartitionCooperatively(input, runtime);
 		if (runtime?.isCurrent() === false) return null;
-		const revision = await this.store.replaceFilePartition(partition, runtime?.signal);
+		const revision = await this.store.replaceFilePartition(partition, runtime?.signal, runtime?.repairPartition);
 		runtime?.signal?.throwIfAborted();
 		this.changed(partition.file.sourcePath, partition.file);
 		return revision;

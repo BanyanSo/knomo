@@ -286,6 +286,14 @@ export interface CatalogFileRevisionBatch<TObservation extends MemoObservation =
 	catalogRevision: number;
 }
 
+export interface CatalogAuditPartition {
+	file: CatalogFileRecord;
+	header: CatalogFileHeader | null;
+	aggregate: CatalogFileAggregate | null;
+	indexesComplete: boolean;
+	observations: readonly CatalogObservation[];
+}
+
 export interface CatalogInventoryEntry {
 	sourcePath: string;
 	logicalDate: string;

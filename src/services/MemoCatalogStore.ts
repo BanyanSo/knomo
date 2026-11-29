@@ -483,6 +483,8 @@ export class FallbackMemoCatalogStore implements MemoCatalogStore {
 	}
 
 	async open(): Promise<void> {
+		// 主库已连接时保留扫描和查询的代次，实际重连仍须使旧结果失效。
+		if (this.active === this.primary && this.primary.getLifecycle().writable) return;
 		this.snapshotGeneration++;
 		this.lifecycle = {
 			state: this.fallbackActive ? "retrying" : "opening",

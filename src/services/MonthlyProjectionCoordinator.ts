@@ -267,9 +267,15 @@ export class MonthlyProjectionCoordinator {
 		const validPeriods = [...new Set(periods)].filter(period => /^\d{4}-(?:0[1-9]|1[0-2])$/u.test(period)).sort();
 		if (validPeriods.length === 0) return;
 		for (const period of validPeriods) this.markPending(period, priority);
-		await this.persistCheckpoint();
-		this.notifyStateChanged();
-		this.scheduleRun(this.getNextDelay());
+		let delay = this.retryDelayMs;
+		try {
+			await this.persistCheckpoint();
+			delay = this.getNextDelay();
+		} finally {
+			// 保存失败也保留内存中的待办，按错误重试间隔重新调度。
+			this.notifyStateChanged();
+			this.scheduleRun(delay);
+		}
 	}
 
 	invalidateChangedPeriods(periods: readonly string[]): Promise<void> {

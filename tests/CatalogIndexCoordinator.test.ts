@@ -3,6 +3,8 @@ import { createHash } from "node:crypto";
 import { setTimeout as waitTimer } from "node:timers/promises";
 import test from "node:test";
 import type { App } from "obsidian";
+import type { CatalogCoverage } from "../src/types/catalog";
+import type { CatalogScanSnapshot } from "../src/types/catalogView";
 import { LowPriorityWorkQueue } from "../src/services/LowPriorityWorkQueue";
 
 import { ensureObsidianStub } from "./helpers/obsidianStub";
@@ -240,6 +242,8 @@ test("Daily A→B→C 时旧范围不能发布分区或完整覆盖", async t =>
 			folder = "B"; coordinator.invalidateDailyScope();
 			const old = coordinator.refreshLocalCatalog();
 			await waiting;
+			fixture.setFile(paths[1]!, "- 09:00 next 1\n", 1);
+			fixture.emitVaultEvent("modify", fixture.file(paths[1]!));
 			folder = "C"; coordinator.invalidateDailyScope();
 			const latest = coordinator.refreshLocalCatalog();
 			release(); await Promise.all([old, latest]);
@@ -249,6 +253,60 @@ test("Daily A→B→C 时旧范围不能发布分区或完整覆盖", async t =>
 			assert.equal((await store.getCoverage()).coveredFromDate, "2026-08-03");
 		} finally { release(); fixture.unload(); }
 	});
+});
+
+test("审计期间切走又切回 Daily 范围，补验已入队的同文件头修改后才报告完整", async () => {
+	await ensureObsidianStub();
+	const { CATALOG_CHECKPOINT_META_KEY, CATALOG_LAST_FULL_AUDIT_META_KEY, CatalogIndexCoordinator } = await import("../src/services/CatalogIndexCoordinator");
+	const { DiaryMemoParser } = await import("../src/services/DiaryMemoParser");
+	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
+	const { InMemoryMemoCatalogStore } = await import("../src/services/MemoCatalogStore");
+	const paths = Array.from({ length: 26 }, (_, index) => `Journal/2026-08-${String(index + 1).padStart(2, "0")}.md`);
+	const fixture = await createCoordinatorFixture(paths.map(path => ({ path, content: "- 09:00 alpha\n", mtime: 10 })));
+	const store = new InMemoryMemoCatalogStore();
+	const firstEdit = paths.at(-2)!;
+	const secondEdit = paths.at(-1)!;
+	const readEdits = async () => (await Promise.all([firstEdit, secondEdit].map(path => store.getFileRevisionBatch(path))))
+		.map(batch => batch?.observations[0]?.content);
+	const complete: Array<Promise<Array<string | undefined>>> = [];
+	let folder = "Journal";
+	const coordinator = new CatalogIndexCoordinator(fixture.app, new MemoCatalogService(store), new DiaryMemoParser(),
+		async () => ({ folder, format: "YYYY-MM-DD" }), {
+			checkpointBatchSize: 25,
+			fullAuditIntervalMs: 1_000,
+			now: () => 10_000,
+			onProgress: coverage => { if (coverage.kind === "complete") complete.push(readEdits()); },
+		});
+	coordinator.start(fixture.owner);
+	let release = () => {};
+	try {
+		await coordinator.initialize();
+		await coordinator.waitForIdle();
+		complete.length = 0;
+		const reads = fixture.readCount();
+		release = fixture.blockRead(paths[0]!);
+		await store.setMeta(CATALOG_LAST_FULL_AUDIT_META_KEY, 0);
+		const audit = coordinator.refreshLocalCatalog();
+		await waitUntil(async () => fixture.readCount() === reads + 26);
+		const checkpoint = await store.getMeta<{ pendingPaths: string[] }>(CATALOG_CHECKPOINT_META_KEY);
+		assert.deepEqual(checkpoint?.pendingPaths, [paths[0]]);
+
+		fixture.setFile(firstEdit, "- 09:00 bravo\n", 10);
+		fixture.emitVaultEvent("modify", fixture.file(firstEdit));
+		fixture.setFile(secondEdit, "- 09:00 delta\n", 10);
+		fixture.emitVaultEvent("modify", fixture.file(secondEdit));
+		folder = "Other";
+		coordinator.invalidateDailyScope();
+		folder = "Journal";
+		coordinator.invalidateDailyScope();
+		const recovery = coordinator.refreshLocalCatalog();
+		release();
+		await Promise.all([audit, recovery]);
+		assert.deepEqual(await readEdits(), ["bravo", "delta"]);
+		assert.equal(fixture.readCount() - reads, 29, "只补读中断路径和两条已知修改");
+		assert.equal((await store.getCoverage()).kind, "complete");
+		assert.deepEqual(await Promise.all(complete), [["bravo", "delta"]]);
+	} finally { release(); fixture.unload(); }
 });
 
 test("新 Daily 范围清单取样中到达的创建事件仍被索引", { timeout: 5000 }, async t => {
@@ -838,6 +896,257 @@ for (const contentChanged of [true, false]) test(contentChanged
 	second.unload();
 });
 
+test("Catalog 内存降级进度与查询及打开的视图一致，重连后核验才恢复完整", async t => {
+	await ensureObsidianStub();
+	const { CATALOG_LAST_FULL_AUDIT_META_KEY, CatalogIndexCoordinator } = await import("../src/services/CatalogIndexCoordinator");
+	const { DiaryMemoParser } = await import("../src/services/DiaryMemoParser");
+	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
+	const { FallbackMemoCatalogStore, InMemoryMemoCatalogStore } = await import("../src/services/MemoCatalogStore");
+	const { IndexedDbMemoCatalogStore } = await import("../src/services/IndexedDbMemoCatalogStore");
+	const { IDBFactory, IDBKeyRange } = await import("fake-indexeddb");
+	const { KnomoView } = await import("../src/ui/KnomoView");
+	const paths = ["Journal/2026-08-01.md", "Journal/2026-08-02.md", "Journal/2026-08-03.md"];
+	const fixture = await createCoordinatorFixture(paths.map(path => ({ path, content: "- 09:00 memo\n", mtime: 10 })));
+	const primary = new IndexedDbMemoCatalogStore("progress-fallback", { factory: new IDBFactory(), keyRange: IDBKeyRange });
+	const memory = new InMemoryMemoCatalogStore(1);
+	const progress: Array<{ coverage: CatalogCoverage; scan: CatalogScanSnapshot }> = [];
+	const view: {
+		catalogCoverage: CatalogCoverage | null;
+		catalogStatus: { scan?: CatalogScanSnapshot };
+		updateCatalogProgress(coverage: CatalogCoverage, scan: CatalogScanSnapshot): void;
+	} = Object.assign(Object.create(KnomoView.prototype), {
+		catalogCoverage: null, catalogStatus: {},
+		viewStateController: { activeNav: "all", search: { result: { filter: {} } } },
+		syncRecordStatsSource: () => false, cancelCatalogDesktopCount: () => {},
+		renderCardFlow: () => {}, renderMobileSearchResults: () => {}, renderStats: () => {}, renderTags: () => {},
+		refreshCatalogLibraryIndexes: async () => {},
+	});
+	const store = new FallbackMemoCatalogStore(primary, memory, async () => { await coordinator.refreshLocalCatalog(); });
+	const coordinator = new CatalogIndexCoordinator(fixture.app, new MemoCatalogService(store), new DiaryMemoParser(),
+		async () => ({ folder: "Journal", format: "YYYY-MM-DD" }), {
+			fullAuditIntervalMs: 1_000, now: () => 10_000,
+			onProgress: (coverage, scan) => { progress.push({ coverage, scan }); view.updateCatalogProgress(coverage, scan); },
+		});
+	coordinator.start(fixture.owner);
+	let release = () => {};
+	try {
+		await coordinator.initialize();
+		await coordinator.waitForIdle();
+		assert.equal(view.catalogCoverage?.kind, "complete");
+		await primary.setMeta(CATALOG_LAST_FULL_AUDIT_META_KEY, 0);
+		const savePrimary = primary.saveScanProgress.bind(primary);
+		let failPrimary = true;
+		t.mock.method(primary, "saveScanProgress", async (...args: Parameters<typeof savePrimary>) => {
+			const [coverage, metadata] = args;
+			if (metadata.length === 0 && coverage.kind === "complete" && failPrimary) {
+				failPrimary = false;
+				throw new Error("persistent coverage save failed");
+			}
+			await savePrimary(...args);
+		});
+		await coordinator.refreshLocalCatalog();
+		assert.equal(store.isUsingFallback, true);
+		const page = await store.query({ limit: 10 });
+		assert.equal(page.items.length, 1);
+		assert.equal(page.coverage.kind, "partial");
+		assert.equal(page.coverage.coveredFileCount, 1);
+		assert.equal(page.coverage.totalFileCount, 3);
+		assert.deepEqual(progress.at(-1), { coverage: page.coverage, scan: { state: "idle", failedFileCount: 0 } });
+		assert.deepEqual(view.catalogCoverage, page.coverage);
+		assert.equal(view.catalogStatus.scan?.state, "idle");
+
+		let waiting = false;
+		const blocked = new Promise<void>(resolve => { release = resolve; });
+		const saveMemory = memory.saveScanProgress.bind(memory);
+		t.mock.method(memory, "saveScanProgress", async (...args: Parameters<typeof saveMemory>) => {
+			await saveMemory(...args);
+			if (args[1].length === 0) { waiting = true; await blocked; }
+		});
+		const oldScan = coordinator.refreshLocalCatalog();
+		await waitUntil(async () => waiting);
+		await store.open();
+		assert.equal(store.isUsingFallback, false);
+		await primary.clear();
+		progress.length = 0;
+		release();
+		await oldScan;
+		assert.equal(progress.length, 0, "切库前发起的进度不能覆盖重连状态");
+		assert.deepEqual(view.catalogCoverage, page.coverage);
+
+		await coordinator.refreshLocalCatalog();
+		assert.ok(progress.some(item => item.coverage.kind !== "complete"));
+		const recovered = await store.query({ limit: 10 });
+		assert.equal(recovered.items.length, 3);
+		assert.equal(recovered.coverage.kind, "complete");
+		assert.deepEqual(view.catalogCoverage, recovered.coverage);
+	} finally { release(); fixture.unload(); }
+});
+
+test("健康主库重复打开后，Daily 读取失败仍保存部分覆盖并自动重试", async t => {
+	await ensureObsidianStub();
+	const { CATALOG_CHECKPOINT_META_KEY, CatalogIndexCoordinator } = await import("../src/services/CatalogIndexCoordinator");
+	const { DiaryMemoParser } = await import("../src/services/DiaryMemoParser");
+	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
+	const { FallbackMemoCatalogStore, InMemoryMemoCatalogStore } = await import("../src/services/MemoCatalogStore");
+	const { IndexedDbMemoCatalogStore } = await import("../src/services/IndexedDbMemoCatalogStore");
+	const { IDBFactory, IDBKeyRange } = await import("fake-indexeddb");
+	const path = "Journal/2026-08-09.md";
+	const fixture = await createCoordinatorFixture([{ path, content: "- 09:00 alpha\n", mtime: 10 }]);
+	const app: App = fixture.app;
+	const primary = new IndexedDbMemoCatalogStore("progress-healthy-reopen", { factory: new IDBFactory(), keyRange: IDBKeyRange });
+	const store = new FallbackMemoCatalogStore(primary, new InMemoryMemoCatalogStore());
+	const catalog = new MemoCatalogService(store);
+	const progress: string[] = [];
+	const coordinator = new CatalogIndexCoordinator(app, catalog, new DiaryMemoParser(),
+		async () => ({ folder: "Journal", format: "YYYY-MM-DD" }), {
+			onProgress: coverage => { progress.push(coverage.kind); },
+		});
+	const win = app.workspace.containerEl.win;
+	const schedule = win.setTimeout.bind(win);
+	const retries: Array<() => void> = [];
+	t.mock.method(win, "setTimeout", (callback: () => void, delay: number) => {
+		const timer = schedule(callback, delay);
+		if (delay === 60_000) retries.push(() => { win.clearTimeout(timer); callback(); });
+		return timer;
+	});
+	try {
+		coordinator.start(fixture.owner);
+		await coordinator.initialize();
+		await coordinator.waitForIdle();
+		const generation = store.getRuntimeGeneration();
+		const inventoryReads = fixture.inventoryCount();
+		await catalog.open();
+		progress.length = 0;
+
+		const read = app.vault.readBinary.bind(app.vault);
+		let failOnce = true;
+		t.mock.method(app.vault, "readBinary", async (file: Parameters<typeof read>[0]) => {
+			const bytes = await read(file);
+			if (failOnce && file.path === path) {
+				failOnce = false;
+				throw new Error("Daily temporarily unreadable");
+			}
+			return bytes;
+		});
+		fixture.setFile(path, "- 09:00 bravo\n", 10);
+		fixture.emitVaultEvent("modify", fixture.file(path));
+		await coordinator.waitForIdle();
+
+		const partial = await store.query({ limit: 10 });
+		assert.equal(partial.coverage.kind, "partial");
+		assert.equal(partial.items[0]?.content, "alpha");
+		assert.equal(progress.at(-1), "partial");
+		assert.deepEqual((await store.getMeta<{ pendingPaths: string[] }>(CATALOG_CHECKPOINT_META_KEY))?.pendingPaths, [path]);
+		assert.equal(fixture.inventoryCount(), inventoryReads);
+		assert.equal(store.getRuntimeGeneration(), generation);
+		assert.equal(retries.length, 1);
+
+		retries[0]!();
+		await coordinator.waitForIdle();
+		const recovered = await store.query({ limit: 10 });
+		assert.equal(recovered.items[0]?.content, "bravo");
+		assert.equal(recovered.coverage.kind, "complete");
+		assert.equal(progress.at(-1), "complete");
+		assert.equal(await store.getMeta(CATALOG_CHECKPOINT_META_KEY), null);
+		assert.equal(retries.length, 1);
+	} finally { fixture.unload(); }
+});
+
+test("Daily 短读保留已有分区，报告部分覆盖并在普通刷新时重试", async t => {
+	await ensureObsidianStub();
+	const { CatalogIndexCoordinator } = await import("../src/services/CatalogIndexCoordinator");
+	const { DiaryMemoParser } = await import("../src/services/DiaryMemoParser");
+	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
+	const { InMemoryMemoCatalogStore } = await import("../src/services/MemoCatalogStore");
+	const path = "Journal/2026-08-09.md";
+	const content = "- 09:00 first\n- 09:00 second\n";
+	const fixture = await createCoordinatorFixture([{ path, content, mtime: 10 }]);
+	const store = new InMemoryMemoCatalogStore();
+	const catalog = new MemoCatalogService(store);
+	const presentations: string[][] = [];
+	const progress: string[] = [];
+	const coordinator = new CatalogIndexCoordinator(fixture.app, catalog, new DiaryMemoParser(),
+		async () => ({ folder: "Journal", format: "YYYY-MM-DD" }), {
+			onPresentationSource: source => { presentations.push(source.observations.map(item => item.content)); },
+			onProgress: coverage => { progress.push(coverage.kind); },
+		});
+	try {
+		coordinator.start(fixture.owner);
+		await coordinator.initialize();
+		await coordinator.waitForIdle();
+		const initial = await store.query({ limit: 10 });
+		assert.equal(initial.items.length, 2);
+		const initialRevision = await store.getCatalogRevision();
+		presentations.length = 0;
+		progress.length = 0;
+		const vault = (fixture.app as App).vault;
+		const read = vault.readBinary.bind(vault);
+		let truncate = true;
+		t.mock.method(vault, "readBinary", async (file: Parameters<typeof read>[0]) => {
+			const raw = await read(file);
+			return truncate ? raw.slice(0, 14) : raw;
+		});
+
+		await coordinator.refreshPaths([path]);
+		await coordinator.waitForIdle();
+		assert.deepEqual(coordinator.getScanSnapshot(), { state: "waiting-retry", failedFileCount: 1 });
+		const partial = await store.query({ limit: 10 });
+		assert.deepEqual(partial.items, initial.items);
+		assert.equal(partial.coverage.kind, "partial");
+		assert.equal(progress.at(-1), "partial");
+		assert.deepEqual(presentations, []);
+		assert.equal(await store.getCatalogRevision(), initialRevision);
+
+		truncate = false;
+		const reads = fixture.readCount();
+		assert.equal((await coordinator.refreshLocalCatalog()).failed, 0);
+		assert.equal(fixture.readCount(), reads + 1);
+		assert.deepEqual(await store.query({ limit: 10 }), initial);
+	} finally { fixture.unload(); }
+});
+
+test("Daily 扫描丢弃读取期间被替换的文件，并接受合法空文件", async t => {
+	await ensureObsidianStub();
+	const { CatalogIndexCoordinator } = await import("../src/services/CatalogIndexCoordinator");
+	const { DiaryMemoParser } = await import("../src/services/DiaryMemoParser");
+	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
+	const { InMemoryMemoCatalogStore } = await import("../src/services/MemoCatalogStore");
+	const path = "Journal/2026-08-09.md";
+	const emptyPath = "Journal/2026-08-10.md";
+	const fixture = await createCoordinatorFixture([
+		{ path, content: "- 09:00 old\n", mtime: 10 },
+		{ path: emptyPath, content: "", mtime: 10 },
+	]);
+	const vault = (fixture.app as App).vault;
+	const read = vault.readBinary.bind(vault);
+	const originalFile = fixture.file(path);
+	t.mock.method(vault, "readBinary", async (file: Parameters<typeof read>[0]) => {
+		const bytes = await read(file);
+		if (file === originalFile) {
+			fixture.removeFile(path);
+			fixture.setFile(path, "- 09:00 new\n", 10);
+		}
+		return bytes;
+	});
+	const store = new InMemoryMemoCatalogStore();
+	const presentations: string[] = [];
+	const coordinator = new CatalogIndexCoordinator(fixture.app, new MemoCatalogService(store), new DiaryMemoParser(),
+		async () => ({ folder: "Journal", format: "YYYY-MM-DD" }), {
+			onPresentationSource: source => { presentations.push(...source.observations.map(item => item.content)); },
+		});
+	try {
+		coordinator.start(fixture.owner);
+		await coordinator.initialize();
+		await coordinator.waitForIdle();
+		assert.deepEqual(presentations, ["new"]);
+		assert.equal((await store.getFile(emptyPath))?.size, 0);
+		assert.deepEqual(coordinator.getScanSnapshot(), { state: "idle", failedFileCount: 0 });
+		const result = await store.query({ limit: 10 });
+		assert.deepEqual(result.items.map(item => item.content), ["new"]);
+		assert.equal(result.coverage.kind, "complete");
+	} finally { fixture.unload(); }
+});
+
 test("最后一个分区已补齐时，扫描进度写入失败也交付该批月份核验", async () => {
 	await ensureObsidianStub();
 	const { CatalogIndexCoordinator } = await import("../src/services/CatalogIndexCoordinator");
@@ -876,16 +1185,18 @@ test("最后一个分区已补齐时，扫描进度写入失败也交付该批�
 	} finally { fixture.unload(); }
 });
 
-test("warm start 在审计未到期时不读取未变化 Daily 正文", async () => {
+test("暖启动回放 200 个 create 时复用文件头，清单取样后真正新增或修改的文件仍补验", async t => {
 	await ensureObsidianStub();
-	const { CatalogIndexCoordinator } = await import("../src/services/CatalogIndexCoordinator");
+	const { CATALOG_LAST_FULL_AUDIT_META_KEY, CatalogIndexCoordinator } = await import("../src/services/CatalogIndexCoordinator");
 	const { DiaryMemoParser } = await import("../src/services/DiaryMemoParser");
 	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
 	const { InMemoryMemoCatalogStore } = await import("../src/services/MemoCatalogStore");
 	const store = new InMemoryMemoCatalogStore();
-	const files = [
-		{ path: "Journal/2026-08-09.md", content: "## Memos\n- 09:00 unchanged", mtime: 10 },
-	];
+	const files = Array.from({ length: 200 }, (_, index) => ({
+		path: `Journal/${new Date(Date.UTC(2026, 0, 1 + index)).toISOString().slice(0, 10)}.md`,
+		content: "- 09:00 alpha\n",
+		mtime: 10,
+	}));
 	const first = await createCoordinatorFixture(files);
 	const firstCoordinator = new CatalogIndexCoordinator(
 		first.app,
@@ -894,27 +1205,64 @@ test("warm start 在审计未到期时不读取未变化 Daily 正文", async ()
 		async () => ({ folder: "Journal", format: "YYYY-MM-DD" }),
 		{ now: () => 1_000, fullAuditIntervalMs: 10_000 },
 	);
-	firstCoordinator.start(first.owner);
-	await firstCoordinator.initialize();
-	await firstCoordinator.waitForIdle();
-	assert.equal(first.readCount(), 1);
-	first.unload();
+	try {
+		firstCoordinator.start(first.owner);
+		await firstCoordinator.initialize();
+		await firstCoordinator.waitForIdle();
+		assert.equal(first.readCount(), files.length);
+	} finally { first.unload(); }
 
 	const second = await createCoordinatorFixture(files);
+	const app: App = second.app;
+	app.workspace.layoutReady = false;
+	const revision = await store.getCatalogRevision();
+	let digests = 0;
+	const parser = new DiaryMemoParser(async bytes => { digests++; return sha256(bytes); });
+	const parse = t.mock.method(parser, "parse");
+	const readMeta = store.getMeta.bind(store);
+	let afterInventorySample: (() => void) | undefined = () => {
+		for (const { path } of files) second.emitVaultEvent("create", second.file(path));
+	};
+	t.mock.method(store, "getMeta", async (key: string) => {
+		const result = await readMeta(key);
+		if (key === CATALOG_LAST_FULL_AUDIT_META_KEY && afterInventorySample !== undefined) {
+			const deliverEvents = afterInventorySample;
+			afterInventorySample = undefined;
+			deliverEvents();
+		}
+		return result;
+	});
 	const secondCoordinator = new CatalogIndexCoordinator(
-		second.app,
+		app,
 		new MemoCatalogService(store),
-		new DiaryMemoParser(async (bytes) => sha256(bytes)),
+		parser,
 		async () => ({ folder: "Journal", format: "YYYY-MM-DD" }),
 		{ now: () => 2_000, fullAuditIntervalMs: 10_000 },
 	);
-	secondCoordinator.start(second.owner);
-	await secondCoordinator.initialize();
-	await secondCoordinator.waitForIdle();
+	try {
+		secondCoordinator.start(second.owner);
+		await secondCoordinator.initialize();
+		await secondCoordinator.waitForIdle();
+		assert.equal(second.readCount(), 0);
+		assert.equal(digests, 0);
+		assert.equal(parse.mock.callCount(), 0);
+		assert.equal(await store.getCatalogRevision(), revision);
+		assert.equal((await store.getCoverage()).coveredFileCount, files.length);
 
-	assert.equal(second.readCount(), 0);
-	assert.equal((await store.query({ limit: 50 })).items[0]?.content, "unchanged");
-	second.unload();
+		const edited = files[0]!.path;
+		const created = "Journal/2026-08-09.md";
+		afterInventorySample = () => {
+			second.setFile(edited, "- 09:00 bravo\n", 10);
+			second.emitVaultEvent("modify", second.file(edited));
+			second.setFile(created, "- 09:00 newly arrived\n", 10);
+			second.emitVaultEvent("create", second.file(created));
+		};
+		await secondCoordinator.refreshLocalCatalog();
+		assert.equal(second.readCount(), 2);
+		assert.equal((await store.getFileRevisionBatch(edited))?.observations[0]?.content, "bravo");
+		assert.equal((await store.getFileRevisionBatch(created))?.observations[0]?.content, "newly arrived");
+		assert.equal((await store.getCoverage()).coveredFileCount, files.length + 1);
+	} finally { second.unload(); }
 });
 
 test("Vault 事件只处理受影响的 Daily，Monthly 与其他 Markdown 不触发 inventory 重算", async () => {

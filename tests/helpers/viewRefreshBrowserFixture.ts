@@ -32,6 +32,7 @@ import { BeaconService } from "../../src/services/BeaconService";
 import { PluginDataStore } from "../../src/services/PluginDataStore";
 import { toCatalogMemoView } from "../../src/types/memoView";
 import { DailyBodyReadingContinuity } from "../../src/ui/DailyBodyReadingContinuity";
+import { DelayedLoadingIndicator } from "../../src/ui/DelayedLoadingIndicator";
 
 export function installDomHelpers(): void {
 	Object.assign(HTMLElement.prototype, {
@@ -83,6 +84,53 @@ function prepareBeaconSurface(flow: HTMLElement, options: { mobile: boolean; dar
 	document.body.style.setProperty("--text-normal", options.dark ? "#eee" : "#222");
 	document.body.style.setProperty("--text-muted", options.dark ? "#bbb" : "#666");
 	document.body.style.setProperty("--interactive-accent", "#8468dc");
+}
+
+export async function beaconWhileCatalogWaits(mobile: boolean) {
+	const { view, flow, makeMemo } = fixture(mobile);
+	prepareBeaconSurface(flow, { mobile, dark: false, reduce: true });
+	const beacon = makeMemo(1, 1, false), ordinary = makeMemo(2, 1, false);
+	let reveal: (() => void) | undefined;
+	const indicator = new DelayedLoadingIndicator({
+		scheduleTask: callback => { reveal = callback; return 1; },
+		cancelTask: () => { reveal = undefined; },
+	});
+	Object.assign(view, {
+		containerEl: { win: window, isShown: () => true },
+		viewStateController: new KnomoViewStateController(), memoSourceGeneration: 0,
+		settingsService: { getSettings: () => ({ timeBuoyEnabled: false }) },
+		beaconService: {
+			getSnapshot: (): BeaconSnapshot => ({ state: "ready", selection: 1, memo: beacon }),
+			isSelectedHandle: (handle: ObservationHandle) => sameBeaconHandle(beacon.catalog!.observationHandle, handle),
+		},
+		loadingIndicators: new Map([["cards", indicator]]),
+		getDailyNotesStatus: () => ({ enabled: true }), getFilteredMemos: () => view.memos,
+		catalogStatus: { content: "scanning", catalog: "partial", projection: "ready" },
+		catalogCoverage: null,
+		catalogReadState: "history_building", initialCatalogQueryPending: true, hasCommittedCatalogDesktopQuery: false,
+		catalogCursor: { catalog: { catalogRevision: 1 } }, cardFlowError: null, memos: [],
+		randomReunionController: { getSnapshot: () => ({ status: "idle" }) },
+		shuffleDayController: { getSnapshot: () => ({ status: "idle" }) },
+		trashMemoController: { getSnapshot: () => ({}) },
+		renderCardFlow: () => view.syncCardFlowPresentation(view.retainReadonlyMemoPresentation(view.getCurrentCardFlowPresentation()), null),
+	});
+	view.renderCardFlow();
+	const top = flow.querySelector("[data-beacon-top]")!;
+	const menu = top.querySelector<HTMLElement>(".knomo-card-menu")!;
+	menu.focus();
+	const before = { skeleton: !!flow.querySelector(".knomo-loading-skeleton"), more: view.canLoadOlderMemoPeriods() };
+	const paged = await view.loadNextCatalogPage();
+	reveal?.();
+	const placeholder = flow.querySelector(".knomo-loading-placeholder");
+	const waiting = { afterBeacon: top.nextElementSibling === placeholder, live: placeholder?.getAttribute("aria-live"),
+		focused: document.activeElement === menu, usable: !top.hasAttribute("inert") };
+	Object.assign(view, { hasCommittedCatalogDesktopQuery: true, initialCatalogQueryPending: false,
+		catalogCursor: null, memos: [beacon, ordinary], catalogReadState: "ready" });
+	view.renderCardFlow();
+	const ready = { focused: document.activeElement === menu, count: flow.querySelectorAll(".knomo-card").length,
+		sameBeacon: top === flow.querySelector("[data-beacon-top]"), skeleton: !!flow.querySelector(".knomo-loading-placeholder") };
+	view.syncBeaconMotion(undefined);
+	return { before, paged, waiting, ready };
 }
 
 function hydrateKnomoIcons(flow: HTMLElement) {

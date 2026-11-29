@@ -324,10 +324,11 @@ export default class KnomoPlugin extends Plugin {
 				onDailyPeriodsChanged: (periods, change) => this.monthlyProjectionCoordinator?.handleCatalogPeriodsChanged(periods, change),
 				preserveMetaKeysOnRebuild: [MONTHLY_PROJECTION_CHECKPOINT_META_KEY],
 				onCatalogSettled: async () => {
+					// 正文刷新独立入队；引用和 Monthly 各自继续处理后台状态。
+					void this.queueRefreshOpenViews().catch(error => logContinuationFailure("view", "catalog-settled", error));
 					void this.beaconService?.refreshIfNeeded();
 					await this.catalogReadService?.relations.refreshState();
 					await this.monthlyProjectionCoordinator?.handleCatalogSettled();
-					await this.queueRefreshOpenViews();
 					settingTab?.refreshAttentionIfVisible();
 				},
 				dailyInventory,
@@ -437,6 +438,7 @@ export default class KnomoPlugin extends Plugin {
 				},
 				getProjectionState: () => this.monthlyProjectionCoordinator?.getProjectionState() ?? "ready",
 				getScanSnapshot: () => this.catalogIndexCoordinator!.getScanSnapshot(),
+				captureDefaultFeedInventory: fromDate => this.catalogIndexCoordinator!.captureDefaultFeedInventory(fromDate),
 				getMemoTimeFormat: () => { if (this.settingsService.getLoadStatus() !== "ready") throw new Error("Knomo settings unavailable."); return this.settingsService.getSettings().memoTimeFormat; },
 				rebuildLocalCatalog: () => this.catalogIndexCoordinator?.rebuildLocalCatalog() ?? Promise.resolve(),
 				getCurrentConfigurationStatus: () => knomoCurrentConfigService.getStatus(),

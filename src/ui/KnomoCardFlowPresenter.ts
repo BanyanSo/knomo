@@ -33,6 +33,7 @@ export type CardFlowPresentation =
 		memos: MemoRecord[];
 		mode: CardFlowRenderMode;
 		headers: CardFlowHeader[];
+		loading?: boolean;
 	};
 
 export interface CardFlowPresentationOptions {

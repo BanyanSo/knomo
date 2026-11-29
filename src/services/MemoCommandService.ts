@@ -26,7 +26,7 @@ import type { KnomoStartupBootstrapSnapshot } from "./KnomoStartupBootstrapServi
 import { formatDatePart } from "../utils/date";
 import { withCreatedAtAlias } from "../utils/references";
 import { extractTimeBuoyDates } from "../utils/timeBuoyParser";
-import { CatalogDiscoveryInvalidatedError, CatalogReadService } from "./CatalogReadService";
+import { CatalogDiscoveryInvalidatedError, CatalogReadService, type CatalogReadServiceOptions } from "./CatalogReadService";
 import { logContinuationFailure } from "../utils/continuationDiagnostics";
 import type { MemoCatalogService } from "./MemoCatalogService";
 import { LocalMemoReviewStore } from "./LocalMemoReviewStore";
@@ -43,6 +43,7 @@ export interface MemoCommandServiceOptions {
 	getCurrentConfigurationStatus?: () => KnomoCurrentConfigStatus;
 	getSettingsStatus?: () => KnomoSettingsLoadStatus;
 	getScanSnapshot?: () => CatalogScanSnapshot;
+	captureDefaultFeedInventory?: CatalogReadServiceOptions["captureDefaultFeedInventory"];
 	getStartupBootstrapSnapshot?: () => KnomoStartupBootstrapSnapshot;
 	now?: () => Date;
 	random?: () => number;
@@ -92,6 +93,7 @@ export class MemoCommandService {
 			getCurrentConfigurationStatus: options.getCurrentConfigurationStatus,
 			getSettingsStatus: options.getSettingsStatus,
 			getScanSnapshot: options.getScanSnapshot,
+			captureDefaultFeedInventory: options.captureDefaultFeedInventory,
 			getStartupBootstrapSnapshot: options.getStartupBootstrapSnapshot,
 			now: options.now,
 			random: options.random,

@@ -24,6 +24,7 @@ after(() => { if (previousWindow) Object.defineProperty(globalThis, "window", pr
 interface MemoLoad {
 	memos: MemoViewItem[];
 	fullHistoryLoaded: boolean;
+	recentPreview?: boolean;
 	nextCursor: null;
 	coverage: CatalogCoverage;
 	readState: CatalogReadState;
@@ -398,7 +399,7 @@ test("历史未完整时保存过其他范围的卡片，不得把不匹配筛�
 		h.view.hasCommittedCatalogDesktopQuery = true;
 		h.view.renderCardFlow();
 		assert.equal(h.title(), null);
-		assert.ok(h.root.textContent?.includes(t("catalog.incompleteResults")));
+		assert.ok(h.root.querySelector(".knomo-loading-placeholder"), "其他范围曾有结果也不能结束当前首查");
 	} finally { h.close(); }
 });
 
@@ -418,7 +419,7 @@ test("隐藏视图时延迟回调不能绘制骨架，重新显示后从安静�
 	} finally { h.close(); }
 });
 
-test("全部笔记首屏已有卡片后，后台快照前进或今日索引待就绪不短暂显示失败，真实读取失败仍提示", async context => {
+test("后台快照前进或今日浮标失败时保留普通列表，不误报正文读取失败", async context => {
 	await ensureObsidianStub();
 	const { InMemoryMemoCatalogStore } = await import("../src/services/MemoCatalogStore");
 	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
@@ -476,7 +477,7 @@ test("全部笔记首屏已有卡片后，后台快照前进或今日索引待�
 					if (stage === "today-pending") await store.setCoverage({ ...coverage, kind: "partial", pendingFileCount: 1 });
 					await h.view.reloadMemos(false);
 					assert.equal(h.root.querySelector(".knomo-card"), card, stage);
-					assert.equal(shown.includes(true), stage === "today-io", `${stage}, mobile=${mobile}`);
+					assert.equal(shown.includes(true), false, `${stage}, mobile=${mobile}`);
 					if (stage === "today-pending" || stage === "today-incomplete" || stage === "list-busy") {
 						assert.equal(h.view.viewStateController.search.requestStatus, "ready");
 						changed = false;
@@ -499,7 +500,7 @@ test("日记关闭时首查等待中的重绘保留启用指引", async () => {
 	} finally { h.close(); }
 });
 
-test("全历史补查不可用时保留已提交列表，成功重试后才接纳新结果", async () => {
+test("默认流全历史读取失败时保留已提交列表，成功重试后才接纳新结果", async () => {
 	for (const mobile of [false, true]) {
 		const h = await createLoadingHarness(mobile);
 		try {
@@ -510,11 +511,12 @@ test("全历史补查不可用时保留已提交列表，成功重试后才接�
 			const previous = h.view.memos, cursor = h.view.catalogCursor, revision = h.view.catalogRevision;
 			let queries = 0, unavailable = true;
 			const load = readyLoad([]);
-			h.view.queryCatalogFeature = async () => ({ ...load, items: [], invalidated: false,
-				readState: ++queries % 2 === 0 && unavailable ? "storage_unavailable" : "ready",
-			});
+			h.view.queryCatalogFeature = async () => {
+				queries++;
+				return { ...load, items: [], invalidated: false, readState: unavailable ? "storage_unavailable" : "ready" };
+			};
 			assert.equal(await h.view.reloadMemos(false), false);
-			assert.equal(queries, 2);
+			assert.equal(queries, 1);
 			assert.strictEqual(h.view.memos, previous);
 			assert.strictEqual(h.view.catalogCursor, cursor);
 			assert.equal(h.view.catalogRevision, revision);
@@ -532,7 +534,7 @@ test("分页不可用不消费 cursor 或替换已提交版本，同一 cursor �
 		h.view.loadCatalogMemos = async () => readyLoad([memo("committed")]);
 		await h.loadInitial();
 		const cursor = { catalog: { after: "previous-page" } };
-		Object.assign(h.view, { catalogCursor: cursor, catalogHistoryExpansionPending: false,
+		Object.assign(h.view, { catalogCursor: cursor,
 			renderNextCardBatch: () => {} });
 		const previous = h.view.memos, revision = h.view.catalogRevision, result = h.view.viewStateController.search.result;
 		let unavailable = true;
@@ -593,24 +595,28 @@ test("两端旧请求成功或失败的收尾不清除新请求，也不覆盖�
 	}
 });
 
-test("两端 generation、搜索、fingerprint 和 coverage 中途变化拒绝旧结果，移动 DOM 脱离也不提交", async t => {
-	for (const mobile of [false, true]) for (const change of ["source", "search", "fingerprint", "coverage", ...(mobile ? ["detach"] : [])]) {
-		await t.test(`${mobile ? "mobile" : "desktop"}/${change}`, async () => {
+test("两端 generation、搜索、范围和 coverage 中途变化拒绝旧结果，移动 DOM 脱离也不提交", async t => {
+	for (const mobile of [false, true]) for (const change of ["source", "search", "fingerprint", "coverage", "month", ...(mobile ? ["detach"] : [])]) {
+		await t.test(`${mobile ? "mobile" : "desktop"}/${change}`, async context => {
 			const h = await createLoadingHarness(mobile), pending = deferred<MemoLoad>();
 			try {
+				if (change === "month") context.mock.timers.enable({ apis: ["Date"], now: new Date(2026, 10, 30, 23, 59) });
 				h.view.hasCommittedCatalogDesktopQuery = true;
 				h.view.memos = [memo("committed")];
 				h.view.renderCardFlow();
 				const card = h.root.querySelector(".knomo-card");
 				h.view.loadCatalogMemos = () => pending.promise;
-				const loading = mobile ? h.view.loadInitialMobileMemos() : h.view.reloadMemos(false);
+				const loading = mobile ? h.view.loadInitialMobileMemos() : h.view.reloadMemos(change === "month");
 				if (change === "source") h.view.memoSourceGeneration++;
 				if (change === "search") h.view.viewStateController.search.updateDraft("changed");
 				if (change === "fingerprint") h.view.viewStateController.activeTagKey = "changed";
 				if (change === "coverage") h.view.catalogCoverage = buildingLoad([]).coverage;
+				if (change === "month") context.mock.timers.setTime(new Date(2026, 11, 1).getTime());
 				if (change === "detach") h.root.remove();
 				const coverage = h.view.catalogCoverage;
-				pending.resolve(readyLoad([memo("stale")]));
+				pending.resolve(change === "month"
+					? { ...buildingLoad([memo("stale")]), fullHistoryLoaded: false, recentPreview: true }
+					: readyLoad([memo("stale")]));
 				assert.equal(await loading, mobile ? undefined : false);
 				assert.deepEqual(h.view.memos.map((item: MemoViewItem) => item.id), ["committed"]);
 				assert.strictEqual(h.root.querySelector(".knomo-card"), card);
@@ -731,7 +737,7 @@ async function createLoadingHarness(mobile: boolean) {
 		memos: [], catalogTodayTimeBuoys: null, catalogCoverage: null, catalogReadState: "ready", catalogRevision: 0,
 		catalogStatus: { content: "ready", catalog: "complete", projection: "ready" }, cardFlowError: null,
 		hasCommittedCatalogDesktopQuery: false, catalogDesktopQueryFingerprint: null, catalogDesktopQueryRun: 0,
-		catalogCursor: null, catalogHistoryExpansionPending: false, catalogDesktopTotalCount: null,
+		catalogCursor: null, catalogRecentPreview: false, catalogDesktopTotalCount: null,
 		catalogDesktopCountRun: 0, catalogDesktopCountController: null,
 		memoSourceGeneration: 0, memoLoadingPromise: null, memoLoadingFingerprint: null, filteredMemosCache: null,
 		librarySummary: null, mobileSearchController: { isOpen: false },

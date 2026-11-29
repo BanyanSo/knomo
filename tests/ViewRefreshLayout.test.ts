@@ -53,6 +53,20 @@ test("深页 YAML 增行接续引用预览，刷新提示出现和收起时卡�
 		} finally { await h.close(); }
 	});
 
+test("灯标先到时骨架留在下方，正文就绪后保留灯标菜单焦点", { skip: !process.env.KNOMO_LAYOUT_PLAYWRIGHT }, async () => {
+	const h = await browserFixture();
+	try {
+		for (const mobile of [false, true]) {
+			const result = await h.page.evaluate(mobile => window.refreshFixture.beaconWhileCatalogWaits(mobile), mobile);
+			assert.deepEqual(result, {
+				before: { skeleton: false, more: false }, paged: false,
+				waiting: { afterBeacon: true, live: "polite", focused: true, usable: true },
+				ready: { focused: true, count: 2, sameBeacon: true, skeleton: false },
+			});
+		}
+	} finally { await h.close(); }
+});
+
 test("灯标设置和移出保留阅读位置，浮标状态改变时接续图片与扫光", { skip: !process.env.KNOMO_LAYOUT_PLAYWRIGHT }, async () => {
 	const h = await browserFixture();
 	try {

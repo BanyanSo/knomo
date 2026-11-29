@@ -53,7 +53,7 @@ test("查询取消：普通分页失效后立即停止，旧 finally 不清掉�
 	assert.equal(view.catalogCursor, null);
 });
 
-test("查询取消：每个 View 独立拥有请求，近月与全历史补查沿用同一信号", async () => {
+test("查询取消：每个 View 独立拥有请求，快照失效重读沿用同一信号", async () => {
 	await ensureObsidianStub();
 	const { KnomoView } = await import("../src/ui/KnomoView");
 	const signals: AbortSignal[] = [];
@@ -71,7 +71,10 @@ test("查询取消：每个 View 独立拥有请求，近月与全历史补查�
 	assert.equal(await firstLoad, false);
 	assert.equal(await secondLoad, false);
 	const sequentialSignals: Array<AbortSignal | undefined> = [];
-	const sequential = createView(KnomoView, async (_request, signal) => { sequentialSignals.push(signal); return page(); });
+	const sequential = createView(KnomoView, async (_request, signal) => {
+		sequentialSignals.push(signal);
+		return { ...page(), invalidated: sequentialSignals.length === 1 };
+	});
 	const request = new AbortController();
 	await sequential.loadCatalogMemos(false, request.signal);
 	assert.deepEqual(sequentialSignals, [request.signal, request.signal]);
@@ -79,7 +82,7 @@ test("查询取消：每个 View 独立拥有请求，近月与全历史补查�
 	const nextRequest = new AbortController();
 	const interrupted = createView(KnomoView, async () => { reads++; nextRequest.abort(); return page(); });
 	await assert.rejects(interrupted.loadCatalogMemos(false, nextRequest.signal), error => error === nextRequest.signal.reason);
-	assert.equal(reads, 1, "取消后不能继续全历史补查");
+	assert.equal(reads, 1, "取消后不能继续查询");
 });
 
 test("两端启动和后台刷新遇到一次索引失效时重读当前结果，不闪现刷新失败提示", async () => {
@@ -93,7 +96,7 @@ test("两端启动和后台刷新遇到一次索引失效时重读当前结果�
 			reportViewRefreshFailure: (error: unknown) => failures.push(error) });
 		if (mode === "mobile") await view.loadInitialMobileMemos();
 		else assert.equal(await view.reloadMemos(true), true);
-		assert.equal(reads, mode === "mobile" ? 3 : 2);
+		assert.equal(reads, 2);
 		assert.deepEqual(failures, []);
 		assert.equal(view.viewStateController.search.requestStatus, "ready");
 	}
@@ -138,7 +141,7 @@ function createView(
 		viewStateController: new KnomoViewStateController(), mobileSearchController: { isOpen: false },
 		trashViewClosed: false, memoSourceGeneration: 0, catalogDesktopQueryRun: 0, catalogDesktopCountRun: 0,
 		catalogDesktopQueryFingerprint: null, catalogDesktopQueryController: null, catalogCursor: null,
-		catalogHistoryExpansionPending: false, catalogLoadingNextPage: false, catalogTodayTimeBuoys: null,
+		catalogLoadingNextPage: false, catalogTodayTimeBuoys: null,
 		catalogCoverage: COVERAGE, catalogRevision: 1, hasCommittedCatalogDesktopQuery: false, memos: [],
 		getCatalogReadService: () => ({ query }), shouldShowTodayTimeBuoys: () => false, shouldCountCatalogQuery: () => false,
 		getCardFlowStateKey: () => "cards", getMobileSearchStateKey: () => "mobile", clearSearchDebounce: () => {},

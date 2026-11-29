@@ -6,11 +6,13 @@ import type { CatalogScanSnapshot } from "../types/catalogView";
 import type {
 	CatalogCheckpoint,
 	CatalogCoverage,
+	CatalogFeedCoverage,
+	CatalogFeedInventory,
 	CatalogFileHeader,
 	CatalogInventoryEntry,
 	CatalogRefreshResult,
 } from "../types/catalog";
-import { formatDatePart } from "../utils/date";
+import { formatDatePart, getRecentCatalogFromDate } from "../utils/date";
 import { parseDailyNoteDateFromPath } from "../utils/dailyNotes";
 import { hashText } from "../utils/hash";
 import { buildDailyInventoryScopeKey } from "./DailyInventoryIndex";
@@ -111,6 +113,11 @@ export class CatalogIndexCoordinator {
 	private dailyConfig: DailyNotesConfig | null = null;
 	private inventoryScope: string | null = null;
 	private inventoryStoreGeneration: string | null = null;
+	private feedInventoryVerified = false;
+	private feedInventoryVersion = 0;
+	private deletingPath = false;
+	private publishingCommittedFiles = 0;
+	private recentProgressDate: string | null = null;
 	private scopeController = new AbortController();
 	private inventorySignal = this.scopeController.signal;
 	private settingsFingerprint = "";
@@ -198,6 +205,39 @@ export class CatalogIndexCoordinator {
 		return this.failedPaths.has("");
 	}
 
+	captureDefaultFeedInventory(fromDate: string): CatalogFeedInventory | null {
+		const coverage = this.getDefaultFeedCoverage(fromDate);
+		if (coverage === null) return null;
+		const version = this.feedInventoryVersion;
+		return {
+			coverage,
+			isCurrent: () => version === this.feedInventoryVersion && this.getDefaultFeedCoverage(fromDate) === coverage,
+			isOutsideRecent: path => {
+				const entry = this.inventoryByPath.get(path);
+				return version === this.feedInventoryVersion && entry !== undefined && entry.logicalDate < fromDate;
+			},
+		};
+	}
+
+	private getDefaultFeedCoverage(fromDate: string): CatalogFeedCoverage | null {
+		const store = this.catalogService.getStore();
+		const lifecycle = store.getLifecycle();
+		if (!this.feedInventoryVerified || !this.inventoryScope || !this.isInventoryCurrent(this.inventorySignal)
+			|| this.reconcileAgain || this.reconcileQueued || this.reconcileTimer !== null
+			|| !this.isConfigurationComplete() || this.failedPaths.has("") || this.paused
+			|| this.deletingPath || this.pendingDeletedPaths.size > 0 || this.publishingCommittedFiles > 0
+			|| !lifecycle.persistent || !lifecycle.writable || (lifecycle.state !== "ready" && lifecycle.state !== "rebuilding")
+			|| this.inventoryStoreGeneration !== store.getRuntimeGeneration()) return null;
+		if (!this.rebuilding && this.coveredFileCount === this.inventoryByPath.size && this.failedPaths.size === 0) return "full";
+		// 日期桶只包含实际存在的 Daily。逐桶核对同日全部路径，也包含未来日期。
+		for (const date of this.coverageDates) {
+			if (date < fromDate) break;
+			const counts = this.coverageByDate.get(date)!;
+			if (counts.covered !== counts.total) return null;
+		}
+		return "recent";
+	}
+
 	invalidateDailyScope(): void {
 		// 文件头相同也可能有修改。把未核验路径交给新范围筛选。
 		for (const path of this.queue) this.scopePendingPaths.add(path);
@@ -205,6 +245,9 @@ export class CatalogIndexCoordinator {
 		if (this.activePath !== null) this.scopePendingPaths.add(this.activePath);
 		this.scopeController.abort(new Error("Catalog Daily scope changed."));
 		this.scopeController = new AbortController();
+		this.feedInventoryVerified = false;
+		this.feedInventoryVersion++;
+		this.recentProgressDate = null;
 		// 新范围完整发现会重建队列，旧范围的定向请求必须结束。
 		this.queue = [];
 		this.pendingDeletedPaths.clear();
@@ -221,9 +264,10 @@ export class CatalogIndexCoordinator {
 
 	getScanSnapshot(): CatalogScanSnapshot {
 		const failedFileCount = this.failedPaths.size;
-		const hasWork = this.reconciling || this.reconcileQueued || this.queue.length > 0 || this.activePath !== null;
+		const hasWork = (this.enabled && !this.opened) || this.reconciling || this.reconcileQueued
+			|| this.queue.length > 0 || this.activePath !== null || this.pendingDeletedPaths.size > 0 || this.deletingPath;
 		return {
-			state: this.isStopped() ? "idle" : this.paused && hasWork ? "paused"
+			state: this.isStopped() ? "idle" : this.hasInventoryFailure() ? "waiting-retry" : this.paused && hasWork ? "paused"
 				: hasWork ? "scanning" : failedFileCount > 0 ? "waiting-retry" : "idle",
 			failedFileCount,
 		};
@@ -291,7 +335,9 @@ export class CatalogIndexCoordinator {
 		const settingsFingerprint = this.settingsFingerprint;
 		this.notifyPresentationSource({ path: sourcePath, logicalDate: input.logicalDate, ...input.parsed }, revision, settingsFingerprint, signal);
 		if (this.reconciling || this.reconcileQueued) this.reconcileAgain = true;
-		await this.runPathSerial(sourcePath, async () => {
+		this.publishingCommittedFiles++;
+		this.feedInventoryVersion++;
+		const committed = this.runPathSerial(sourcePath, async () => {
 			if (this.isStopped()) throw new Error("Memo Catalog is not available.");
 			signal.throwIfAborted();
 			const catalogRevision = await this.catalogService.replaceFile({
@@ -313,6 +359,11 @@ export class CatalogIndexCoordinator {
 				this.requeueCurrentPath(sourcePath);
 				throw new Error("Memo Catalog source changed during preparation.");
 			}
+			if (!this.isPathRevisionCurrent(sourcePath, revision)) {
+				this.requeueCurrentPath(sourcePath);
+				this.notifyDailyPeriodsChanged([inventory.logicalDate.slice(0, 7)]);
+				return;
+			}
 			this.upsertInventoryEntry(inventory);
 			this.setPathCovered(sourcePath, true);
 			this.failedPaths.delete(sourcePath);
@@ -324,6 +375,17 @@ export class CatalogIndexCoordinator {
 			}
 			this.notifyDailyPeriodsChanged([inventory.logicalDate.slice(0, 7)]);
 		});
+		try {
+			await committed;
+		} catch (error) {
+			if (this.isInventoryCurrent(signal)) {
+				this.feedInventoryVerified = false;
+				this.scheduleFailedPathRetry();
+			}
+			throw error;
+		} finally {
+			this.publishingCommittedFiles--;
+		}
 	}
 
 	async rebuildLocalCatalog(): Promise<void> {
@@ -331,6 +393,8 @@ export class CatalogIndexCoordinator {
 		await this.waitForIdle();
 		if (this.isStopped()) throw new Error("Memo Catalog is not available.");
 		this.rebuilding = true;
+		this.feedInventoryVerified = false;
+		this.feedInventoryVersion++;
 		try {
 			await this.catalogService.getStore().clear(this.preserveMetaKeysOnRebuild);
 			if (this.isStopped()) return;
@@ -513,6 +577,9 @@ export class CatalogIndexCoordinator {
 		const signal = this.scopeController.signal;
 		this.reconcileQueued = false;
 		this.reconciling = true;
+		this.feedInventoryVerified = false;
+		this.feedInventoryVersion++;
+		this.recentProgressDate = null;
 		try {
 			const dailyConfig = await this.getDailyConfig();
 			if (signal.aborted || this.isStopped()) return;
@@ -650,6 +717,7 @@ export class CatalogIndexCoordinator {
 			for (const path of this.failedPaths.keys()) {
 				if (!this.inventoryByPath.has(path)) this.failedPaths.delete(path);
 			}
+			this.feedInventoryVerified = true;
 			await this.saveProgress(true, true, signal);
 			if (signal.aborted || this.isStopped()) return;
 			if (this.queue.length === 0) {
@@ -658,6 +726,7 @@ export class CatalogIndexCoordinator {
 			if (this.isInventoryCurrent(signal)) this.onInventoryReconciled?.(dailyScope);
 		} catch (error) {
 			if (signal.aborted || this.isStopped()) return;
+			this.feedInventoryVerified = false;
 			this.rebuilding = false;
 			const failure = {
 				sourcePath: "",
@@ -665,8 +734,13 @@ export class CatalogIndexCoordinator {
 			};
 			this.failedPaths.set("", failure);
 			const store = this.catalogService.getStore();
-			await store.setMeta<CatalogFailure[]>(CATALOG_FAILED_PATHS_META_KEY, [failure], signal);
-			await store.setCoverage(this.buildCoverage(), signal).catch(() => undefined);
+			const coverage = this.buildCoverage();
+			try {
+				await store.setMeta<CatalogFailure[]>(CATALOG_FAILED_PATHS_META_KEY, [failure], signal);
+				await store.setCoverage(coverage, signal).catch(() => undefined);
+			} finally {
+				this.notifyInventoryFailure(coverage, signal);
+			}
 		} finally {
 			this.reconciling = false;
 			this.scheduleDrain();
@@ -713,6 +787,7 @@ export class CatalogIndexCoordinator {
 					if (!this.queue.includes(deletedPath)) this.resolvePath(deletedPath);
 					this.processedSinceCheckpoint += 1;
 					if (this.shouldSaveProgress()) await this.saveProgress();
+					await this.notifyRecentFeedBoundary(signal);
 					continue;
 				}
 				const sourcePath = this.queue.shift();
@@ -729,6 +804,7 @@ export class CatalogIndexCoordinator {
 				if (this.isStopped()) break;
 				this.processedSinceCheckpoint += 1;
 				if (this.shouldSaveProgress()) await this.saveProgress();
+				await this.notifyRecentFeedBoundary(signal);
 			} while (!this.paused
 				&& (this.queue.length > 0 || this.pendingDeletedPaths.size > 0)
 				&& monotonicNow() - sliceStartedAt < this.sliceBudgetMs);
@@ -758,6 +834,11 @@ export class CatalogIndexCoordinator {
 		const inventory = this.inventoryByPath.get(sourcePath);
 		const abstractFile = this.app.vault.getAbstractFileByPath(sourcePath);
 		if (inventory === undefined || !(abstractFile instanceof TFile)) {
+			if (inventory !== undefined) {
+				// 缺少删除事件时，旧分区可能仍在主库。先暂停展示，再由清单核对处理。
+				this.feedInventoryVerified = false;
+				this.reconcileAgain = true;
+			}
 			await this.deleteCatalogPathIfAbsent(sourcePath, signal);
 			if (signal.aborted || this.isStopped()) return;
 			this.removeInventoryEntry(sourcePath);
@@ -849,6 +930,11 @@ export class CatalogIndexCoordinator {
 						// 读取恢复或仅更新文件头时，只唤醒等待源可读的 Monthly。
 						this.pendingPeriodChecks.set(period, "source-readable");
 					}
+				}
+				// 分区提交期间可能收到同路径的新版本，已提交旧分区也不能计入覆盖。
+				if (!this.isPathRevisionCurrent(sourcePath, revision)) {
+					this.requeueCurrentPath(sourcePath);
+					return;
 				}
 				this.setPathCovered(sourcePath, true);
 				this.failedPaths.delete(sourcePath);
@@ -951,7 +1037,24 @@ export class CatalogIndexCoordinator {
 		const visibleCoverage = store.getLifecycle().persistent ? coverage : await store.getCoverage();
 		if (!this.isInventoryCurrent(signal) || generation !== store.getRuntimeGeneration()) return;
 		this.lastProgressAt = currentTime;
+		const fromDate = getRecentCatalogFromDate(new Date(this.now()));
+		if (this.getDefaultFeedCoverage(fromDate) === "recent") this.recentProgressDate = fromDate;
 		void Promise.resolve(this.onProgress({ ...visibleCoverage }, this.getScanSnapshot())).catch(() => undefined);
+	}
+
+	private async notifyRecentFeedBoundary(signal: AbortSignal): Promise<void> {
+		if (this.onProgress === null || !this.canPublishCoverage(signal)) return;
+		const fromDate = getRecentCatalogFromDate(new Date(this.now()));
+		const nextDate = this.inventoryByPath.get(this.queue[0])?.logicalDate;
+		if (this.recentProgressDate === fromDate || nextDate === undefined || nextDate >= fromDate
+			|| this.getDefaultFeedCoverage(fromDate) !== "recent") return;
+		const coverage = await this.catalogService.getStore().getCoverage();
+		if (this.getDefaultFeedCoverage(fromDate) === "recent") await this.notifyProgress(coverage, signal, true);
+	}
+
+	private notifyInventoryFailure(coverage: CatalogCoverage, signal: AbortSignal): void {
+		if (signal.aborted || this.isStopped()) return;
+		void Promise.resolve(this.onProgress?.(coverage, { state: "waiting-retry", failedFileCount: this.failedPaths.size })).catch(() => undefined);
 	}
 
 	private async finishScan(signal: AbortSignal): Promise<void> {
@@ -1060,6 +1163,7 @@ export class CatalogIndexCoordinator {
 	}
 
 	private upsertInventoryEntry(entry: CatalogInventoryEntry): void {
+		this.feedInventoryVersion++;
 		const existing = this.inventoryByPath.get(entry.sourcePath);
 		if (existing?.logicalDate === entry.logicalDate) {
 			this.inventoryByPath.set(entry.sourcePath, entry);
@@ -1077,6 +1181,7 @@ export class CatalogIndexCoordinator {
 	}
 
 	private removeInventoryEntry(sourcePath: string): void {
+		this.feedInventoryVersion++;
 		const existing = this.inventoryByPath.get(sourcePath);
 		if (existing === undefined) {
 			this.coveredPaths.delete(sourcePath);
@@ -1215,8 +1320,26 @@ export class CatalogIndexCoordinator {
 	private deleteCatalogPathIfAbsent(sourcePath: string, signal: AbortSignal): Promise<boolean> {
 		return this.runPathSerial(sourcePath, async () => {
 			if (!this.isInventoryCurrent(signal) || this.inventoryByPath.has(sourcePath)) return false;
-			await this.catalogService.deleteFile(sourcePath, signal);
-			return true;
+			this.deletingPath = true;
+			this.feedInventoryVersion++;
+			try {
+				await this.catalogService.deleteFile(sourcePath, signal);
+				return true;
+			} catch (error) {
+				if (this.isInventoryCurrent(signal)) {
+					// 待删除集合已出队。失败时直到重新核对清单与文件头才允许展示。
+					this.feedInventoryVerified = false;
+					this.failedPaths.set("", { sourcePath: "", message: getErrorMessage(error) });
+					this.scheduleFailedPathRetry();
+					if (this.processing && this.onProgress && this.canPublishCoverage(signal)) {
+						const coverage = await this.catalogService.getStore().getCoverage().catch(() => undefined);
+						if (coverage && this.canPublishCoverage(signal)) this.notifyInventoryFailure(coverage, signal);
+					}
+				}
+				throw error;
+			} finally {
+				this.deletingPath = false;
+			}
 		});
 	}
 

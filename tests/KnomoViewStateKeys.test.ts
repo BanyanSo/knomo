@@ -18,6 +18,17 @@ test("结果数字槽从等待到终态即使 count 仍为 null 也改变渲染�
 	assert.notEqual(stateKey(900, false), stateKey(901, false));
 });
 
+test("同一批卡片在普通首查完成时刷新等待占位", async () => {
+	await ensureObsidianStub();
+	const { getCardFlowStateKey } = await import("../src/ui/KnomoViewStateKeys");
+	const stateKey = (loading: boolean) => getCardFlowStateKey({
+		activeNav: "all", recordStatsView: "week", recordStatsSelectedDate: new Date(), today: new Date(),
+		recordStatsSnapshot: { state: "idle", error: null, updating: false, valid: false },
+		presentation: { type: "items", mode: "memo", memos: [], headers: [], loading },
+	});
+	assert.notEqual(stateKey(true), stateKey(false));
+});
+
 test("随机工具栏的等待、不可用和数量变化同时进入空态与列表的渲染键", async () => {
 	await ensureObsidianStub();
 	const { getCardFlowStateKey } = await import("../src/ui/KnomoViewStateKeys");

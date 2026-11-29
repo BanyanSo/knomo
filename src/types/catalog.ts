@@ -3,6 +3,13 @@ import type { SearchDate } from "./search";
 import type { CatalogFileRelations } from "./memoRelations";
 
 export type CatalogCoverageKind = "partial" | "complete" | "rebuilding";
+export type CatalogFeedCoverage = "recent" | "full";
+
+export interface CatalogFeedInventory {
+	coverage: CatalogFeedCoverage;
+	isCurrent: () => boolean;
+	isOutsideRecent: (path: string) => boolean;
+}
 export type CatalogStoreLifecycleState = "opening" | "ready" | "degraded" | "retrying" | "read-only" | "rebuilding";
 export type CatalogPostingKind = "tag" | "search" | "link" | "image" | "task" | "timeBuoy" | "reference";
 

@@ -75,12 +75,14 @@ export function getCardFlowStateKey(options: CardFlowStateKeyOptions): string {
 	}
 	if (options.presentation.type === "empty") {
 		return getStateKey(["empty", options.presentation.title, options.presentation.description,
+			String(options.presentation.loading === true),
 			getCardFlowHeadersStateKey(options.presentation.headers ?? [])]);
 	}
 	return getStateKey([
 		"items",
 		options.presentationContextKey ?? "",
 		options.presentation.mode,
+		String(options.presentation.loading === true),
 		getCardFlowHeadersStateKey(options.presentation.headers),
 		getMemoListStateKey(options.presentation.memos),
 	]);

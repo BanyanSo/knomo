@@ -13,13 +13,14 @@ const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
 before(() => Object.defineProperty(globalThis, "window", { configurable: true, value: { setTimeout, clearTimeout } }));
 after(() => { if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow); else Reflect.deleteProperty(globalThis, "window"); });
 
-test("普通列表今日浮标逐页置顶，最后接普通记录，后台更新和关闭拒绝旧页", async () => {
+test("普通列表今日浮标逐页置顶并保留普通记录，后台更新和关闭拒绝旧页", async () => {
 	const { view, result, memo, setQuery } = await refreshHarness();
 	const today = formatTimeBuoyDate(new Date());
 	const cursor = { today, tab: "today" as const, catalogRevision: 1, coverageKey: "complete",
 		primaryTargetDate: today, createdAtKey: memo.createdAt, observationKey: memo.id };
 	setQuery(async () => ({ ...result(1), nextCursor: cursor }));
 	await view.loadInitialMobileMemos();
+	await waitForToday(view);
 	const ordinary = { ...memo, id: "ordinary", createdAt: `${today}T12:00` };
 	const second = { ...memo, id: "second", createdAt: `${today}T08:00` };
 	Object.assign(view, {
@@ -28,10 +29,10 @@ test("普通列表今日浮标逐页置顶，最后接普通记录，后台更�
 		trashMemoController: { getSnapshot: () => ({ trashLoading: false, trashError: null, trashMemos: [] }) },
 		getFilteredMemos: () => [ordinary, memo], catalogDesktopTotalCount: null,
 		catalogStatus: { content: "ready", catalog: "complete", projection: "ready" }, catalogCoverage: null,
-		catalogCursor: null, catalogHistoryExpansionPending: false, renderNextCardBatch: () => {},
+		catalogCursor: null, renderNextCardBatch: () => {},
 	});
 	const keys = () => view.getCurrentCardFlowPresentation().memos.map((item: MemoViewItem) => item.id);
-	assert.deepEqual(keys(), [memo.id]);
+	assert.deepEqual(keys(), [memo.id, ordinary.id]);
 	assert.equal(view.canLoadOlderMemoPeriods(), true);
 	setQuery(async () => ({ ...result(1, [second]), nextCursor: null }));
 	assert.equal(await view.loadNextCatalogPage(), true);
@@ -51,6 +52,44 @@ test("普通列表今日浮标逐页置顶，最后接普通记录，后台更�
 		assert.equal(await pending, false);
 		assert.equal(view.catalogTodayTimeBuoys, committed);
 	}
+});
+
+test("今日浮标下一页故障保留原卡片，普通分页继续，浮标刷新后恢复优先", async () => {
+	const { view, result, memo, setQuery } = await refreshHarness();
+	const today = formatTimeBuoyDate(new Date());
+	const todayCursor = { today, tab: "today" as const, catalogRevision: 1, coverageKey: "complete",
+		primaryTargetDate: today, createdAtKey: memo.createdAt, observationKey: memo.id };
+	const ordinaryCursor = { catalog: { catalogRevision: 1, createdAtKey: "old", observationKey: "ordinary" } };
+	const firstPage = view.queryCatalogFeature;
+	let ordinaryPages = 0, buoyPages = 0, failing = true;
+	Object.assign(view, {
+		renderHistoryLoadMore: () => {}, renderNextCardBatch: () => {},
+		queryCatalogFeature: async (request: { cursor: unknown }) => {
+			if (request.cursor) ordinaryPages++;
+			return { ...await firstPage(), nextCursor: ordinaryCursor };
+		},
+	});
+	setQuery(async cursor => {
+		if (!cursor) return { ...result(1), nextCursor: todayCursor };
+		buoyPages++;
+		if (failing) throw new Error("today page unavailable");
+		return result(1, [{ ...memo, id: "second" }]);
+	});
+	await view.reloadMemos(true);
+	await waitForToday(view);
+	const displayed = view.catalogTodayTimeBuoys;
+	assert.equal(await view.loadNextCatalogPage(), true);
+	assert.equal(await view.loadNextCatalogPage(), true);
+	assert.equal(buoyPages, 1);
+	assert.equal(ordinaryPages, 2);
+	assert.equal(view.catalogTodayTimeBuoys, displayed);
+	failing = false;
+	await view.reloadMemos(true);
+	await waitForToday(view);
+	assert.equal(await view.loadNextCatalogPage(), true);
+	assert.equal(buoyPages, 2);
+	assert.equal(ordinaryPages, 2);
+	assert.deepEqual(view.catalogTodayTimeBuoys.today.map((item: { memo: MemoViewItem }) => item.memo.id), [memo.id, "second"]);
 });
 
 test("独立浮标翻页走实际视图追加路径，保留原卡片容器与渲染代次", async () => {
@@ -84,11 +123,11 @@ async function refreshHarness() {
 		items: items.map(memo => ({ memo, instance: { memoId: memo.id, targetDate: today } })),
 	});
 	let revision = 1, ready = true;
-	let query = async () => result(revision);
+	let query = async (_cursor?: TimeBuoyQueryResult["nextCursor"]) => result(revision);
 	const renders: string[][] = [];
 	const controller = new TimeBuoyViewController({
 		getNow: () => new Date(), isTodayIndexReady: async () => ready,
-		queryDate: () => query(), queryPage: async () => ({ ...result(revision), complete: true, nextCursor: null, metrics: { cursorReads: 0, observationsRead: 0, returned: 0 } }),
+		queryDate: (_date, cursor) => query(cursor), queryPage: async () => ({ ...result(revision), complete: true, nextCursor: null, metrics: { cursorReads: 0, observationsRead: 0, returned: 0 } }),
 		requestRender: () => { view.renderCardFlow(); },
 	});
 	Object.assign(view, {
@@ -111,43 +150,35 @@ async function refreshHarness() {
 	});
 	return { view, controller, memo, result, renders,
 		setRevision: (value: number) => { revision = value; }, setReady: (value: boolean) => { ready = value; },
-		setQuery: (value: () => Promise<TimeBuoyQueryResult>) => { query = value; },
+		setQuery: (value: typeof query) => { query = value; },
 	};
 }
 
-test("冷启动后的后台浮标准备不撤下已提交卡片，同结果刷新不重绘，确认空结果才移除", async () => {
-	const { view, controller, result, renders, setRevision, setReady, setQuery } = await refreshHarness();
+test("同版本的今日浮标待就绪或失败时保留，确认空结果才移除", async () => {
+	const { view, result, renders, setReady, setQuery } = await refreshHarness();
 	await view.loadInitialMobileMemos();
-	assert.deepEqual(renders, [["pinned"]]);
+	await waitForToday(view);
 	const committed = view.catalogTodayTimeBuoys;
-	let release!: (value: TimeBuoyQueryResult) => void;
-	setRevision(2);
-	setQuery(() => new Promise(resolve => { release = resolve; }));
-	const refreshing = view.reloadMemos(false);
-	await new Promise(resolve => setImmediate(resolve));
-	assert.equal(view.catalogTodayTimeBuoys, committed);
-	assert.deepEqual(view.getTodayTimeBuoyItems().map((item: { memo: MemoViewItem }) => item.memo.id), ["pinned"]);
-	release(result(2)); await refreshing;
-	assert.equal(view.catalogRevision, 2);
-	assert.equal(view.getTodayTimeBuoyItems().length, 1);
-	assert.deepEqual(renders, [["pinned"]], "同内容只推进版本，不重建卡片");
-	setReady(false);
-	await controller.loadTodayOnly();
-	assert.equal(await view.reloadMemos(false), false);
-	assert.equal(view.catalogRevision, 2);
-	assert.equal(view.getTodayTimeBuoyItems().length, 1, "索引待就绪时保留上一批显示，不混合新数据");
+	assert.ok(committed);
+	assert.deepEqual(renders, [["pinned"]]);
+	for (const state of ["delayed", "failed", "mismatched"] as const) {
+		setReady(state !== "delayed");
+		setQuery(async () => {
+			if (state === "failed") throw new Error("read failed");
+			return result(2);
+		});
+		assert.equal(await view.reloadMemos(false), true);
+		await waitForToday(view);
+		assert.equal(view.catalogTodayTimeBuoys, committed);
+		assert.equal(view.getTodayTimeBuoyItems().length, 1);
+		assert.equal(view.cardFlowError, null);
+	}
 	setReady(true);
-	setQuery(async () => { throw new Error("read failed"); });
-	assert.equal(await view.reloadMemos(false), false);
-	assert.equal(view.getTodayTimeBuoyItems().length, 1);
-	setQuery(async () => result(3));
-	assert.equal(await view.reloadMemos(false), false, "版本不匹配拒绝整批提交");
-	assert.equal(view.getTodayTimeBuoyItems().length, 1);
-	setQuery(async () => result(2, []));
+	setQuery(async () => result(1, []));
 	assert.equal(await view.reloadMemos(false), true);
+	await waitForToday(view);
 	assert.deepEqual(renders, [["pinned"], []]);
 });
-
 test("旧移动端首屏在较新列表查询后返回时，不覆盖列表或置顶快照", async () => {
 	const { view, result, setQuery, setRevision } = await refreshHarness();
 	for (const fail of [false, true]) {
@@ -173,6 +204,7 @@ test("仅在置顶结果中的历史卡片由提交映射独立更新", async ()
 	const other = { ...memo, id: "same-content-other-occurrence" };
 	setQuery(async () => result(1, [memo, other]));
 	await view.loadInitialMobileMemos();
+	await waitForToday(view);
 	assert.deepEqual(view.memos, []);
 	assert.equal(view.findMemoById(memo.id), memo);
 	view.shuffleDayController = { applyMemoChanges: () => {} };
@@ -189,66 +221,46 @@ test("首次浮标读取失败仍可显示普通列表，不将故障当作已�
 	const { view, setQuery } = await refreshHarness();
 	setQuery(async () => { throw new Error("time buoy unavailable"); });
 	await view.loadInitialMobileMemos();
+	await waitForToday(view);
 	assert.equal(view.hasCommittedCatalogDesktopQuery, true);
 	assert.equal(view.cardFlowError, null);
-	assert.equal(view.catalogTodayTimeBuoys.todayValid, false);
+	assert.equal(view.catalogTodayTimeBuoys, null);
 	assert.deepEqual(view.getTodayTimeBuoyItems(), []);
 });
 
-test("已提交列表遇到非 Error 的浮标失败时规范化为 Error", async () => {
-	await ensureObsidianStub();
-	const { KnomoView } = await import("../src/ui/KnomoView");
-	const view = Object.create(KnomoView.prototype);
-	Object.assign(view, {
-		hasCommittedCatalogDesktopQuery: true,
-		buildCatalogActiveQuery: () => ({}), isDefaultListState: () => false,
-		queryCatalogFeature: async () => ({ items: [], catalogRevision: 2, nextCursor: null }),
-		shouldShowTodayTimeBuoys: () => true,
-		timeBuoyViewController: {
-			prepareTodayOnly: async () => ({ todayValid: false, todayRevision: null, todayError: "time buoy unavailable" }),
-		},
-	});
-	await assert.rejects(view.loadCatalogMemos(false), error => error instanceof Error && error.message === "time buoy unavailable");
-});
-
-test("列表查询等待置顶数据后才返回，拒绝混合不同 Catalog revision", async () => {
-	await ensureObsidianStub();
-	const { KnomoView } = await import("../src/ui/KnomoView");
-	const view = Object.create(KnomoView.prototype);
-	let release!: () => void;
-	let revision = 2;
-	let queries = 0;
-	Object.assign(view, {
-		buildCatalogActiveQuery: () => ({}), isDefaultListState: () => false,
-		queryCatalogFeature: async () => ({ items: [], catalogRevision: 2, nextCursor: null }),
-		shouldShowTodayTimeBuoys: () => true,
-		timeBuoyViewController: {
-			prepareTodayOnly: async () => {
-				queries++;
-				await new Promise<void>(resolve => { release = resolve; });
-				return { todayValid: true, todayRevision: revision, todayError: null };
-			},
-		},
-	});
-	let returned = false;
-	const first = view.loadCatalogMemos(false).then(() => { returned = true; });
-	await Promise.resolve(); await Promise.resolve();
-	assert.equal(returned, false);
-	assert.equal(queries, 1);
-	release(); await first;
-	assert.equal(returned, true);
-	revision = 3;
-	const { CatalogDiscoveryInvalidatedError } = await import("../src/services/CatalogReadService");
-	const stale = view.loadCatalogMemos(false);
-	const rejected = assert.rejects(stale, CatalogDiscoveryInvalidatedError);
-	for (let attempt = 0; attempt < 3; attempt++) {
+test("旧版或跨日浮标保持等待时，普通列表和分页资格先提交", async () => {
+	const { view, result, setQuery, setRevision } = await refreshHarness();
+	const page = view.queryCatalogFeature;
+	const cursor = { catalog: { catalogRevision: 2, createdAtKey: "old", observationKey: "old" } };
+	view.queryCatalogFeature = async () => ({ ...await page(), nextCursor: cursor });
+	view.renderHistoryLoadMore = () => {};
+	const prepareToday = view.timeBuoyViewController.prepareTodayOnly.bind(view.timeBuoyViewController);
+	for (const stale of ["revision", "day"]) {
+		let release!: (value: TimeBuoyQueryResult) => void;
+		setRevision(2);
+		setQuery(() => new Promise(resolve => { release = resolve; }));
+		view.timeBuoyViewController.prepareTodayOnly = async () => {
+			const snapshot = await prepareToday();
+			return stale === "day" ? { ...snapshot, todayDate: "2021-01-01" } : snapshot;
+		};
+		assert.equal(await view.reloadMemos(true), true);
+		assert.equal(view.catalogCursor, cursor);
+		assert.equal(view.hasCommittedCatalogDesktopQuery, true);
+		assert.equal(view.catalogTodayTimeBuoys, null);
 		await new Promise(resolve => setImmediate(resolve));
-		release();
+		release(result(stale === "day" ? 2 : 1));
+		await waitForToday(view);
+		assert.equal(view.catalogTodayTimeBuoys, null);
+		assert.equal(view.catalogCursor, cursor);
 	}
-	await rejected;
-	assert.equal(queries, 4, "初次成功一次，过期快照最多重读三次");
 });
 
+async function waitForToday(view: { catalogTodayRequest?: AbortController }): Promise<void> {
+	for (let attempt = 0; view.catalogTodayRequest && attempt < 100; attempt++) {
+		await new Promise(resolve => setTimeout(resolve, 2));
+	}
+	assert.equal(view.catalogTodayRequest, undefined, "浮标请求必须结束");
+}
 test("桌面恢复按已接受的范围重读已展开的页，拒绝混合 Catalog 版本", async () => {
 	const { view } = await refreshHarness();
 	const { CatalogDiscoveryInvalidatedError } = await import("../src/services/CatalogReadService");
@@ -315,6 +327,108 @@ test("同范围直接重查保留三页深度及全历史范围，下一页沿�
 	assert.equal(h.view.memos.length, 200);
 });
 
+test("任务和标签首次查询各有 51 条时保留第二页和精确总数", async t => {
+	const production = Object.getPrototypeOf((await refreshHarness()).view);
+	for (const filter of ["things", "tag"] as const) await t.test(filter, async () => {
+		const { view, requests } = await expandedWindowHarness(false, false, true);
+		view.getImmediateCatalogTotalCount = production.getImmediateCatalogTotalCount;
+		view.isDefaultListState = production.isDefaultListState;
+		view.catalogDesktopCountRun = 0;
+		if (filter === "things") view.viewStateController.activeNav = "things";
+		else view.viewStateController.activeTagKey = "filter-check";
+		requests.length = 0;
+		assert.equal(await view.reloadMemos(false), true);
+		assert.equal(view.memos.length, 50);
+		assert.ok(view.catalogCursor, "命中数超过首批时保留普通游标");
+		assert.notEqual(view.catalogDesktopTotalCount, 50);
+		for (let attempt = 0; view.catalogDesktopCountController && attempt < 100; attempt++) {
+			await new Promise(resolve => setTimeout(resolve, 2));
+		}
+		assert.equal(view.catalogDesktopTotalCount, 51);
+		assert.equal(await view.loadNextCatalogPage(), true);
+		assert.equal(view.memos.length, 51);
+		assert.equal(view.catalogCursor, null);
+		assert.equal(requests.length, 2);
+	});
+});
+
+test("实际刷新在旧 Daily 复核失败时接纳近期页，恢复后补回三页", async t => {
+	const h = await expandedWindowHarness();
+	const { view, store, requests } = h;
+	const { TFile } = await import("obsidian");
+	const fullCoverage = await store.getCoverage();
+	let mode: "recent" | "full" = "recent";
+	const removed = view.memos[0] as MemoViewItem;
+	const old = view.memos.find((memo: MemoViewItem) => memo.dailyRef.path !== removed.dailyRef.path) as MemoViewItem;
+	let source = old;
+	let readFails = true;
+	let knownOutside = true;
+	Object.assign(view, {
+		dailyReadingBodies: { getRevision: (path: string) => path === source.dailyRef.path ? source.catalog?.observationHandle.sourceRevision : undefined },
+		app: { vault: {
+			getAbstractFileByPath: () => new TFile(),
+			read: async () => {
+				if (readFails) throw new Error("Daily 暂不可读");
+				return h.contents.get(source.dailyRef.path)!.content;
+			},
+		} },
+		reportViewRefreshFailure: () => {},
+	});
+	t.mock.method(h.read, "captureDefaultFeedSnapshot", () => {
+		const coverage = mode;
+		return { coverage, isCurrent: () => mode === coverage,
+			isOutsideRecent: (path: string) => knownOutside && path === old.dailyRef.path,
+			matchesRevision: async (revision: number) => revision === await store.getCatalogRevision() };
+	});
+	const read = h.read.query.bind(h.read);
+	view.queryCatalogFeature = Object.getPrototypeOf(view).queryCatalogFeature;
+	t.mock.method(h.read, "query", async (...args: Parameters<typeof h.read.query>) => {
+		requests.push(args[0]);
+		const page = await read(...args);
+		return mode === "recent" ? { ...page, status: { ...page.status, scan: { state: "waiting-retry", failedFileCount: 1 } } } : page;
+	});
+	assert.equal(view.memos.length, 150);
+	await store.setCoverage({ ...fullCoverage, kind: "partial", pendingFileCount: 1 });
+	for (const blocked of [removed, old]) {
+		source = blocked;
+		knownOutside = false;
+		readFails = true;
+		requests.length = 0;
+		await view.checkConfirmedDailyFile(source.dailyRef.path, false);
+		await view.refresh();
+		assert.equal(requests.length, 0);
+		assert.equal(view.memos.length, 150);
+		readFails = false;
+		await view.checkConfirmedDailyFile(source.dailyRef.path, false);
+	}
+	knownOutside = true;
+	readFails = true;
+	await view.checkConfirmedDailyFile(old.dailyRef.path, false);
+	await h.remove(removed);
+	requests.length = 0;
+	await view.refresh();
+	assert.equal(requests.length, 1);
+	assert.ok(requests[0]?.fromDate);
+	assert.equal(view.memos.length, 50);
+	assert.ok(!view.memos.some((memo: MemoViewItem) => memo.contentSnapshot === removed.contentSnapshot));
+	assert.equal(view.catalogStatus.scan.state, "waiting-retry");
+	assert.equal(view.catalogCursor, null);
+	assert.equal(view.confirmedDailyFileChecks.get(old.dailyRef.path)?.failed, true);
+	// 近期页替换旧窗口后，阅读位置缓存可以释放已离开视口的正文。
+	view.dailyReadingBodies.getRevision = () => undefined;
+	mode = "full";
+	readFails = false;
+	await store.setCoverage(fullCoverage);
+	requests.length = 0;
+	await view.refresh();
+	assert.equal(view.memos.length, 150);
+	assert.equal(view.confirmedDailyFileChecks.size, 0);
+	assert.equal(requests.length, 3);
+	assert.ok(requests.every(request => request.fromDate === undefined));
+	assert.equal(await view.loadNextCatalogPage(), true);
+	assert.equal(view.memos.length, 199);
+});
+
 test("真实被引用筛选的关系通知与排队重查保留三页，余量不足读尽并在换筛选后重置", async t => {
 	for (const remaining of [200, 80]) await t.test(String(remaining), async () => {
 		const h = await expandedWindowHarness(false, true);
@@ -371,12 +485,15 @@ test("置顶浮标旧游标失效时分别补回置顶与普通窗口，不退�
 	const h = await expandedWindowHarness(true);
 	// 保留已读两页置顶及其当时的继续游标。
 	await h.view.reloadMemos(true);
+	await waitForToday(h.view);
 	await h.view.loadNextCatalogPage();
+	await waitForToday(h.view);
 	assert.equal(h.view.catalogTodayTimeBuoys.today.length, 60);
 	assert.ok(h.view.catalogTodayTimeBuoys.todayCursor);
 	const selected = h.view.catalogTodayTimeBuoys.today[10].memo as MemoViewItem;
 	await h.remove(selected);
 	await h.view.loadNextCatalogPage();
+	await waitForToday(h.view);
 	assert.equal(h.view.catalogTodayTimeBuoys.today.length, 60);
 	assert.equal(h.view.memos.length, 50);
 	assert.ok(!h.view.catalogTodayTimeBuoys.today.some((item: { memo: MemoViewItem }) => item.memo.contentSnapshot === selected.contentSnapshot));
@@ -405,7 +522,7 @@ test("补窗口期间切换筛选只接纳新范围首批，迟到旧尾页不�
 	assert.equal(h.view.memos, current);
 });
 
-async function expandedWindowHarness(pinned = false, referenced = false) {
+async function expandedWindowHarness(pinned = false, referenced = false, filterCheck = false) {
 	const h = await refreshHarness(), { view } = h;
 	const { DiaryMemoParser } = await import("../src/services/DiaryMemoParser");
 	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
@@ -421,6 +538,7 @@ async function expandedWindowHarness(pinned = false, referenced = false) {
 		const content = "## Memos\n" + Array.from({ length: 100 }, (_, index) => {
 			const time = `${String(8 + Math.floor(index / 60)).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}`;
 			referenceTargets.push(`${sourcePath}#^memo-${date}-${index}`);
+			if (filterCheck && date === today && index < 51) return `- ${time} - [ ] ${date}-${index} #filter-check\n`;
 			return `- ${time} ${date}-${index} #${index % 2 ? "other" : "keep"}${pinned && date === today && index < 90 ? ` @${today}` : ""}${referenced ? ` ^memo-${date}-${index}` : ""}\n`;
 		}).join("");
 		contents.set(sourcePath, { date, content });
@@ -455,8 +573,9 @@ async function expandedWindowHarness(pinned = false, referenced = false) {
 		getCardFlowStateKey: () => getMemoListStateKey(view.memos),
 	});
 	await view.reloadMemos(true);
+	await waitForToday(view);
 	while (view.memos.length < 150 || (pinned && view.catalogTodayTimeBuoys.todayCursor)) await view.loadNextCatalogPage();
-	return { ...h, read, requests, updateRefs, remove: async (memo: MemoViewItem) => {
+	return { ...h, read, store, requests, contents, updateRefs, remove: async (memo: MemoViewItem) => {
 		const sourcePath = memo.dailyRef.path, source = contents.get(sourcePath)!;
 		source.content = source.content.split("\n").filter(line => !line.includes(memo.contentSnapshot)).join("\n");
 		const parsed = await new DiaryMemoParser().parse({ sourcePath, logicalDate: source.date, bytes: new TextEncoder().encode(source.content) });
@@ -502,6 +621,7 @@ test("引用事件增量刷新且原位排队正文与来源引用，不清空�
 test("搜索返回重新读取当前数据但同显示版本不重建，正文变化后提交当前记录", async () => {
 	const { view, memo, result, renders, setQuery, setRevision } = await refreshHarness();
 	await view.loadInitialMobileMemos();
+	await waitForToday(view);
 	Object.assign(view, {
 		mobileSearchController: { cancelPendingRequest: () => assert.fail("关闭恢复不能再次协调移动请求") },
 		forceRebuildCardFlow: () => assert.fail("搜索返回不能无条件重建卡片"),
@@ -512,12 +632,14 @@ test("搜索返回重新读取当前数据但同显示版本不重建，正文�
 	const current = { ...memo };
 	setQuery(async () => result(1, [current]));
 	await view.restoreCardFlowAfterMobileSearch();
+	await waitForToday(view);
 	assert.equal(renders.length, before);
 	assert.equal(view.findMemoById(memo.id), current, "复用显示时仍提交本次查询的当前对象");
 
 	const changed = { ...memo, contentHash: "changed", contentSnapshot: "新的正文与引用" };
 	setRevision(2); setQuery(async () => result(2, [changed]));
 	await view.restoreCardFlowAfterMobileSearch();
-	assert.equal(renders.length, before + 1);
+	await waitForToday(view);
+	assert.equal(renders.length, before + 2, "先撤下旧版浮标，确认新版后再显示");
 	assert.equal(view.findMemoById(memo.id), changed);
 });

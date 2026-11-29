@@ -10,6 +10,33 @@ import type { CatalogQuery, MemoObservation } from "../src/types/catalog";
 
 import { ensureObsidianStub } from "./helpers/obsidianStub";
 
+test("月报配置故障保留诊断，Daily 范围和主库版本仍独立校验", async () => {
+	await ensureObsidianStub();
+	const { CatalogReadService } = await import("../src/services/CatalogReadService");
+	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
+	const { InMemoryMemoCatalogStore } = await import("../src/services/MemoCatalogStore");
+	const store = new InMemoryMemoCatalogStore(), catalog = new MemoCatalogService(store);
+	const observation = makeObservation("Daily/2026-11-20.md", "2026-11-20", 1, "memo");
+	await seedCatalog(catalog, store, [observation]);
+	let dailyScopeCurrent = true;
+	const read = new CatalogReadService({ catalog, getCurrentConfigurationStatus: () => "unavailable",
+		captureDefaultFeedInventory: () => ({ coverage: "full", isCurrent: () => dailyScopeCurrent, isOutsideRecent: () => false }) });
+	const proof = read.captureDefaultFeedSnapshot("2026-10-01");
+	assert.equal(proof?.coverage, "full");
+	const page = await read.query({ limit: 50 });
+	assert.equal(page.items[0]?.observationHandle.sourcePath, observation.sourcePath);
+	assert.equal(page.status.currentConfiguration, "unavailable");
+	assert.equal(await proof?.matchesRevision(page.catalogRevision), true);
+	dailyScopeCurrent = false;
+	assert.equal(proof?.isCurrent(), false);
+	assert.equal(read.captureDefaultFeedSnapshot("2026-10-01"), null);
+	dailyScopeCurrent = true;
+	store.close();
+	await store.open();
+	assert.equal(proof?.isCurrent(), false);
+	store.close();
+});
+
 test("过渡准入核对文件 Revision 时同时拒绝变化的 Catalog 快照及取消", async () => {
 	await ensureObsidianStub();
 	const { CatalogReadService, CatalogDiscoveryInvalidatedError } = await import("../src/services/CatalogReadService");

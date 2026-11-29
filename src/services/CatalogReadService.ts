@@ -1,6 +1,7 @@
 import type {
 	CatalogCoverage,
 	CatalogDailyAggregate,
+	CatalogFeedInventory,
 	CatalogObservation,
 	CatalogObservationSnapshot,
 	CatalogCapabilities,
@@ -64,6 +65,7 @@ export interface CatalogReadServiceOptions {
 	getCurrentConfigurationStatus?: () => KnomoCurrentConfigStatus;
 	getSettingsStatus?: () => KnomoSettingsLoadStatus;
 	getScanSnapshot?: () => CatalogScanSnapshot;
+	captureDefaultFeedInventory?: (fromDate: string) => CatalogFeedInventory | null;
 	getStartupBootstrapSnapshot?: () => KnomoStartupBootstrapSnapshot;
 	now?: () => Date;
 	random?: () => number;
@@ -165,6 +167,25 @@ export class CatalogReadService {
 	async prime(signal?: AbortSignal): Promise<void> {
 		await this.query({ limit: 1 }, signal);
 		signal?.throwIfAborted();
+	}
+
+	captureDefaultFeedSnapshot(fromDate: string) {
+		if (!this.options.captureDefaultFeedInventory) return undefined;
+		const inventory = this.options.captureDefaultFeedInventory(fromDate);
+		if (!inventory) return null;
+		const store = this.options.catalog.getStore(), generation = store.getRuntimeGeneration();
+		// Daily 范围由 inventory 核对。月报配置故障仍由读取状态提示。
+		const isCurrent = () => inventory.isCurrent() && store === this.options.catalog.getStore() && generation === store.getRuntimeGeneration()
+			&& this.getSettingsStatus() !== "unavailable";
+		return isCurrent() ? {
+			coverage: inventory.coverage, isCurrent,
+			isOutsideRecent: inventory.isOutsideRecent,
+			matchesRevision: async (revision: number) => isCurrent() && await store.getCatalogRevision() === revision && isCurrent(),
+		} : null;
+	}
+
+	getDefaultFeedWaitStatus(coverage: CatalogCoverage): CatalogReadStatus {
+		return this.getReadStatus(coverage, this.options.catalog.getStore().getLifecycle(), false);
 	}
 
 	captureMemoListVersionCheck(): (revision: number, coverage: CatalogCoverage, status: CatalogReadStatus) => Promise<boolean> {

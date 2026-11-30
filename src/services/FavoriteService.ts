@@ -1,5 +1,5 @@
 import { sameObservationHandle, type ObservationHandle, type MemoObservation } from "../types/catalog";
-import type { FavoriteCollection, FavoriteItem } from "../types/favorite";
+import type { FavoriteCandidate, FavoriteCollection, FavoriteItem, FavoriteTime } from "../types/favorite";
 import { favoriteLocation } from "../types/favorite";
 import type { MarkdownBlockReferenceResult } from "../types/memoOperations";
 import { observationHandleKey, type ConfirmedDailyMemoPresentation } from "./DailyMemoPresentationChange";
@@ -22,7 +22,7 @@ export interface FavoriteCardState {
 	selection?: FavoriteSelection;
 }
 
-interface FavoriteBinding extends ObservationHandle { favoriteId: string; time: string }
+interface FavoriteBinding extends ObservationHandle, FavoriteTime { time: string }
 type SourceState = { status: "missing" | "waiting" }
 	| { status: "ready"; revision: string; bindings: Map<string, FavoriteBinding>; blocked: ReadonlySet<string> };
 type Transfer = { path: string; file: object | null; restored?: ObservationHandle };
@@ -40,6 +40,7 @@ export class FavoriteService {
 	private collection: FavoriteCollection | null = null;
 	private byPath = new Map<string, FavoriteItem[]>();
 	private version = 0;
+	private candidateSnapshot?: { version: number; candidates: readonly FavoriteCandidate[] };
 	private workIdentity?: FavoriteSelection;
 	private configuration = 0;
 	private closed = false;
@@ -58,6 +59,15 @@ export class FavoriteService {
 	getDate(path: string): string | null { return this.options.getDate(path); }
 	paths(): Iterable<string> { return this.byPath.keys(); }
 	countAt(path: string): number { return this.byPath.get(path)?.length ?? 0; }
+	getStarredCandidates(): readonly FavoriteCandidate[] {
+		if (this.candidateSnapshot?.version === this.version) return this.candidateSnapshot.candidates;
+		const candidates = [...this.byPath].flatMap(([path, items]) => items.map(({ favoriteId, starredAt }) =>
+			({ path, favoriteId, starredAt, instant: Date.parse(starredAt), orderId: favoriteId.toLowerCase() })));
+		candidates.sort((a, b) => b.instant - a.instant || (a.orderId < b.orderId ? -1 : Number(a.orderId > b.orderId)));
+		const snapshot = candidates.map(({ path, favoriteId, starredAt }) => ({ path, favoriteId, starredAt }));
+		this.candidateSnapshot = { version: this.version, candidates: snapshot };
+		return snapshot;
+	}
 	retry(force = true): Promise<void> { return this.store.retry(force).then(() => this.retryRepairs()); }
 	subscribe(listener: (refreshList: boolean, paths?: readonly string[]) => void): () => void {
 		this.listeners.add(listener);
@@ -99,8 +109,15 @@ export class FavoriteService {
 		if (this.status === "ready" && this.byPath.has(path) && !this.sources.has(path)) void this.resolve(path);
 	}
 
-	canRead(handle: ObservationHandle): boolean {
-		return !!this.bindingFor(handle);
+	canRead(handle: ObservationHandle, favoriteId?: string): boolean {
+		const binding = this.bindingFor(handle);
+		return !!binding && (favoriteId === undefined || favoriteId === binding.favoriteId);
+	}
+
+	getConfirmedTime(handle: ObservationHandle, favoriteId: string): FavoriteTime | undefined {
+		const binding = this.bindingFor(handle);
+		if (binding?.favoriteId !== favoriteId) return undefined;
+		return { favoriteId, starredAt: binding.starredAt };
 	}
 
 	private bindingFor(handle: ObservationHandle): FavoriteBinding | undefined {
@@ -321,7 +338,8 @@ export class FavoriteService {
 			if (transfer || item.memoTime !== observation.time) this.repair(source, item, observation, transfer);
 			if (transfer) continue;
 			const { sourcePath, sourceRevision, startLine, endLine, rawBlockHash, time } = observation;
-			bindings.set(key, { sourcePath, sourceRevision, startLine, endLine, rawBlockHash, time, favoriteId: item.favoriteId });
+			bindings.set(key, { sourcePath, sourceRevision, startLine, endLine, rawBlockHash, time,
+				favoriteId: item.favoriteId, starredAt: item.starredAt });
 		}
 		const state: SourceState = { status: "ready", revision: source.sourceRevision, bindings, blocked };
 		this.sources.set(source.path, state);
@@ -479,7 +497,11 @@ export class FavoriteService {
 		return items.some(item => item.blockId === blockId && this.transfers.get(item.favoriteId)?.path === sourcePath);
 	}
 
-	private changed(paths?: readonly string[]): void { this.version++; this.notify(true, paths); }
+	private changed(paths?: readonly string[]): void {
+		this.version++;
+		this.candidateSnapshot = undefined;
+		this.notify(true, paths);
+	}
 	private notify(refresh: boolean, paths?: readonly string[]): void {
 		if (!this.closed) for (const listener of this.listeners) {
 			try { listener(refresh, paths); } catch (error) { this.report("render", error); }

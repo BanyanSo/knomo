@@ -102,14 +102,16 @@ test("拾星集在确认零条后使用普通空态，文件和来源异常分�
 		const h = await createLoadingHarness(mobile);
 		try {
 			const favoriteService = { status: "loading", revision: 1, persistedCount: 0, cardState: () => ({ favoriteId: "star" }) };
-			Object.assign(h.view, { favoriteService, getCatalogQueryFingerprint: () => "favorites-query" });
+			Object.assign(h.view, { favoriteService, getFavoriteWindowKey: () => "favorites-query" });
 			Reflect.deleteProperty(h.view, "renderHistoryLoadMore");
 			h.view.viewStateController.activeNav = "favorites";
 			h.view.renderCardFlow();
 			assert.equal(h.title(), null);
 			const summary = h.root.querySelector(".knomo-result-summary");
+			const sortButton = h.root.querySelector(".knomo-favorite-sort");
 			const summaryState = () => h.root.querySelector(".knomo-result-summary-count")?.getAttribute("data-state");
 			assert.ok(summary);
+			assert.equal(sortButton?.textContent, t("favorite.sort.note"));
 			assert.equal(summaryState(), "pending");
 			h.revealLoading();
 			assert.equal(h.title(), t("favorite.loading.title"));
@@ -133,6 +135,7 @@ test("拾星集在确认零条后使用普通空态，文件和来源异常分�
 			favoriteService.status = "error";
 			h.view.renderCardFlow();
 			assert.equal(h.title(), t("favorite.error.title"));
+			assert.equal(h.root.querySelector(".knomo-favorite-sort"), sortButton);
 			assert.equal(h.root.querySelector(".knomo-card-flow [data-action='refresh']"), null);
 
 			favoriteService.status = "ready";
@@ -164,7 +167,7 @@ test("拾星集在确认零条后使用普通空态，文件和来源异常分�
 				filter: "favorites-query", progress: window.progress } };
 			h.view.renderCardFlow();
 			assert.equal(h.title(), t("favorite.more.title"));
-			assert.ok(h.root.querySelector(".knomo-history-load-more"));
+			assert.equal(h.root.querySelector(".knomo-history-load-more")?.textContent, t("favorite.continueSearching"));
 
 			window.cursor = null;
 			h.view.renderCardFlow();
@@ -206,6 +209,7 @@ test("拾星集翻页遇到索引不可用时保留普通卡片操作，暂停�
 			prepareCatalogResultAcceptance: () => () => undefined,
 		});
 		h.view.viewStateController.activeNav = "favorites";
+		previous.key = h.view.getFavoriteWindowKey();
 		h.view.renderCardFlow();
 		assert.equal(h.view.getFavoriteResultCount(), 1);
 		assert.equal(await h.view.loadFavorites(true), false);
@@ -755,8 +759,13 @@ async function createLoadingHarness(mobile: boolean) {
 		if (root.querySelector(".knomo-empty-state, .knomo-loading-placeholder") === null && presentation.headers.length === 0
 			&& JSON.stringify(Array.from(root.querySelectorAll(".knomo-card"), card => card.getAttribute("data-memo-id"))) === JSON.stringify(presentation.memos.map(item => item.id))
 			&& root.childElementCount > 0) return;
-		root.replaceChildren();
-		renderKnomoCardFlowHeaders(root, presentation.headers);
+		if (view.activeNav === "favorites") {
+			const headers = view.renderCardFlowHeaders(root, presentation.headers);
+			for (const child of Array.from(root.children)) if (!headers.includes(child)) child.remove();
+		} else {
+			root.replaceChildren();
+			renderKnomoCardFlowHeaders(root, presentation.headers);
+		}
 		for (const item of presentation.memos) root.createEl("article", { cls: "knomo-card", text: item.contentSnapshot, attr: { "data-memo-id": item.id } });
 	};
 	view.syncCardFlowPresentation = renderItems;

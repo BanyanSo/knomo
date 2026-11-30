@@ -1,4 +1,4 @@
-import type { FavoriteQueryCursor, FavoriteQueryProgress } from "./favorite";
+import type { FavoriteQueryCursor, FavoriteQueryProgress, FavoriteTime } from "./favorite";
 import type {
 	CatalogCoverage,
 	CatalogCapabilities,
@@ -43,6 +43,7 @@ export interface KnomoRuntimeAttentionSnapshot {
 }
 
 export interface CatalogMemoItem {
+	favorite?: FavoriteTime;
 	key: string;
 	renderKey: string;
 	observationHandle: ObservationHandle;
@@ -91,6 +92,7 @@ export interface CatalogFeatureCursor {
 }
 
 export interface CatalogMemoPage {
+	relationsVersion?: number;
 	favoriteProgress?: FavoriteQueryProgress;
 	items: CatalogMemoItem[];
 	nextCursor: CatalogFeatureCursor | null;

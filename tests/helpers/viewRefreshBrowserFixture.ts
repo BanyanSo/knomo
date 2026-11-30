@@ -33,6 +33,7 @@ import { PluginDataStore } from "../../src/services/PluginDataStore";
 import { toCatalogMemoView } from "../../src/types/memoView";
 import { DailyBodyReadingContinuity } from "../../src/ui/DailyBodyReadingContinuity";
 import { DelayedLoadingIndicator } from "../../src/ui/DelayedLoadingIndicator";
+import { createFavoriteTimeContext } from "../../src/ui/FavoritePresentation";
 
 export function installDomHelpers(): void {
 	Object.assign(HTMLElement.prototype, {
@@ -808,7 +809,10 @@ export async function pagedEditGeometry(options: { surface: "feed" | "buoy"; mob
 export async function favoriteRefreshGeometry(mobile: boolean) {
 	const h = fixture(mobile, true), { view, flow } = h;
 	h.context.enabled = false;
-	const memos = Array.from({ length: 24 }, (_, index) => h.makeMemo(index, 1, true));
+	const memos = Array.from({ length: 24 }, (_, index) => {
+		const memo = h.makeMemo(index, 1, true);
+		return { ...memo, catalog: { ...memo.catalog!, favorite: { favoriteId: String(index), starredAt: "2026-10-04T12:11:10.000Z" } } };
+	});
 	const readingIndex = 12;
 	const removedHandle = memos[readingIndex].catalog!.observationHandle;
 	let removed = false;
@@ -820,8 +824,9 @@ export async function favoriteRefreshGeometry(mobile: boolean) {
 		}) };
 	const progress = { persisted: memos.length, located: memos.length, matched: memos.length, waiting: 0, missing: 0 };
 	const state = new KnomoViewStateController(); state.activeNav = "favorites";
-	Object.assign(view, { viewStateController: state, favoriteService, getCatalogQueryFingerprint: () => "favorites",
-		favoriteWindow: { key: "favorites", version: 1, memos, pagesRead: 2, cursor: null, progress } });
+	Object.assign(view, { viewStateController: state, favoriteService });
+	view.favoriteWindow = { key: view.getFavoriteWindowKey(), version: 1, memos, pagesRead: 2, cursor: null, progress,
+		timeContext: createFavoriteTimeContext(new Date(2026, 10, 30)) };
 	const render = () => view.syncCardFlowPresentation(view.getFavoritePresentation(), null);
 	const cards = () => Array.from(flow.querySelectorAll<HTMLElement>(".knomo-card"));
 	const offset = (card: HTMLElement) => card.getBoundingClientRect().top - flow.getBoundingClientRect().top;

@@ -1,3 +1,9 @@
+import type { FavoriteSelection } from "../services/FavoriteStore";
+
+export type FavoriteSort = "note" | "starred";
+export type FavoriteTime = Pick<FavoriteItem, "favoriteId" | "starredAt">;
+export type FavoriteCandidate = FavoriteTime & { path: string };
+
 export interface FavoriteQueryProgress {
 	persisted: number;
 	located: number;
@@ -6,13 +12,14 @@ export interface FavoriteQueryProgress {
 	waiting: number;
 }
 
-export interface FavoriteQueryCursor {
+export type FavoriteQueryCursor = {
 	version: number;
 	catalogRevision: number;
 	filter: string;
-	date: string;
 	progress: FavoriteQueryProgress;
-}
+	identity?: FavoriteSelection;
+	catalogState?: string;
+} & ({ sort?: "note"; date: string } | { sort: "starred"; offset: number });
 
 export interface FavoriteItem {
 	favoriteId: string;

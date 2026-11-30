@@ -272,6 +272,12 @@ body {
 }
 
 .knomo-plugin {
+	--knomo-radius: 10px;
+	--knomo-dropdown-width: 168px;
+	--knomo-page-background: var(--knomo-app-background-secondary);
+	--knomo-soft-border: var(--background-modifier-border);
+	--knomo-row-hover: var(--background-modifier-hover);
+	--knomo-menu-shadow: var(--shadow-s);
 	--knomo-content-font: var(--font-text);
 	--knomo-content-size: var(--font-preferred-size, 15px);
 	--knomo-content-line-height: 1.7;
@@ -285,8 +291,6 @@ body {
 	--knomo-mobile-search-top: max(14px, env(safe-area-inset-top));
 	--knomo-mobile-drawer-bottom-clearance: calc(var(--mobile-navbar-action-size, 44px) + 20px);
 	--knomo-touch-target: 44px;
-	--knomo-radius: 10px;
-	--knomo-dropdown-width: 168px;
 	--knomo-title-popover-left: max(16px, env(safe-area-inset-left));
 	--knomo-title-popover-top: max(calc(44px + env(safe-area-inset-top)), var(--header-height, 44px));
 	--knomo-desktop-header-composer-gap: 10px;
@@ -303,13 +307,10 @@ body {
 	--knomo-mobile-create-fab-size: 60px;
 
 	/* Surfaces — derived from Obsidian theme */
-	--knomo-page-background: var(--knomo-app-background-secondary);
 	--knomo-surface: var(--knomo-app-background-primary);
 	--knomo-card-surface: var(--knomo-surface);
 	--knomo-composer-surface: var(--knomo-surface);
 	--knomo-subtle-surface: color-mix(in srgb, var(--background-primary) 94%, var(--text-normal) 6%);
-	--knomo-soft-border: var(--background-modifier-border);
-	--knomo-row-hover: var(--background-modifier-hover);
 
 	/* Accent — follows user's Obsidian theme accent */
 	--knomo-accent: var(--interactive-accent);
@@ -318,7 +319,6 @@ body {
 
 	/* Shadows */
 	--knomo-card-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
-	--knomo-menu-shadow: var(--shadow-s);
 
 	/* Motion */
 	--knomo-transition-icon: 120ms ease;
@@ -1314,7 +1314,8 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 	max-width: 100%;
 }
 
-.knomo-plugin .knomo-scope-trigger {
+.knomo-plugin .knomo-scope-trigger,
+.knomo-plugin:not(.is-layout-mobile) .knomo-favorite-sort {
 	display: inline-flex;
 	align-items: center;
 	justify-content: flex-start;
@@ -1376,7 +1377,8 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 	font-weight: var(--font-normal);
 }
 
-.knomo-plugin .knomo-title-chevron {
+.knomo-plugin .knomo-title-chevron,
+.knomo-plugin:not(.is-layout-mobile) .knomo-favorite-sort-icon {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
@@ -1386,7 +1388,8 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 	color: var(--text-faint);
 }
 
-.knomo-plugin .knomo-title-chevron svg {
+.knomo-plugin .knomo-title-chevron svg,
+.knomo-plugin:not(.is-layout-mobile) .knomo-favorite-sort-icon svg {
 	display: block;
 	width: 100%;
 	height: 100%;
@@ -1531,18 +1534,22 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 	background: var(--knomo-row-hover);
 }
 
-/* ---- Scope Popover ---- */
+/* ---- Dropdown Panels ---- */
+.knomo-plugin .knomo-scope-popover,
+.knomo-plugin .knomo-card-actions {
+	padding: 6px;
+	border: var(--border-width) solid var(--knomo-soft-border);
+	border-radius: var(--knomo-radius);
+	background: var(--knomo-page-background);
+	box-shadow: var(--knomo-menu-shadow);
+}
+
 .knomo-plugin .knomo-scope-popover {
 	position: absolute;
 	z-index: 90;
 	display: flex;
 	flex-direction: column;
 	gap: 0;
-	padding: 6px;
-	border: var(--border-width) solid var(--knomo-soft-border);
-	border-radius: var(--knomo-radius);
-	background: var(--knomo-page-background);
-	box-shadow: var(--knomo-menu-shadow);
 	opacity: 0;
 	transform: translateY(-4px) scale(0.98);
 	transform-origin: top left;
@@ -1557,11 +1564,15 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 .knomo-plugin .knomo-desktop-scope-popover {
 	top: 32px;
 	left: 0;
+}
+
+.knomo-plugin :is(.knomo-desktop-scope-popover, .knomo-favorite-sort-popover) {
 	width: var(--knomo-dropdown-width);
 	min-width: 0;
 }
 
-.knomo-plugin.is-scope-open .knomo-desktop-scope-popover {
+.knomo-plugin.is-scope-open .knomo-desktop-scope-popover,
+.knomo-plugin .knomo-favorite-sort-popover.is-open {
 	opacity: 1;
 	transform: translateY(0) scale(1);
 	visibility: visible;
@@ -2694,6 +2705,58 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 	flex: 0 0 auto;
 }
 
+.knomo-plugin .knomo-favorite-sort-summary {
+	flex-wrap: wrap;
+}
+
+.knomo-plugin .knomo-favorite-sort-summary > .knomo-result-summary {
+	min-width: 0;
+}
+
+.knomo-plugin .knomo-favorite-sort-summary > .knomo-favorite-sort {
+	margin-inline-start: auto;
+}
+
+.knomo-plugin:not(.is-layout-mobile) .knomo-favorite-sort-summary {
+	position: relative;
+}
+
+.knomo-plugin .knomo-favorite-sort-popover {
+	top: calc(100% + 6px);
+	right: 0;
+	visibility: visible;
+}
+
+.knomo-plugin:not(.is-layout-mobile) .knomo-favorite-sort-label {
+	color: var(--text-faint);
+}
+
+.knomo-plugin:not(.is-layout-mobile) .knomo-favorite-sort:is(:hover, :focus, :active, [aria-expanded="true"]) > :is(.knomo-favorite-sort-icon, .knomo-favorite-sort-label) {
+	color: inherit;
+}
+
+.knomo-plugin.is-layout-mobile .knomo-favorite-sort {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--size-4-1);
+	min-height: var(--input-height);
+}
+
+.knomo-plugin.is-layout-mobile .knomo-favorite-sort-icon {
+	display: inline-flex;
+	flex: 0 0 auto;
+	align-items: center;
+	justify-content: center;
+	width: var(--icon-xs);
+	height: var(--icon-xs);
+}
+
+.knomo-plugin.is-layout-mobile .knomo-favorite-sort-icon svg {
+	display: block;
+	width: var(--icon-xs);
+	height: var(--icon-xs);
+}
+
 .knomo-plugin .knomo-list-toolbar > .knomo-inline-button[data-action="random-day-back"] {
 	display: inline-flex;
 	align-items: center;
@@ -2789,6 +2852,7 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 
 /* ---- Memo Card ---- */
 .knomo-plugin .knomo-card {
+	--knomo-card-menu-inline-overhang: 10px;
 	position: relative;
 	margin: 0 0 8px;
 	padding: 16px 20px;
@@ -2867,6 +2931,33 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 	background: transparent;
 }
 
+.knomo-plugin .knomo-card-head.has-favorite-times {
+	/* 补偿通用菜单按钮向日期延伸的点击区，使两个点击区紧邻。 */
+	column-gap: var(--knomo-card-menu-inline-overhang);
+}
+
+.knomo-plugin .knomo-card-favorite-times {
+	display: flex;
+	flex: 1 1 auto;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	column-gap: var(--size-4-2);
+	min-width: 0;
+}
+
+.knomo-plugin .knomo-card-favorite-times .knomo-card-time {
+	height: auto;
+	max-width: 100%;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
+.knomo-plugin .knomo-card-favorite-times .knomo-card-favorite-secondary {
+	margin-inline-start: auto;
+	font-size: var(--knomo-text-caption);
+}
+
 .knomo-plugin .knomo-trash-actions {
 	display: flex;
 	flex-wrap: wrap;
@@ -2883,7 +2974,7 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 	min-width: var(--knomo-touch-target);
 	height: var(--knomo-touch-target);
 	min-height: var(--knomo-touch-target);
-	margin: -11px -10px;
+	margin: -11px calc(0px - var(--knomo-card-menu-inline-overhang));
 	padding: 0;
 	border: 0;
 	border-radius: 4px;
@@ -2891,6 +2982,17 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 	background: transparent;
 	box-shadow: none;
 	cursor: pointer;
+}
+
+.knomo-plugin .knomo-card-head.has-favorite-times > .knomo-card-menu {
+	/* 将图标前的留白减半，保留按钮的完整点击区域。 */
+	display: inline-grid;
+	grid-template-columns: 1fr auto 3fr;
+	column-gap: 0;
+}
+
+.knomo-plugin .knomo-card-head.has-favorite-times > .knomo-card-menu > svg {
+	grid-column: 2;
 }
 
 .knomo-plugin .knomo-card-menu:disabled {
@@ -2902,7 +3004,8 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 .knomo-plugin .knomo-card-menu:focus,
 .knomo-plugin .knomo-card-menu:focus-visible,
 .knomo-plugin .knomo-card-menu:active,
-.knomo-plugin .knomo-card-menu[aria-expanded="true"] {
+.knomo-plugin .knomo-card-menu[aria-expanded="true"],
+.knomo-plugin:not(.is-layout-mobile) .knomo-favorite-sort:is(:hover, :focus, :active, [aria-expanded="true"]) {
 	color: var(--text-muted);
 	background: transparent;
 }
@@ -2918,11 +3021,6 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 	gap: 0;
 	width: var(--knomo-dropdown-width);
 	min-width: 0;
-	padding: 6px;
-	border: var(--border-width) solid var(--knomo-soft-border);
-	border-radius: var(--knomo-radius);
-	background: var(--knomo-page-background);
-	box-shadow: var(--knomo-menu-shadow);
 	opacity: 0;
 	transform: translateY(-4px) scale(0.98);
 	transform-origin: top right;

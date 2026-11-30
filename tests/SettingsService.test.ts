@@ -109,6 +109,29 @@ test("enables Time Buoy by default when no setting was persisted", async () => {
 	assert.equal(plugin.saveCalls, 1);
 });
 
+test("拾星排序只使用本 Vault 的设备偏好，无效与不可读值回到笔记时间", async () => {
+	const { SettingsService } = await loadSettingsService();
+	const plugin = await createPlugin({}, { settings: { ...createSettings(), favoriteSort: "starred" } });
+	let local: unknown;
+	Object.assign(plugin.app, {
+		loadLocalStorage: () => local,
+		saveLocalStorage: (_key: string, value: unknown) => { local = value; },
+	});
+	const settings = new SettingsService(plugin as never);
+	await settings.loadSettings();
+	assert.equal(settings.getSettings().favoriteSort, "note");
+	await settings.updateSettings({ favoriteSort: "starred" });
+	assert.equal(plugin.saveCalls, 0);
+	await settings.loadSettings();
+	assert.equal(settings.getSettings().favoriteSort, "starred");
+	local = { favoriteSort: "ascending" };
+	await settings.loadSettings();
+	assert.equal(settings.getSettings().favoriteSort, "note");
+	Object.assign(plugin.app, { loadLocalStorage: () => { throw new Error("local read failed"); } });
+	await settings.loadSettings();
+	assert.equal(settings.getSettings().favoriteSort, "note");
+});
+
 test("does not override an explicitly persisted Time Buoy setting", async () => {
 	const { SettingsService } = await loadSettingsService();
 	const settings = { ...createSettings(), timeBuoyEnabled: true };

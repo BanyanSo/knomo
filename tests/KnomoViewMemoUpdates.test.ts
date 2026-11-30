@@ -2602,6 +2602,72 @@ test("拾星集无需加载下一页即可原位更新总数", async t => {
 	} finally { countGate.resolve(); dom.dispose(); }
 });
 
+test("拾星集重查跨候选预算时保留已读卡片并从新游标继续", async () => {
+	const otherPath = "Daily/2026-08-21.md";
+	const id = (index: number) => "00000000-0000-4000-8000-" + String(index).padStart(12, "0");
+	const saved = Array.from({ length: 128 }, (_, index) => ({ favoriteId: id(index + 1), sourcePath: PATH,
+		blockId: `anchor-${index}`, memoTime: "09:00", starredAt: new Date(Date.UTC(2026, 7, 22) - index * 1000).toISOString() }));
+	const h = await fixture({ immediate: true, body: "## Memos\n" + saved.map((item, index) =>
+		`- 09:00 ${index === 127 ? "boundarymatch" : "ordinary"} ^${item.blockId}\n`).join(""),
+	otherBody: "## Memos\n- 11:00 ordinary ^other\n" });
+	await h.vault.app.vault.create("Knomo/knomo-favorite.json", JSON.stringify({
+		kind: "knomo-favorite", version: 1, collectionId: id(1000), items: saved,
+	}));
+	const { FavoriteService } = await import("../src/services/FavoriteService");
+	const { FavoriteStore } = await import("../src/services/FavoriteStore");
+	const { DiaryMemoParser } = await import("../src/services/DiaryMemoParser");
+	const parser = new DiaryMemoParser(async bytes => createHash("sha256").update(bytes).digest("hex"));
+	const getDate = (path: string) => path === PATH ? DATE : path === otherPath ? "2026-08-21" : null;
+	const store = new FavoriteStore(h.vault.app, () => "Knomo", () => true);
+	const service = new FavoriteService(store, {
+		getDate, getFileIdentity: path => h.vault.app.vault.getAbstractFileByPath(path),
+		readSource: async path => ({ path, logicalDate: getDate(path)!, ...await parser.parse({
+			sourcePath: path, logicalDate: getDate(path)!, bytes: Buffer.from(h.vault.read(path)!),
+		}) }),
+		isSourceCurrent: async () => true,
+		createBlockReference: async () => { throw new Error("Unexpected Daily write"); },
+	});
+	const view = h.view as TestView & {
+		loadFavorites(): Promise<boolean>;
+		loadOlderMemoPeriods(): Promise<boolean>;
+		getVisibleFavorites(): MemoViewItem[];
+		getFavoriteResultCount(): number | null;
+	};
+	const dom = attachCardFlow(view);
+	const rendering = Object.getPrototypeOf(view);
+	try {
+		await store.retry();
+		Object.assign(view, {
+			favoriteService: service, favoriteSort: "starred", mobileSearchController: { isOpen: false },
+			buildCatalogActiveQuery: () => ({ text: "boundarymatch" }),
+			renderHistoryLoadMore: rendering.renderHistoryLoadMore,
+			renderCardFlow: () => {
+				const presentation = view.getCurrentCardFlowPresentation();
+				if (presentation.type === "items") rendering.syncCardFlowPresentation.call(view, presentation, null);
+			},
+		});
+		view.viewStateController.activeNav = "favorites";
+		assert.equal(await view.loadFavorites(), true);
+		const [original] = view.getVisibleFavorites();
+		const card = dom.root.querySelector(".knomo-card");
+		assert.ok(card && original);
+		const selection = store.select()!;
+		await store.commit(selection, items => [...items, { favoriteId: id(129), sourcePath: otherPath, blockId: "other",
+			memoTime: "11:00", starredAt: "2026-08-23T00:00:00.000Z" }]);
+		assert.equal(store.select(), selection);
+		assert.equal(await view.loadFavorites(), true);
+		assert.deepEqual(view.getVisibleFavorites().map(memo => memo.id), [original.id]);
+		assert.equal(dom.root.querySelector(".knomo-card"), card);
+		assert.equal(view.getFavoriteResultCount(), null);
+		assert.ok(dom.root.querySelector(".knomo-history-load-more"));
+		assert.equal(await view.loadOlderMemoPeriods(), true);
+		assert.deepEqual(view.getVisibleFavorites().map(memo => memo.id), [original.id]);
+		assert.equal(dom.root.querySelector(".knomo-card"), card);
+		assert.equal(view.getFavoriteResultCount(), 1);
+		assert.equal(dom.root.querySelector(".knomo-history-load-more"), null);
+	} finally { service.dispose(); dom.dispose(); }
+});
+
 test("真实首次拾星在锚点提交和收藏读回后保留卡片及图片节点", async () => {
 	const gate = deferred<void>(), confirmed = deferred<void>();
 	const h = await fixture({ immediate: true, refreshViews: true, catalogGate: gate.promise, onConfirmed: () => confirmed.resolve() });
@@ -2651,9 +2717,9 @@ test("拾星重读期间保留卡片节点，取消当前卡片后接续相邻�
 		const view = h.view as TestView & {
 			favoriteWindow: { key: string; version: number; memos: MemoViewItem[]; cursor: null; progress: object };
 			loadFavorites(): Promise<boolean>;
+			getFavoriteWindowKey(): string;
 		};
 		const previous = [...h.memos];
-		const key = "[]";
 		const progress = { persisted: 3, located: 3, matched: 3, missing: 0, waiting: 0 };
 		let partial = false;
 		const service: { status: "ready" | "loading"; revision: number; cardState: (handle: ObservationHandle) => { favoriteId?: string } } = {
@@ -2670,7 +2736,7 @@ test("拾星重读期间保留卡片节点，取消当前卡片后接续相邻�
 			favoriteService: service, isPresentationHidden: () => false, clearLoadingIndicators: () => {},
 			revealLoadingAfterDelay: () => false,
 			mobileSearchController: { isOpen: false },
-			getCatalogQueryFingerprint: () => key, buildCatalogActiveQuery: () => ({}),
+			buildCatalogActiveQuery: () => ({}),
 			getInitialCardBatchSize: () => 1,
 			renderCardForMode: (...args: unknown[]) => {
 				const card: HTMLElement = renderCard(...args);
@@ -2680,6 +2746,7 @@ test("拾星重读期间保留卡片节点，取消当前卡片后接续相邻�
 		});
 		Reflect.get(view, "cardFlowCoordinator").setPendingScrollRestore = () => {};
 		view.viewStateController.activeNav = "favorites";
+		const key = view.getFavoriteWindowKey();
 		view.favoriteWindow = { key, version: 1, memos: previous, cursor: null, progress };
 		dom.root.querySelectorAll<HTMLElement>(".knomo-card").forEach(setGeometry);
 		dom.root.scrollTop = 150;

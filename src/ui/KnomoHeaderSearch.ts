@@ -102,14 +102,16 @@ export function renderKnomoSearchPopover(container: HTMLElement): HTMLElement {
 }
 
 export function renderTitleModeButton(container: HTMLElement, option: TitleModeOption, cls: string): HTMLButtonElement {
-	const button = container.createEl("button", {
-		cls,
-		attr: {
-			type: "button",
-			...(cls === "knomo-scope-option" ? { role: "menuitemradio", "aria-checked": "false" } : { "aria-pressed": "false" }),
-			"data-title-mode": option.mode,
-		},
+	return renderKnomoMenuOption(container, option, cls, {
+		...(cls === "knomo-scope-option" ? { role: "menuitemradio", "aria-checked": "false" } : { "aria-pressed": "false" }),
+		"data-title-mode": option.mode,
 	});
+}
+
+export function renderKnomoMenuOption(container: HTMLElement, option: Pick<TitleModeOption, "label" | "icon">,
+	cls: string, attr: Record<string, string>,
+): HTMLButtonElement {
+	const button = container.createEl("button", { cls, attr: { type: "button", ...attr } });
 	setIcon(button.createSpan({ cls: "knomo-button-icon", attr: { "aria-hidden": "true" } }), option.icon);
 	button.createSpan({ cls: "knomo-button-label", text: option.label });
 	return button;

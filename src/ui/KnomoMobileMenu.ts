@@ -1,7 +1,7 @@
 import { Menu } from "obsidian";
 import { registerMobileMenuTap } from "./MobileMenuTap";
 
-export type MobileMenuKind = "card" | "scope";
+export type MobileMenuKind = "card" | "scope" | "favorite-sort";
 
 interface MobileMenuOptions {
 	kind: MobileMenuKind;

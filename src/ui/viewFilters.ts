@@ -110,7 +110,7 @@ function getRegularFilterSummaryTemplate(conditions: RegularFilterCondition[]): 
 }
 
 export function getRegularFilterCopy(state: RegularFilterState, count: number | null, pending = false,
-	search?: AcceptedSearch | null, actionsEnabled = false): RegularFilterCopy | null {
+	search?: AcceptedSearch | null, actionsEnabled = false, showNoteDate = false): RegularFilterCopy | null {
 	const query = search?.dateRange
 		? search.input.slice(0, search.dateRange.from) + search.input.slice(search.dateRange.to)
 		: search?.input ?? state.searchQuery;
@@ -122,6 +122,13 @@ export function getRegularFilterCopy(state: RegularFilterState, count: number | 
 		const label = formatSearchDate(date);
 		conditions.push({ type: "input-date", text: search.shortcut === null ? label
 			: t("search.shortcutSummary", { shortcut: getSearchDateLabel(search.shortcut), date: label }) });
+	}
+	if (showNoteDate && !search?.dateConflict) {
+		for (const condition of conditions) {
+			if (condition.type === "date" || condition.type === "input-date") {
+				condition.text = t("favorite.noteDate", { date: condition.text });
+			}
+		}
 	}
 	if (conditions.length === 0) return null;
 	if (search && (date || search.input.trim()) && !conditions.some(condition => condition.type !== "search" && condition.type !== "input-date"))

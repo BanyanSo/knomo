@@ -218,6 +218,10 @@ export class CatalogReadService {
 		return file?.sourceRevision ?? null;
 	}
 
+	getQueryStoreVersion(): string {
+		return this.options.catalog.getStore().getRuntimeGeneration();
+	}
+
 	async query(request: CatalogFeatureQuery, signal?: AbortSignal): Promise<CatalogMemoPage> {
 		signal?.throwIfAborted();
 		request = { ...request, ...narrowCatalogQuery(request) };
@@ -270,6 +274,7 @@ export class CatalogReadService {
 		signal?.throwIfAborted();
 		return {
 			items,
+			...(relations ? { relationsVersion: relations.version } : {}),
 			nextCursor: page.nextCursor === null ? null : { catalog: page.nextCursor,
 				...(relations ? { relationsVersion: relations.version } : {}) },
 			catalogRevision: page.catalogRevision,

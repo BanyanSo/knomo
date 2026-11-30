@@ -1,4 +1,5 @@
 import type { ComposerToolbarPreferences } from "../settings/composerToolbar";
+import type { FavoriteSort } from "./favorite";
 export type DailyInsertPosition = "top" | "bottom";
 export type MemoTimeFormat = "HH:mm:ss" | "HH:mm";
 export type KnomoSettingsLoadStatus = "not_loaded" | "ready" | "unavailable";
@@ -20,6 +21,7 @@ export interface KnomoSettings {
 	legacyDailyHeadings: string[];
 	timeBuoyEnabled: boolean;
 	recentTimeFlowEnabled: boolean;
+	favoriteSort?: FavoriteSort;
 	timeBuoyIntroDismissed?: boolean;
 	mobileCompactMode: MobileCompactMode;
 	reduceGlassEffects?: boolean;

@@ -892,6 +892,90 @@ test("Favorites query keeps same-revision candidates, combines search and tags, 
 	catalog.close();
 });
 
+test("starred order consumes candidates once across empty batches and pages, with Daily filters and stable ties", async t => {
+	const latest = "Daily/2026-11-19.md";
+	const newest = { ...item("a", DAILY), starredAt: "2026-11-19T01:00:00.999Z" };
+	const sameSecond = { ...item("a", latest), starredAt: "2026-11-19T01:00:00.002Z" };
+	const tiedFirst = { ...item("b", DAILY), favoriteId: "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa",
+		starredAt: sameSecond.starredAt };
+	const tiedSecond = { ...item("b", latest), favoriteId: "BBBBBBBB-BBBB-4BBB-BBBB-BBBBBBBBBBBB",
+		starredAt: sameSecond.starredAt };
+	sameSecond.favoriteId = "cccccccc-cccc-4ccc-cccc-cccccccccccc";
+	const older = { ...item("c", DAILY), starredAt: "2026-11-19T01:00:00.001Z" };
+	const misses = Array.from({ length: 130 }, (_, idx) => ({ ...item("miss" + idx, latest),
+		starredAt: "2026-11-20T01:00:00.001Z" }));
+	const persisted = [older, tiedSecond, sameSecond, ...misses, newest, tiedFirst];
+	const files: Record<string, string> = {
+		[DAILY]: "- 10:00 needle #work ^a\n- 10:00 needle #work ^b\n- 10:00 needle #work ^c\n",
+		[latest]: "- 10:00 needle #work ^a\n- 10:00 needle #work ^b\n"
+			+ misses.map(({ blockId }) => "- 10:00 other #work ^" + blockId + "\n").join(""),
+	};
+	const f = await fixture({ ...files, [FILE]: JSON.stringify(collection(persisted)) });
+	const { IndexedDbMemoCatalogStore } = await import("../src/services/IndexedDbMemoCatalogStore");
+	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
+	const { CatalogReadService } = await import("../src/services/CatalogReadService");
+	const { queryFavorites, countFavorites } = await import("../src/services/FavoriteQuery");
+	const catalog = new MemoCatalogService(new IndexedDbMemoCatalogStore("starred-order", { factory: new IDBFactory(), keyRange: IDBKeyRange }));
+	t.after(() => catalog.close());
+	const read = new CatalogReadService({ catalog });
+	const index = async (path: string) => {
+		const source = await f.readSource(path);
+		await catalog.replaceFile({ ...source, blockAnchors: { ...source.blockAnchors }, inventory: {
+			sourcePath: path, logicalDate: source.logicalDate, mtime: 1, size: f.vault.read(path)!.length,
+		}, parserVersion: 1, settingsFingerprint: "test", auditedAt: 1 });
+	};
+	for (const path of [DAILY, latest]) await index(path);
+	await catalog.getStore().setCoverage({ kind: "complete", coveredFromDate: DATE, pendingFileCount: 0, coveredFileCount: 2, totalFileCount: 2 });
+	const query = { text: "needle", tags: ["work"], fromDate: DATE, limit: 2 };
+	const first = await queryFavorites(read, f.service, query, undefined, "starred");
+	assert.equal(first.items.length, 0);
+	assert.ok(first.nextCursor);
+	assert.equal((await queryFavorites(read, f.service, { ...query, cursor: first.nextCursor })).invalidated, true);
+	let page = first;
+	const actual = [];
+	while (page.nextCursor) {
+		page = await queryFavorites(read, f.service, { ...query, cursor: page.nextCursor }, undefined, "starred");
+		assert.equal(page.invalidated, false);
+		actual.push(...page.items.map(memo => memo.favorite));
+	}
+	assert.deepEqual(actual, [newest, tiedFirst, tiedSecond, sameSecond, older].map(({ favoriteId, starredAt }) => ({ favoriteId, starredAt })));
+	assert.equal(page.favoriteProgress.located, persisted.length);
+	assert.equal(page.favoriteProgress.matched, await countFavorites(read, f.service, query, page, new AbortController().signal));
+	const dateFilter = { ...query, toDate: DATE, limit: 100 };
+	const note = await queryFavorites(read, f.service, dateFilter);
+	let starred = await queryFavorites(read, f.service, dateFilter, undefined, "starred");
+	assert.ok(starred.nextCursor);
+	starred = await queryFavorites(read, f.service, { ...dateFilter, cursor: starred.nextCursor }, undefined, "starred");
+	assert.deepEqual(new Set(note.items.map(memo => memo.favorite?.favoriteId)), new Set(starred.items.map(memo => memo.favorite?.favoriteId)));
+	for (const sort of ["note", "starred"] as const) {
+		const conflict = await queryFavorites(read, f.service, { ...query, toDate: "2026-11-17" }, undefined, sort);
+		assert.equal(conflict.nextCursor, null);
+		assert.equal(conflict.favoriteProgress.matched, 0);
+		assert.equal(conflict.favoriteProgress.waiting, 0);
+	}
+	const bytes = f.vault.read(FILE)!;
+	f.vault.remove(FILE);
+	await f.rawCreate(FILE, bytes);
+	await f.drain();
+	assert.equal((await queryFavorites(read, f.service, { ...query, cursor: first.nextCursor }, undefined, "starred")).invalidated, true);
+	const renamedDate = "2026-11-20", renamed = `Daily/${renamedDate}.md`;
+	await renameDaily(f, renamed);
+	await f.service.resolve(renamed);
+	await f.drain();
+	await index(renamed);
+	const renamedFilter = { ...query, fromDate: renamedDate, toDate: renamedDate, limit: 100 };
+	for (const sort of ["note", "starred"] as const) {
+		let result = await queryFavorites(read, f.service, renamedFilter, undefined, sort);
+		const ids = result.items.map(memo => memo.favorite?.favoriteId);
+		while (result.nextCursor) {
+			result = await queryFavorites(read, f.service, { ...renamedFilter, cursor: result.nextCursor }, undefined, sort);
+			ids.push(...result.items.map(memo => memo.favorite?.favoriteId));
+		}
+		assert.deepEqual(new Set(ids), new Set([newest.favoriteId, tiedFirst.favoriteId, older.favoriteId]));
+		assert.equal(result.favoriteProgress.matched, 3);
+	}
+});
+
 test("a Catalog date read failure keeps the storage-unavailable result after a healthy metadata read", async t => {
 	const f = await fixture({ [DAILY]: anchoredBody, [FILE]: JSON.stringify(collection([item()])) });
 	const { IndexedDbMemoCatalogStore } = await import("../src/services/IndexedDbMemoCatalogStore");

@@ -110,6 +110,7 @@ export function normalizeSettings(value: unknown): KnomoSettings {
 			DEFAULT_KNOMO_SETTINGS.legacyDailyHeadings,
 		).filter((heading) => isValidMarkdownHeading(heading)),
 		recentTimeFlowEnabled: booleanOrDefault(merged.recentTimeFlowEnabled, DEFAULT_KNOMO_SETTINGS.recentTimeFlowEnabled),
+		favoriteSort: merged.favoriteSort === "starred" ? "starred" : DEFAULT_KNOMO_SETTINGS.favoriteSort,
 		timeBuoyEnabled: booleanOrDefault(
 			merged.timeBuoyEnabled,
 			DEFAULT_KNOMO_SETTINGS.timeBuoyEnabled,

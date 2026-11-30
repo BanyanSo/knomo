@@ -92,7 +92,9 @@ export class RecordStatsCountsController {
 			const metadata = await read.query({ limit: 1, matchNone: true }, signal);
 			if (metadata.catalogRevision !== catalogRevision || metadata.invalidated || metadata.degraded || metadata.readState !== "ready"
 				|| metadata.coverage.configurationComplete === false || favorites.revision !== favoriteRevision) return null;
-			return countFavorites(read, favorites, scope.query, metadata, signal);
+			return countFavorites(read, favorites, scope.query, {
+				catalogRevision: metadata.catalogRevision, readState: metadata.readState,
+			}, signal);
 		});
 		return { things: scope.things.value, favorites: scope.favorites.value };
 	}

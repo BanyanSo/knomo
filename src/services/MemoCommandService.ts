@@ -42,6 +42,7 @@ export interface MemoCommandServiceOptions {
 	rebuildLocalCatalog: () => Promise<void>;
 	getCurrentConfigurationStatus?: () => KnomoCurrentConfigStatus;
 	getSettingsStatus?: () => KnomoSettingsLoadStatus;
+	isDailyConfigurationComplete?: () => boolean;
 	getScanSnapshot?: () => CatalogScanSnapshot;
 	captureDefaultFeedInventory?: CatalogReadServiceOptions["captureDefaultFeedInventory"];
 	getStartupBootstrapSnapshot?: () => KnomoStartupBootstrapSnapshot;
@@ -92,6 +93,7 @@ export class MemoCommandService {
 			getProjectionState: options.getProjectionState,
 			getCurrentConfigurationStatus: options.getCurrentConfigurationStatus,
 			getSettingsStatus: options.getSettingsStatus,
+			isDailyConfigurationComplete: options.isDailyConfigurationComplete,
 			getScanSnapshot: options.getScanSnapshot,
 			captureDefaultFeedInventory: options.captureDefaultFeedInventory,
 			getStartupBootstrapSnapshot: options.getStartupBootstrapSnapshot,

@@ -314,7 +314,7 @@ export default class KnomoPlugin extends Plugin {
 				},
 				isConfigurationComplete: () => dailyNotesProvider.getConfig() !== null,
 				isDailyScopeCurrent: scope => getDailyScope() === scope,
-				onProgress: (coverage, scan) => this.updateOpenViewCatalogProgress(coverage, scan),
+				onProgress: (coverage, scan, feedBoundary) => this.updateOpenViewCatalogProgress(coverage, scan, feedBoundary),
 				onInventoryReconciled: scope => {
 					if (acceptCatalogInventory(scope)) {
 						void configurationInitialization.catch(() => undefined)
@@ -438,11 +438,12 @@ export default class KnomoPlugin extends Plugin {
 				},
 				getProjectionState: () => this.monthlyProjectionCoordinator?.getProjectionState() ?? "ready",
 				getScanSnapshot: () => this.catalogIndexCoordinator!.getScanSnapshot(),
-				captureDefaultFeedInventory: fromDate => this.catalogIndexCoordinator!.captureDefaultFeedInventory(fromDate),
+				captureDefaultFeedInventory: () => this.catalogIndexCoordinator!.captureDefaultFeedInventory(),
 				getMemoTimeFormat: () => { if (this.settingsService.getLoadStatus() !== "ready") throw new Error("Knomo settings unavailable."); return this.settingsService.getSettings().memoTimeFormat; },
 				rebuildLocalCatalog: () => this.catalogIndexCoordinator?.rebuildLocalCatalog() ?? Promise.resolve(),
 				getCurrentConfigurationStatus: () => knomoCurrentConfigService.getStatus(),
 				getSettingsStatus: () => this.settingsService.getLoadStatus(),
+				isDailyConfigurationComplete: () => dailyNotesProvider.getConfig() !== null,
 				getStartupBootstrapSnapshot: getStartupSnapshot,
 				getTrashService,
 			},
@@ -813,10 +814,10 @@ export default class KnomoPlugin extends Plugin {
 		await Promise.all(refreshes);
 	}
 
-	private updateOpenViewCatalogProgress(coverage: CatalogCoverage, scan: CatalogScanSnapshot): void {
+	private updateOpenViewCatalogProgress(coverage: CatalogCoverage, scan: CatalogScanSnapshot, feedBoundary?: boolean): void {
 		for (const leaf of this.app.workspace.getLeavesOfType(KNOMO_VIEW_TYPE)) {
 			if (!(leaf.view instanceof KnomoView)) continue;
-			try { leaf.view.updateCatalogProgress(coverage, scan); }
+			try { leaf.view.updateCatalogProgress(coverage, scan, feedBoundary); }
 			catch (error) { leaf.view.reportViewRefreshFailure(error, "catalog-progress"); }
 		}
 	}

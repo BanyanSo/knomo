@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createDeferred } from "./helpers/deferred";
 import { ensureObsidianStub } from "./helpers/obsidianStub";
+import { createReferenceMemo } from "./helpers/referenceMemo";
 import { KnomoViewStateController } from "../src/ui/KnomoViewStateController";
 import { KnomoCardFlowCoordinator } from "../src/ui/KnomoCardFlowCoordinator";
+import { buildShuffleDayStats, type ShuffleDaySelectionResult } from "../src/utils/shuffleDay";
 
 async function harness() {
 	await ensureObsidianStub();
@@ -50,6 +53,53 @@ test("恢复可见仅对未就绪灯标重试，普通列表刷新不重复发�
 	await h.view.refresh(); await h.view.refresh(); assert.equal(retries, 1);
 	ready = true; h.show(false); h.view.syncPresentationVisibility(); h.show(true); h.view.syncPresentationVisibility();
 	await h.view.flushPresentationRefresh(); assert.equal(retries, 1);
+});
+
+test("往日漫游首次抽选在隐藏时取消，恢复可见后只重新抽选一次", async t => {
+	for (const completeWhileHidden of [true, false]) await t.test(completeWhileHidden ? "后台返回" : "切回后迟到", async () => {
+		const { view, show } = await harness();
+		const { ShuffleDayController } = await import("../src/ui/ShuffleDayController");
+		view.viewStateController.activeNav = "shuffleDay";
+		const oldSelection = createDeferred<ShuffleDaySelectionResult>();
+		const memo = createReferenceMemo();
+		const date = memo.createdAt.slice(0, 10);
+		const selection = { status: "ready" as const, selectedDate: date, memos: [memo], stats: buildShuffleDayStats([memo]) };
+		const signals: AbortSignal[] = [];
+		const accepted: string[] = [];
+		const controller = view.shuffleDayController = new ShuffleDayController({
+			loadSelectedDate: async () => [memo],
+			selectShuffleDay: async ({ signal }) => {
+				signals.push(signal);
+				return signals.length === 1 ? oldSelection.promise : selection;
+			},
+			acceptSelection: async selected => { accepted.push(selected); },
+			isShuffleDayActive: () => !view.isPresentationHidden() && view.activeNav === "shuffleDay",
+			requestRender: () => {},
+		});
+		const initial = controller.refresh();
+		show(false);
+		view.syncPresentationVisibility();
+		if (completeWhileHidden) {
+			oldSelection.resolve(selection);
+			await initial;
+			assert.deepEqual(accepted, []);
+		}
+		show(true);
+		view.syncPresentationVisibility();
+		await view.flushPresentationRefresh();
+		oldSelection.resolve(selection);
+		await initial;
+		assert.equal(signals.length, 2);
+		assert.equal(signals[0]?.aborted, true);
+		assert.equal(controller.getSnapshot().status, "ready");
+		assert.deepEqual(accepted, [date]);
+		show(false);
+		view.syncPresentationVisibility();
+		show(true);
+		view.syncPresentationVisibility();
+		await view.flushPresentationRefresh();
+		assert.equal(signals.length, 2);
+	});
 });
 
 test("隐藏标签合并刷新，后台文档继续暂停，恢复后仅查询一次并保留强制要求", async () => {

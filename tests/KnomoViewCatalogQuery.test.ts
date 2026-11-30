@@ -123,12 +123,13 @@ test("当前查询仅默认流使用近期窗口；标签、搜索、汇总筛�
 	context.mock.timers.enable({ apis: ["Date"], now: new Date(2026, 2, 2, 12).getTime() });
 	const state = new KnomoViewStateController();
 	const view = Object.assign(Object.create(KnomoView.prototype) as {
-		buildCatalogActiveQuery(all: boolean): CatalogFeatureFilter;
+		buildCatalogActiveQuery(all: boolean, date?: Date, fromDate?: string): CatalogFeatureFilter;
 	}, { viewStateController: state });
-	assert.deepEqual(view.buildCatalogActiveQuery(false), { fromDate: "2026-02-01" });
+	assert.deepEqual(view.buildCatalogActiveQuery(false), {});
+	assert.deepEqual(view.buildCatalogActiveQuery(false, undefined, "2026-03-01"), { fromDate: "2026-03-01" });
 	assert.deepEqual(view.buildCatalogActiveQuery(true), {});
 	state.activeTagKey = "project";
-	assert.deepEqual(view.buildCatalogActiveQuery(false), { tags: ["project"] });
+	assert.deepEqual(view.buildCatalogActiveQuery(false, undefined, "2026-03-01"), { tags: ["project"] });
 	state.activeTagKey = null;
 	state.recordStatsSearchFilter = { type: "tag", tagKey: "project/a", tagLabel: "Project/A", startDate: "2026-03-01", endDateExclusive: "2026-04-01" };
 	state.searchQuery = "20260302 needle";
@@ -322,21 +323,27 @@ test("默认流只接纳范围已校验的近期第一页，历史就绪后重�
 	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
 	const { InMemoryMemoCatalogStore } = await import("../src/services/MemoCatalogStore");
 	const { CatalogReadService } = await import("../src/services/CatalogReadService");
-	const { formatDatePart, getRecentCatalogFromDate } = await import("../src/utils/date");
+	const { formatDatePart } = await import("../src/utils/date");
 	const date = new Date();
-	const fromDate = getRecentCatalogFromDate(date);
 	const today = formatDatePart(date);
-	const scenarios = [0, 1, 50, 51].flatMap(count => [false, true].map(mobile => ({ count, mobile, invalidations: 0 })));
-	scenarios.push({ count: 1, mobile: false, invalidations: 3 }, { count: 1, mobile: false, invalidations: 6 });
-	for (const { count, mobile, invalidations } of scenarios) await t.test(`${count} / mobile=${mobile} / invalidations=${invalidations}`, async () => {
+	const fromDate = today;
+	const scenarios = [0, 1, 50, 51].flatMap(count => [false, true].map(mobile => ({ count, mobile, invalidations: 0, expand: false })));
+	scenarios.push({ count: 1, mobile: false, invalidations: 3, expand: false }, { count: 1, mobile: false, invalidations: 6, expand: false });
+	scenarios.push({ count: 0, mobile: true, invalidations: 0, expand: true });
+	for (const { count, mobile, invalidations, expand } of scenarios) await t.test(`${count} / mobile=${mobile} / invalidations=${invalidations} / expand=${expand}`, async () => {
 		const h = await transitionSummaryHarness();
 		const store = new InMemoryMemoCatalogStore(), catalog = new MemoCatalogService(store);
+		const releaseFirstQuery = createDeferred<void>();
 		await catalog.open();
 		try {
 			let covered: "recent" | "full" | null = null;
+			let currentFromDate = fromDate;
+			const olderDate = "2026-03-01";
 			const read = new CatalogReadService({ catalog, captureDefaultFeedInventory: () => {
 				const coverage = covered;
-				return coverage && { coverage, isCurrent: () => covered === coverage, isOutsideRecent: () => false };
+				const bound = currentFromDate;
+				return coverage && { coverage, fromDate: coverage === "recent" ? bound : null,
+					isCurrent: () => covered === coverage && currentFromDate <= bound, isOutsideRecent: () => false };
 			} });
 			const requests: CatalogFeatureQuery[] = [];
 			let previewRefresh: Promise<boolean> | undefined;
@@ -348,6 +355,7 @@ test("默认流只接纳范围已校验的近期第一页，历史就绪后重�
 				queryCatalogFeature: async (request: CatalogFeatureQuery, signal?: AbortSignal) => {
 					requests.push(request);
 					const page = await read.query(request, signal);
+					if (expand && requests.length === 1) await releaseFirstQuery.promise;
 					if (request.fromDate && requests.length <= invalidations) {
 						// 模拟近期页读取后连续提交范围外分区，使本轮版本校验失效。
 						await addDay("2021-01-01", "");
@@ -366,6 +374,7 @@ test("默认流只接纳范围已校验的近期第一页，历史就绪后重�
 					...parsed, parserVersion: 1, settingsFingerprint: "daily", auditedAt: 1 });
 			};
 			await addDay(today, Array.from({ length: count }, (_, i) => `- 09:00 memo ${i}\n`).join(""));
+			if (expand) await addDay(olderDate, "- 09:00 first memo");
 			const partial = { ...completeCoverage(), kind: "rebuilding" as const, coveredFromDate: today, pendingFileCount: 1 };
 			await store.setCoverage(partial);
 			const open = () => mobile ? view.loadInitialMobileMemos() : view.reloadCurrentCatalogQuery(true);
@@ -375,6 +384,12 @@ test("默认流只接纳范围已校验的近期第一页，历史就绪后重�
 			covered = "recent";
 			view.updateCatalogProgress(partial, { state: "scanning", failedFileCount: 0 });
 			await waitUntil(() => !!previewRefresh);
+			if (expand) {
+				assert.equal(requests[0]?.fromDate, today);
+				currentFromDate = olderDate;
+				view.updateCatalogProgress(partial, { state: "scanning", failedFileCount: 0 }, true);
+				releaseFirstQuery.resolve();
+			}
 			await previewRefresh;
 			if (invalidations === 6) {
 				await waitUntil(() => requests.length === 6 && !view.recentCatalogRefresh);
@@ -382,13 +397,17 @@ test("默认流只接纳范围已校验的近期第一页，历史就绪后重�
 				view.updateCatalogProgress(partial, { state: "scanning", failedFileCount: 0 });
 				view.updateCatalogProgress(partial, { state: "scanning", failedFileCount: 0 });
 			}
-			if (invalidations) await waitUntil(() => view.hasCommittedCatalogDesktopQuery);
-			const previewQueries = invalidations + 1;
+			if (invalidations || expand) await waitUntil(() => view.hasCommittedCatalogDesktopQuery);
+			const previewQueries = invalidations + 1 + Number(expand);
 			assert.deepEqual(requests.map(request => [request.fromDate, request.limit, request.cursor]),
-				Array.from({ length: previewQueries }, () => [fromDate, 50, null]));
-			assert.equal(view.hasCommittedCatalogDesktopQuery, count > 0);
-			assert.equal(view.memos.length, Math.min(count, 50));
-			assert.ok(view.memos.every((memo: MemoViewItem) => memo.catalog?.observationHandle.sourcePath === `Daily/${today}.md`));
+				Array.from({ length: previewQueries }, (_, index) => [expand && index === 1 ? olderDate : fromDate, 50, null]));
+			const acceptedCount = count + Number(expand);
+			assert.equal(view.hasCommittedCatalogDesktopQuery, acceptedCount > 0);
+			assert.equal(view.memos.length, Math.min(acceptedCount, 50));
+			assert.ok(view.memos.every((memo: MemoViewItem) => memo.catalog?.observationHandle.sourcePath === `Daily/${currentFromDate}.md`));
+			assert.equal(h.state.search.result?.filter.fromDate, acceptedCount ? currentFromDate : undefined);
+			view.renderHistoryLoadMore();
+			assert.equal(!!h.root.querySelector(".knomo-history-load-more[role=status]"), acceptedCount > 0);
 			assert.equal(view.canLoadOlderMemoPeriods(), false);
 			assert.equal(await view.loadNextCatalogPage(), false);
 			view.updateCatalogProgress(partial, { state: "scanning", failedFileCount: 0 });
@@ -402,13 +421,15 @@ test("默认流只接纳范围已校验的近期第一页，历史就绪后重�
 			assert.equal(requests.length, previewQueries + 1);
 			assert.equal(requests[previewQueries]?.fromDate, undefined);
 			assert.equal(requests[previewQueries]?.cursor, null);
-			assert.equal(view.memos.length, Math.min(count + 1, 50));
+			assert.equal(view.memos.length, Math.min(acceptedCount + 1, 50));
+			view.renderHistoryLoadMore();
+			assert.equal(h.root.querySelector(".knomo-history-load-more[role=status]"), null);
 			if (count >= 50) {
 				assert.equal(await view.loadNextCatalogPage(), true);
 				assert.equal(view.memos.length, count + 1);
 			}
 			assert.ok(view.memos.some((memo: MemoViewItem) => memo.contentSnapshot === "old memo"));
-		} finally { store.close(); h.close(); }
+		} finally { releaseFirstQuery.resolve(); store.close(); h.close(); }
 	});
 });
 test("Catalog revision 变化触发刷新时保留当前随机重逢批次", async () => {

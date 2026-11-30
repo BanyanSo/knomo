@@ -11,10 +11,6 @@ export function formatDatePart(date: Date): string {
 	return `${year}-${month}-${day}`;
 }
 
-export function getRecentCatalogFromDate(today: Date): string {
-	return formatDatePart(new Date(today.getFullYear(), today.getMonth() - 1, 1));
-}
-
 export function formatTimePart(date: Date, format: MemoTimeFormat = "HH:mm:ss"): string {
 	const hours = padNumber(date.getHours(), 2);
 	const minutes = padNumber(date.getMinutes(), 2);

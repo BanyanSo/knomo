@@ -604,7 +604,10 @@ test("两端 generation、搜索、范围和 coverage 中途变化拒绝旧结�
 		await t.test(`${mobile ? "mobile" : "desktop"}/${change}`, async context => {
 			const h = await createLoadingHarness(mobile), pending = deferred<MemoLoad>();
 			try {
-				if (change === "month") context.mock.timers.enable({ apis: ["Date"], now: new Date(2026, 10, 30, 23, 59) });
+				if (change === "month") {
+					context.mock.timers.enable({ apis: ["Date"], now: new Date(2026, 10, 30, 23, 59) });
+					h.view.viewStateController.searchDateFilter = "month";
+				}
 				h.view.hasCommittedCatalogDesktopQuery = true;
 				h.view.memos = [memo("committed")];
 				h.view.renderCardFlow();
@@ -618,9 +621,7 @@ test("两端 generation、搜索、范围和 coverage 中途变化拒绝旧结�
 				if (change === "month") context.mock.timers.setTime(new Date(2026, 11, 1).getTime());
 				if (change === "detach") h.root.remove();
 				const coverage = h.view.catalogCoverage;
-				pending.resolve(change === "month"
-					? { ...buildingLoad([memo("stale")]), fullHistoryLoaded: false, recentPreview: true }
-					: readyLoad([memo("stale")]));
+				pending.resolve(readyLoad([memo("stale")]));
 				assert.equal(await loading, mobile ? undefined : false);
 				assert.deepEqual(h.view.memos.map((item: MemoViewItem) => item.id), ["committed"]);
 				assert.strictEqual(h.root.querySelector(".knomo-card"), card);

@@ -64,8 +64,9 @@ export interface CatalogReadServiceOptions {
 	getProjectionState?: () => MonthlyProjectionState;
 	getCurrentConfigurationStatus?: () => KnomoCurrentConfigStatus;
 	getSettingsStatus?: () => KnomoSettingsLoadStatus;
+	isDailyConfigurationComplete?: () => boolean;
 	getScanSnapshot?: () => CatalogScanSnapshot;
-	captureDefaultFeedInventory?: (fromDate: string) => CatalogFeedInventory | null;
+	captureDefaultFeedInventory?: () => CatalogFeedInventory | null;
 	getStartupBootstrapSnapshot?: () => KnomoStartupBootstrapSnapshot;
 	now?: () => Date;
 	random?: () => number;
@@ -75,11 +76,14 @@ export interface CatalogDiscoverySnapshot {
 	catalogRevision: number;
 	day: string;
 	coverage: CatalogCoverage;
+	isInventoryCurrent?: () => boolean;
 }
 
 export class CatalogDiscoveryInvalidatedError extends Error {
 	constructor() { super("Catalog discovery snapshot changed."); }
 }
+
+export class CatalogHistoryBuildingError extends Error {}
 
 interface RandomReunionCandidatePool extends CatalogDiscoverySnapshot {
 	changeCursor: CatalogChangeCursor;
@@ -169,16 +173,16 @@ export class CatalogReadService {
 		signal?.throwIfAborted();
 	}
 
-	captureDefaultFeedSnapshot(fromDate: string) {
+	captureDefaultFeedSnapshot() {
 		if (!this.options.captureDefaultFeedInventory) return undefined;
-		const inventory = this.options.captureDefaultFeedInventory(fromDate);
+		const inventory = this.options.captureDefaultFeedInventory();
 		if (!inventory) return null;
 		const store = this.options.catalog.getStore(), generation = store.getRuntimeGeneration();
 		// Daily 范围由 inventory 核对。月报配置故障仍由读取状态提示。
 		const isCurrent = () => inventory.isCurrent() && store === this.options.catalog.getStore() && generation === store.getRuntimeGeneration()
 			&& this.getSettingsStatus() !== "unavailable";
 		return isCurrent() ? {
-			coverage: inventory.coverage, isCurrent,
+			coverage: inventory.coverage, fromDate: inventory.fromDate, isCurrent,
 			isOutsideRecent: inventory.isOutsideRecent,
 			matchesRevision: async (revision: number) => isCurrent() && await store.getCatalogRevision() === revision && isCurrent(),
 		} : null;
@@ -566,15 +570,44 @@ export class CatalogReadService {
 	async readDailyAggregateSnapshot(signal?: AbortSignal): Promise<CatalogDiscoverySnapshot & { aggregates: CatalogDailyAggregate[] }> {
 		signal?.throwIfAborted();
 		const store = this.options.catalog.getStore();
-		const catalogRevision = await store.getCatalogRevision();
-		const coverage = await this.requireCompleteCoverage("Shuffle Day");
-		const day = formatDatePart(this.now());
+		const startedScanning = this.options.getScanSnapshot?.().state === "scanning";
+		const coverage = await store.getCoverage().catch(error => {
+			throw Object.assign(new Error(t("catalog.storageUnavailable")), { cause: error });
+		});
 		signal?.throwIfAborted();
-		const aggregates = await this.options.catalog.listDailyAggregates();
-		signal?.throwIfAborted();
-		const snapshot = { catalogRevision, coverage, day, aggregates };
-		if (!await this.isDiscoverySnapshotCurrent(snapshot, signal)) throw new CatalogDiscoveryInvalidatedError();
-		return snapshot;
+		const lifecycle = store.getLifecycle();
+		const scan = this.options.getScanSnapshot?.();
+		if (this.getSettingsStatus() === "unavailable") throw new Error(t("catalog.settingsUnavailable"));
+		if ((this.options.isDailyConfigurationComplete?.() ?? coverage.configurationComplete) === false) {
+			throw new Error(t("service.dailyNotesDisabled"));
+		}
+		if (this.getReadState(coverage, lifecycle) === "storage_unavailable") throw new Error(t("catalog.storageUnavailable"));
+		if (scan?.state === "waiting-retry" || scan?.failedFileCount) throw new Error(t("catalog.partialReadFailed"));
+		const proof = this.captureDefaultFeedSnapshot();
+		if (!isCompleteCoverage(coverage) || (proof !== undefined && (proof?.coverage !== "full" || !proof.isCurrent()))) {
+			if (scan?.state === "scanning" || lifecycle.state === "opening" || lifecycle.state === "rebuilding") {
+				throw new CatalogHistoryBuildingError();
+			}
+			// 覆盖读取可能跨过扫描结束，交给抽选服务重新读取同一轮的清单与覆盖。
+			if (startedScanning) throw new CatalogDiscoveryInvalidatedError();
+			throw new Error(t("shuffleDay.failedDesc"));
+		}
+		const generation = store.getRuntimeGeneration();
+		const isInventoryCurrent = () => store === this.options.catalog.getStore() && generation === store.getRuntimeGeneration()
+			&& proof?.isCurrent() !== false;
+		try {
+			const catalogRevision = await store.getCatalogRevision();
+			const day = formatDatePart(this.now());
+			signal?.throwIfAborted();
+			const aggregates = await this.options.catalog.listDailyAggregates();
+			const snapshot = { catalogRevision, coverage, day, aggregates, isInventoryCurrent };
+			if (!await this.isDiscoverySnapshotCurrent(snapshot, signal)) throw new CatalogDiscoveryInvalidatedError();
+			return snapshot;
+		} catch (error) {
+			signal?.throwIfAborted();
+			if (error instanceof CatalogDiscoveryInvalidatedError) throw error;
+			throw Object.assign(new Error(t("catalog.storageUnavailable")), { cause: error });
+		}
 	}
 
 	async isDiscoverySnapshotCurrent(snapshot: CatalogDiscoverySnapshot, signal?: AbortSignal): Promise<boolean> {
@@ -583,6 +616,7 @@ export class CatalogReadService {
 		const [catalogRevision, coverage] = await Promise.all([store.getCatalogRevision(), store.getCoverage()]);
 		signal?.throwIfAborted();
 		return catalogRevision === snapshot.catalogRevision && JSON.stringify(coverage) === JSON.stringify(snapshot.coverage)
+			&& snapshot.isInventoryCurrent?.() !== false
 			&& isCompleteCoverage(coverage) && snapshot.day === formatDatePart(this.now())
 			&& this.getReadState(coverage, store.getLifecycle()) === "ready";
 	}
@@ -601,6 +635,7 @@ export class CatalogReadService {
 				options.signal?.throwIfAborted();
 				const page = await this.query({ fromDate: date, toDate: date, limit: 150, cursor }, options.signal);
 				options.signal?.throwIfAborted();
+				if (options.snapshot !== undefined && page.readState === "storage_unavailable") throw new Error(t("catalog.storageUnavailable"));
 				if (page.invalidated || page.catalogRevision !== snapshot.catalogRevision
 					|| JSON.stringify(page.coverage) !== JSON.stringify(snapshot.coverage)) { invalidated = true; break; }
 				items.push(...page.items.map(toCatalogMemoView));

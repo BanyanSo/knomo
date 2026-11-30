@@ -7,6 +7,7 @@ import type { CatalogCoverage } from "../src/types/catalog";
 import type { CatalogScanSnapshot } from "../src/types/catalogView";
 import { LowPriorityWorkQueue } from "../src/services/LowPriorityWorkQueue";
 
+import { createDeferred } from "./helpers/deferred";
 import { ensureObsidianStub } from "./helpers/obsidianStub";
 
 test("并发定向读取各自返回目标 Daily，候选 B 不竞争 A 的共享单槽或依赖索引", async () => {
@@ -1885,50 +1886,114 @@ test("Catalog inventory reconcile 进入统一低优先级队列并按预算让�
 	}
 });
 
-test("稀疏近期覆盖等齐同日文件，并在 checkpoint 未到且旧文件受阻时通知", async () => {
+test("默认流范围等齐同日文件，跨过空洞并在旧文件挂起时唤醒首查", async () => {
 	await ensureObsidianStub();
 	const { CatalogIndexCoordinator } = await import("../src/services/CatalogIndexCoordinator");
 	const { DiaryMemoParser } = await import("../src/services/DiaryMemoParser");
 	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
 	const { IndexedDbMemoCatalogStore } = await import("../src/services/IndexedDbMemoCatalogStore");
 	const { IDBFactory, IDBKeyRange } = await import("fake-indexeddb");
-	const later = "Journal/2026-12-01-z.md", earlier = "Journal/2026-12-01-a.md", oldPath = "Journal/2026-03-01-a.md";
-	const fixture = await createCoordinatorFixture([later, earlier, oldPath].map(path => ({
+	const later = "Journal/2026-12-01-z.md", earlier = "Journal/2026-12-01-a.md";
+	const slowPath = "Journal/2026-11-01-a.md", oldPath = "Journal/2026-03-01-a.md";
+	const fixture = await createCoordinatorFixture([later, earlier, slowPath, oldPath].map(path => ({
 		path, content: "- 09:00 memo", mtime: 10,
 	})));
 	const store = new IndexedDbMemoCatalogStore("recent-feed", { factory: new IDBFactory(), keyRange: IDBKeyRange });
 	const releaseRecent = fixture.blockRead(later);
+	const releaseSlow = fixture.blockRead(slowPath);
 	const unblock = fixture.blockRead(oldPath);
-	let notifications = 0;
+	const notifications: Array<{ fromDate: string | null; boundary: boolean }> = [];
 	const coordinator = new CatalogIndexCoordinator(fixture.app, new MemoCatalogService(store), new DiaryMemoParser(async bytes => sha256(bytes)),
 		async () => ({ folder: "Journal", format: "YYYY-MM-DD-ddd" }), {
 			now: () => new Date(2026, 10, 29).getTime(), checkpointBatchSize: 50, checkpointIntervalMs: 60_000,
-			progressIntervalMs: 60_000, onProgress: () => { notifications++; },
+			progressIntervalMs: 60_000, onProgress: (coverage, _scan, boundary) => {
+				notifications.push({ fromDate: coverage.coveredFromDate, boundary: boundary === true });
+			},
 		});
 	try {
 		coordinator.start(fixture.owner);
 		await coordinator.initialize();
 		await waitUntil(async () => fixture.readCount() === 2);
-		assert.equal(coordinator.captureDefaultFeedInventory("2026-10-01"), null);
+		assert.equal(coordinator.captureDefaultFeedInventory(), null);
 		releaseRecent();
 		await waitUntil(async () => fixture.readCount() === 3);
-		assert.equal((await store.query({ fromDate: "2026-10-01", limit: 50 })).items.length, 2);
-		const proof = coordinator.captureDefaultFeedInventory("2026-10-01");
+		const proof = coordinator.captureDefaultFeedInventory();
 		assert.equal(proof?.coverage, "recent");
+		assert.equal(proof.fromDate, "2026-12-01");
+		assert.equal((await store.query({ fromDate: proof.fromDate, limit: 50 })).items.length, 2);
 		assert.equal(proof?.isOutsideRecent(oldPath), true);
+		assert.equal(proof?.isOutsideRecent(slowPath), true);
 		assert.equal(proof?.isOutsideRecent(later), false);
 		assert.equal(proof?.isOutsideRecent("Journal/unknown.md"), false);
-		assert.equal(notifications, 2, "清单初次通知加一次近期边界通知");
+		assert.deepEqual(notifications, [{ fromDate: null, boundary: false }, { fromDate: null, boundary: true }]);
+		releaseSlow();
+		await waitUntil(async () => fixture.readCount() === 4);
+		assert.equal(coordinator.captureDefaultFeedInventory()?.fromDate, "2026-11-01");
+		assert.equal(proof.isCurrent(), true, "更早日期推进时，原查询的范围仍有效");
+		assert.equal(notifications.at(-1)?.boundary, true);
 		fixture.failRead(oldPath);
 		unblock();
 		await coordinator.waitForIdle();
 		assert.equal(coordinator.getScanSnapshot().state, "waiting-retry");
-		assert.equal(coordinator.captureDefaultFeedInventory("2026-10-01")?.coverage, "recent", "仅历史失败仍可读近期");
+		assert.equal(coordinator.captureDefaultFeedInventory()?.coverage, "recent", "仅历史失败仍可读近期");
 	} finally {
 		releaseRecent();
+		releaseSlow();
 		unblock();
 		fixture.unload();
 		await coordinator.waitForIdle();
+	}
+});
+
+test("覆盖收尾尚未落盘时往日漫游继续等待，提交后可以读取全库", async t => {
+	await ensureObsidianStub();
+	const { CatalogIndexCoordinator } = await import("../src/services/CatalogIndexCoordinator");
+	const { CatalogHistoryBuildingError, CatalogReadService } = await import("../src/services/CatalogReadService");
+	const { DiaryMemoParser } = await import("../src/services/DiaryMemoParser");
+	const { IndexedDbMemoCatalogStore } = await import("../src/services/IndexedDbMemoCatalogStore");
+	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
+	const { IDBFactory, IDBKeyRange } = await import("fake-indexeddb");
+	const date = "2026-08-01";
+	const sourcePath = `Journal/${date}.md`;
+	const fixture = await createCoordinatorFixture([{ path: sourcePath, content: "- 09:00 memo", mtime: 10 }]);
+	const store = new IndexedDbMemoCatalogStore("shuffle-scan-completion", { factory: new IDBFactory(), keyRange: IDBKeyRange });
+	const catalog = new MemoCatalogService(store);
+	const release = createDeferred<void>();
+	const setCoverage = store.setCoverage.bind(store);
+	let committing = false;
+	t.mock.method(store, "setCoverage", async (coverage: CatalogCoverage, signal?: AbortSignal) => {
+		if (coverage.kind === "complete") {
+			committing = true;
+			await release.promise;
+		}
+		await setCoverage(coverage, signal);
+	});
+	const progress: CatalogScanSnapshot[] = [];
+	const coordinator = new CatalogIndexCoordinator(fixture.app, catalog, new DiaryMemoParser(),
+		async () => ({ folder: "Journal", format: "YYYY-MM-DD" }), {
+			now: () => 10, checkpointBatchSize: 50, checkpointIntervalMs: 60_000,
+			onProgress: (_coverage, scan) => { progress.push(scan); },
+		});
+	const read = new CatalogReadService({ catalog, getScanSnapshot: () => coordinator.getScanSnapshot(),
+		captureDefaultFeedInventory: () => coordinator.captureDefaultFeedInventory() });
+	try {
+		await catalog.open();
+		await catalog.replaceFile({ inventory: { sourcePath, logicalDate: date, mtime: 1, size: 0 },
+			sourceRevision: "before", observations: [], parserVersion: 1, settingsFingerprint: "before", auditedAt: 1 });
+		coordinator.start(fixture.owner);
+		await coordinator.initialize();
+		await waitUntil(async () => committing);
+		assert.equal((await store.getCoverage()).kind, "partial");
+		await assert.rejects(read.readDailyAggregateSnapshot(), CatalogHistoryBuildingError);
+		release.resolve();
+		await coordinator.waitForIdle();
+		assert.deepEqual(progress.at(-1), { state: "idle", failedFileCount: 0 });
+		assert.deepEqual((await read.readDailyAggregateSnapshot()).aggregates.map(item => item.logicalDate), [date]);
+	} finally {
+		release.resolve();
+		fixture.unload();
+		await coordinator.waitForIdle();
+		store.close();
 	}
 });
 
@@ -1939,7 +2004,7 @@ test("旧分区排队、执行和删除失败期间暂停近期展示，清单�
 	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
 	const { IndexedDbMemoCatalogStore } = await import("../src/services/IndexedDbMemoCatalogStore");
 	const { IDBFactory, IDBKeyRange } = await import("fake-indexeddb");
-	const path = "Journal/2026-11-20.md", lower = "2026-10-01";
+	const path = "Journal/2026-11-20.md";
 	const fixture = await createCoordinatorFixture([{ path, content: "- 09:00 old", mtime: 10 }]);
 	const store = new IndexedDbMemoCatalogStore("feed-cleanup", { factory: new IDBFactory(), keyRange: IDBKeyRange });
 	const catalog = new MemoCatalogService(store);
@@ -1960,17 +2025,17 @@ test("旧分区排队、执行和删除失败期间暂停近期展示，清单�
 		coordinator.start(fixture.owner);
 		await coordinator.initialize();
 		await coordinator.waitForIdle();
-		const first = coordinator.captureDefaultFeedInventory(lower);
+		const first = coordinator.captureDefaultFeedInventory();
 		assert.equal(first?.coverage, "full");
 		const file = fixture.file(path);
 		fixture.removeFile(path);
 		fixture.emitVaultEvent("delete", file);
-		assert.equal(coordinator.captureDefaultFeedInventory(lower), null, "旧分区已入队");
+		assert.equal(coordinator.captureDefaultFeedInventory(), null, "旧分区已入队");
 		await waitUntil(async () => executing);
-		assert.equal(coordinator.captureDefaultFeedInventory(lower), null, "旧分区已出队但未删除");
+		assert.equal(coordinator.captureDefaultFeedInventory(), null, "旧分区已出队但未删除");
 		release();
 		await coordinator.waitForIdle();
-		assert.equal(coordinator.captureDefaultFeedInventory(lower), null, "旧分区删除失败");
+		assert.equal(coordinator.captureDefaultFeedInventory(), null, "旧分区删除失败");
 		assert.equal(scanStates.at(-1), "waiting-retry", "清理失败时立即通知等待重试");
 		assert.equal((await store.query({ limit: 10 })).items.length, 1);
 		assert.equal(first?.isCurrent(), false);
@@ -1979,10 +2044,10 @@ test("旧分区排队、执行和删除失败期间暂停近期展示，清单�
 		fixture.setFile(path, "- 09:00 replacement", 11);
 		fixture.emitVaultEvent("create", fixture.file(path));
 		await coordinator.refreshLocalCatalog();
-		assert.equal(coordinator.captureDefaultFeedInventory(lower)?.coverage, "full");
+		assert.equal(coordinator.captureDefaultFeedInventory()?.coverage, "full");
 		assert.deepEqual((await store.query({ limit: 10 })).items.map(item => item.content), ["replacement"]);
 		coordinator.invalidateDailyScope();
-		assert.equal(coordinator.captureDefaultFeedInventory(lower), null);
+		assert.equal(coordinator.captureDefaultFeedInventory(), null);
 	} finally { release(); fixture.unload(); }
 });
 

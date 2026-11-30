@@ -7,6 +7,7 @@ export type CatalogFeedCoverage = "recent" | "full";
 
 export interface CatalogFeedInventory {
 	coverage: CatalogFeedCoverage;
+	fromDate: string | null;
 	isCurrent: () => boolean;
 	isOutsideRecent: (path: string) => boolean;
 }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { setImmediate as waitImmediate } from "node:timers/promises";
 import test, { before, after } from "node:test";
+import type { Plugin } from "obsidian";
 
 const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
 before(() => Object.defineProperty(globalThis, "window", { configurable: true, value: { setTimeout: globalThis.setTimeout } }));
@@ -20,8 +21,8 @@ test("月报配置故障保留诊断，Daily 范围和主库版本仍独立校�
 	await seedCatalog(catalog, store, [observation]);
 	let dailyScopeCurrent = true;
 	const read = new CatalogReadService({ catalog, getCurrentConfigurationStatus: () => "unavailable",
-		captureDefaultFeedInventory: () => ({ coverage: "full", isCurrent: () => dailyScopeCurrent, isOutsideRecent: () => false }) });
-	const proof = read.captureDefaultFeedSnapshot("2026-10-01");
+		captureDefaultFeedInventory: () => ({ coverage: "full", fromDate: null, isCurrent: () => dailyScopeCurrent, isOutsideRecent: () => false }) });
+	const proof = read.captureDefaultFeedSnapshot();
 	assert.equal(proof?.coverage, "full");
 	const page = await read.query({ limit: 50 });
 	assert.equal(page.items[0]?.observationHandle.sourcePath, observation.sourcePath);
@@ -29,7 +30,7 @@ test("月报配置故障保留诊断，Daily 范围和主库版本仍独立校�
 	assert.equal(await proof?.matchesRevision(page.catalogRevision), true);
 	dailyScopeCurrent = false;
 	assert.equal(proof?.isCurrent(), false);
-	assert.equal(read.captureDefaultFeedSnapshot("2026-10-01"), null);
+	assert.equal(read.captureDefaultFeedSnapshot(), null);
 	dailyScopeCurrent = true;
 	store.close();
 	await store.open();
@@ -852,6 +853,74 @@ test("真实 Daily 元数据的纯图片、Wiki 与 Markdown 链接进入重逢�
 	assert.equal(items.length, 4);
 	assert.deepEqual(new Set(items.map(item => item.contentSnapshot)), new Set(["![[photo.png]]", "[[a]]", "[a](https://example.com)", "short"]));
 	store.close();
+});
+
+test("往日漫游区分正常建库、配置和读库故障，并核对当前清单", async t => {
+	await ensureObsidianStub();
+	const { CatalogReadService, CatalogHistoryBuildingError } = await import("../src/services/CatalogReadService");
+	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
+	const { InMemoryMemoCatalogStore } = await import("../src/services/MemoCatalogStore");
+	const { t: translate } = await import("../src/i18n");
+	const store = new InMemoryMemoCatalogStore(), catalog = new MemoCatalogService(store);
+	await seedCatalog(catalog, store, [makeObservation("Daily/2026-08-01.md", "2026-08-01", 1, "memo")]);
+	t.after(() => store.close());
+	const complete = await store.getCoverage();
+	const partial = { ...complete, kind: "rebuilding" as const, pendingFileCount: 1 };
+	let scan: import("../src/types/catalogView").CatalogScanSnapshot = { state: "scanning", failedFileCount: 0 };
+	let verified = false;
+	const read = new CatalogReadService({ catalog, getScanSnapshot: () => scan,
+		captureDefaultFeedInventory: () => verified ? { coverage: "full", fromDate: null, isCurrent: () => verified,
+			isOutsideRecent: () => false } : null });
+	const aggregates = t.mock.method(catalog, "listDailyAggregates");
+	await store.setCoverage(partial);
+	await assert.rejects(read.readDailyAggregateSnapshot(), CatalogHistoryBuildingError);
+	await store.setCoverage({ ...partial, configurationComplete: false });
+	await assert.rejects(read.readDailyAggregateSnapshot(), { message: translate("service.dailyNotesDisabled") });
+	await store.setCoverage(partial);
+	scan = { state: "waiting-retry", failedFileCount: 1 };
+	await assert.rejects(read.readDailyAggregateSnapshot(), { message: translate("catalog.partialReadFailed") });
+	scan = { state: "scanning", failedFileCount: 0 };
+	await store.setCoverage(complete);
+	await assert.rejects(read.readDailyAggregateSnapshot(), CatalogHistoryBuildingError, "存量完整标记不能证明当前清单");
+	assert.equal(aggregates.mock.callCount(), 0);
+	verified = true;
+	scan = { state: "idle", failedFileCount: 0 };
+	const snapshot = await read.readDailyAggregateSnapshot();
+	assert.equal(snapshot.aggregates.length, 1);
+	verified = false;
+	assert.equal(await read.isDiscoverySnapshotCurrent(snapshot), false);
+	t.mock.method(store, "getCoverage", async () => { throw new Error("Failed to read IndexedDB"); });
+	await assert.rejects(read.readDailyAggregateSnapshot(), { message: translate("catalog.storageUnavailable") });
+});
+
+test("覆盖读取跨过扫描完成时，往日漫游仍能完成首次抽选", async t => {
+	await ensureObsidianStub();
+	const { CatalogReadService } = await import("../src/services/CatalogReadService");
+	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
+	const { InMemoryMemoCatalogStore } = await import("../src/services/MemoCatalogStore");
+	const { PluginDataStore } = await import("../src/services/PluginDataStore");
+	const { ShuffleDayService } = await import("../src/services/ShuffleDayService");
+	const date = "2026-08-01", now = () => new Date(2026, 9, 5);
+	for (const staleCoverage of [false, true]) await t.test(staleCoverage ? "返回旧覆盖" : "返回新覆盖", async context => {
+		const store = new InMemoryMemoCatalogStore(), catalog = new MemoCatalogService(store);
+		context.after(() => store.close());
+		await seedCatalog(catalog, store, [makeObservation(`Daily/${date}.md`, date, 1, "memo")]);
+		const complete = await store.getCoverage();
+		let settled = false;
+		context.mock.method(store, "getCoverage", async () => {
+			if (settled) return complete;
+			settled = true;
+			return staleCoverage ? { ...complete, kind: "partial" as const, pendingFileCount: 1 } : complete;
+		});
+		const read = new CatalogReadService({ catalog, now,
+			getScanSnapshot: () => ({ state: settled ? "idle" : "scanning", failedFileCount: 0 }),
+			captureDefaultFeedInventory: () => settled ? { coverage: "full", fromDate: null, isCurrent: () => settled,
+				isOutsideRecent: () => false } : null });
+		const shuffle = new ShuffleDayService(new PluginDataStore({ loadData: async () => null } as Plugin), now);
+		const result = await shuffle.selectCatalogShuffleDay(read);
+		assert.ok(result.status === "ready");
+		assert.equal(result.selectedDate, date);
+	});
 });
 
 test("漫游日期分页取全且保留原时间精度与同文 occurrence，跨版本不得混合", async () => {

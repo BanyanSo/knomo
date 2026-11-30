@@ -152,6 +152,9 @@ function getShuffleDayCardFlowPresentation(snapshot: ShuffleDaySnapshot, retryAc
 	const feedback: CardFlowHeader[] = [snapshot.error, snapshot.historyError].filter((text): text is string => !!text)
 		.map(text => ({ type: "summary", text, feedback: true, ...(text === snapshot.error ? { action } : {}) }));
 	const retry: CardFlowHeader = { type: "summary", text: "", action };
+	if (snapshot.status === "waiting-for-catalog") {
+		return { type: "empty", title: t("shuffleDay.waitingForCatalog"), description: "" };
+	}
 	if (snapshot.status === "idle" || (snapshot.status === "loading"
 		&& (snapshot.selectedDate === null || snapshot.stats === null || snapshot.memos.length === 0))) {
 		return {

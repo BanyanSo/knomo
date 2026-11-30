@@ -352,6 +352,27 @@ test("任务和标签首次查询各有 51 条时保留第二页和精确总数"
 	});
 });
 
+test("往日漫游没有已选日期时，显式重试索引后可重新完成首次抽选", async t => {
+	const { view, store } = await expandedWindowHarness();
+	t.after(() => store.close());
+	let selections = 0;
+	let indexed = false;
+	view.viewStateController.activeNav = "shuffleDay";
+	view.externallyInvalidatedDailyRevisions = new Map([["Daily/2026-08-01.md", "outdated"]]);
+	view.reloadMemos = async () => true;
+	view.shuffleDayController = {
+		getSnapshot: () => ({ status: "failed", selectedDate: null }),
+		reloadSelectedDate: async () => false,
+		refresh: async () => { assert.equal(indexed, true); selections++; },
+	};
+	view.memoCommandService = { refreshLocalCatalog: async () => { indexed = true; } };
+	view.onForceRefreshViews = () => view.refresh(true);
+	await view.refresh();
+	assert.equal(selections, 0, "普通后台刷新不会反复抽选");
+	await view.refreshCatalogSyncState();
+	assert.equal(selections, 1);
+});
+
 test("实际刷新在旧 Daily 复核失败时接纳近期页，恢复后补回三页", async t => {
 	const h = await expandedWindowHarness();
 	const { view, store, requests } = h;
@@ -376,7 +397,7 @@ test("实际刷新在旧 Daily 复核失败时接纳近期页，恢复后补回�
 	});
 	t.mock.method(h.read, "captureDefaultFeedSnapshot", () => {
 		const coverage = mode;
-		return { coverage, isCurrent: () => mode === coverage,
+		return { coverage, fromDate: coverage === "recent" ? removed.createdAt.slice(0, 10) : null, isCurrent: () => mode === coverage,
 			isOutsideRecent: (path: string) => knownOutside && path === old.dailyRef.path,
 			matchesRevision: async (revision: number) => revision === await store.getCatalogRevision() };
 	});

@@ -33,6 +33,59 @@ test("refreshes shuffle day through the service and renders loading transitions"
 	assert.deepEqual(controller.getSnapshot().memos.map((item) => item.id), ["memo-1"]);
 });
 
+test("往日漫游等待全库，覆盖恢复只抽选一次，离页取消等待和迟到结果", async t => {
+	const { ShuffleDayController } = await loadController();
+	const { CatalogHistoryBuildingError } = await import("../src/services/CatalogReadService");
+	const memo = makeMemo("memo", "2026-05-01T09:00:00");
+	for (const scenario of ["resume", "early-notification", "leave-wait", "leave-running", "failure"]) await t.test(scenario, async () => {
+		const first = createDeferred<ShuffleDaySelectionResult | Error>();
+		const second = createDeferred<ShuffleDaySelectionResult | Error>();
+		let active = true, selections = 0, accepted = 0;
+		const controller = new ShuffleDayController({
+			loadSelectedDate: async () => [memo],
+			selectShuffleDay: async () => {
+				const result = await (++selections === 1 ? first.promise : second.promise);
+				if (result instanceof Error) throw result;
+				return result;
+			},
+			acceptSelection: async () => { accepted++; },
+			isShuffleDayActive: () => active,
+			requestRender: () => {},
+		});
+		const initial = controller.refresh();
+		if (scenario === "early-notification") controller.resumeWaitingSelection();
+		first.resolve(new CatalogHistoryBuildingError());
+		await initial;
+		if (scenario !== "early-notification") {
+			assert.equal(controller.getSnapshot().status, "waiting-for-catalog");
+			assert.equal(controller.getSnapshot().error, null);
+		}
+		assert.equal(accepted, 0);
+		const leave = () => { active = false; controller.cancelPending(); };
+		if (scenario === "leave-wait") leave();
+		controller.resumeWaitingSelection();
+		controller.resumeWaitingSelection();
+		assert.equal(selections, scenario === "leave-wait" ? 1 : 2);
+		if (scenario === "leave-running") leave();
+		if (scenario === "failure") second.resolve(new Error("部分 Daily 无法读取"));
+		else second.resolve(makeSelection("2026-05-01", memo));
+		await new Promise(resolve => setImmediate(resolve));
+		controller.resumeWaitingSelection();
+		assert.equal(selections, scenario === "leave-wait" ? 1 : 2);
+		if (scenario === "failure") {
+			assert.equal(controller.getSnapshot().status, "failed");
+			assert.match(controller.getSnapshot().error!, /无法读取/u);
+			assert.equal(accepted, 0);
+		} else if (active) {
+			assert.equal(controller.getSnapshot().status, "ready");
+			assert.equal(accepted, 1);
+		} else {
+			assert.equal(controller.getSnapshot().status, "idle");
+			assert.equal(accepted, 0);
+		}
+	});
+});
+
 test("refresh keeps the previous shuffle day visible until the next selection commits", async () => {
 	const { ShuffleDayController } = await loadController();
 	const oldMemo = makeMemo("old", "2026-05-01T09:00:00");

@@ -32,7 +32,7 @@ const context = await esbuild.context({
 	logLevel: "info",
 	sourcemap: isProduction ? false : "inline",
 	treeShaking: true,
-	outfile: "main.js",
+	outfile: isProduction ? "dist/main.js" : "main.js",
 	minify: isProduction,
 	define: {
 		__KNOMO_DIAGNOSTIC_BUILD__: JSON.stringify(!isProduction),

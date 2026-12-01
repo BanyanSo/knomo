@@ -8,7 +8,7 @@ export async function prepareReleaseAssets(root = process.cwd()) {
 	const { code } = await transform(source, { loader: "css", minify: true, legalComments: "none" });
 	await fs.mkdir(destination, { recursive: true });
 	await Promise.all([
-		...["main.js", "manifest.json"].map(file => fs.copyFile(path.join(root, file), path.join(destination, file))),
+		fs.copyFile(path.join(root, "manifest.json"), path.join(destination, "manifest.json")),
 		fs.writeFile(path.join(destination, "styles.css"), code),
 	]);
 }

@@ -6,13 +6,16 @@ interface DailyNotesPathConfig {
 	template?: string;
 }
 
-type DateToken = "year4" | "year2" | "month" | "monthName" | "day" | "ordinal" | "weekYear4" | "weekYear2" | "week" | "weekday";
+type DateToken = "year4" | "year2" | "month" | "monthName" | "day" | "ordinal"
+	| "weekYear4" | "weekYear2" | "week" | "weekday"
+	| "localWeekYear4" | "localWeekYear2" | "localWeek" | "localWeekday" | "dayOfWeek" | "dd" | "ddd" | "dddd";
 
 interface DatePattern {
 	regex: RegExp;
 	localizedRegex: RegExp;
 	tokens: DateToken[];
 	complete: boolean;
+	localWeekComplete: boolean;
 }
 
 interface FormatToken {
@@ -34,6 +37,8 @@ interface StrictMomentWithDate {
 const FORMAT_TOKENS: FormatToken[] = [
 	{ text: "GGGG", regex: "(\\d{4})", dateToken: "weekYear4" },
 	{ text: "GG", regex: "(\\d{2})", dateToken: "weekYear2" },
+	{ text: "gggg", regex: "(\\d{4})", dateToken: "localWeekYear4" },
+	{ text: "gg", regex: "(\\d{2})", dateToken: "localWeekYear2" },
 	{ text: "YYYY", regex: "(\\d{4})", dateToken: "year4" },
 	{ text: "MMMM", regex: "([^/]+?)", dateToken: "monthName" },
 	{ text: "MMM", regex: "([^/]+?)", dateToken: "monthName" },
@@ -46,10 +51,10 @@ const FORMAT_TOKENS: FormatToken[] = [
 	{ text: "DD", regex: "(0[1-9]|[12]\\d|3[01])", dateToken: "day" },
 	{ text: "D", regex: "([1-9]|[12]\\d|3[01])", dateToken: "day" },
 	{ text: "YY", regex: "(\\d{2})", dateToken: "year2" },
-	{ text: "dddd", regex: "[^/]+?", dateToken: null },
-	{ text: "ddd", regex: "[^/]+?", dateToken: null },
-	{ text: "dd", regex: "[^/]+?", dateToken: null },
-	{ text: "d", regex: "\\d", dateToken: null },
+	{ text: "dddd", regex: "([^/]+?)", dateToken: "dddd" },
+	{ text: "ddd", regex: "([^/]+?)", dateToken: "ddd" },
+	{ text: "dd", regex: "([^/]+?)", dateToken: "dd" },
+	{ text: "d", regex: "(\\d)", dateToken: "dayOfWeek" },
 	{ text: "HH", regex: "\\d{2}", dateToken: null },
 	{ text: "H", regex: "\\d{1,2}", dateToken: null },
 	{ text: "hh", regex: "\\d{2}", dateToken: null },
@@ -68,9 +73,10 @@ const FORMAT_TOKENS: FormatToken[] = [
 	{ text: "WW", regex: "(\\d{2})", dateToken: "week" },
 	{ text: "W", regex: "(\\d{1,2})", dateToken: "week" },
 	{ text: "wo", regex: "\\d{1,2}(?:st|nd|rd|th)?", dateToken: null },
-	{ text: "w", regex: "\\d{1,2}", dateToken: null },
+	{ text: "ww", regex: "(\\d{2})", dateToken: "localWeek" },
+	{ text: "w", regex: "(\\d{1,2})", dateToken: "localWeek" },
 	{ text: "E", regex: "(\\d)", dateToken: "weekday" },
-	{ text: "e", regex: "\\d", dateToken: null },
+	{ text: "e", regex: "(\\d)", dateToken: "localWeekday" },
 ];
 
 const MONTH_NAMES = new Map<string, number>([
@@ -112,7 +118,7 @@ const MONTH_NAMES = new Map<string, number>([
 	["十二月", 12],
 ]);
 
-export const DAILY_PATH_RULE_VERSION = 3;
+export const DAILY_PATH_RULE_VERSION = 4;
 
 export function normalizeDailyFolder(folder: string | null): string {
 	return normalizePath(folder ?? "").replace(/^\/+|\/+$/g, "");
@@ -159,18 +165,25 @@ export function parseDailyNoteDateFromPath(path: string, config: DailyNotesPathC
 
 	// 严格 Moment 解析负责本地化字符。匹配字段仅用于确认日期完整且各次出现一致。
 	const strictDate = parseDateWithObsidianMoment(stem, rules.format);
+	const localeData = obsidianMoment.localeData();
 	const match = strictDate === null ? pattern.regex.exec(stem)
-		: pattern.localizedRegex.exec(obsidianMoment.localeData().preparse(stem));
+		: pattern.localizedRegex.exec(localeData.preparse(stem));
 	if (match === null) return null;
 	const fields = new Map<string, number>();
 	for (const [index, token] of pattern.tokens.entries()) {
+		const weekdayName = token === "dd" || token === "ddd" || token === "dddd";
+		// 星期名称和 d 参与本地周历定位。其他格式保留原有的日历日期回退行为。
+		if (!pattern.localWeekComplete && (weekdayName || token === "dayOfWeek")) continue;
 		const raw = match[index + 1];
 		const name = token === "year2" || token === "year4" ? "year"
 			: token === "weekYear2" || token === "weekYear4" ? "weekYear"
+			: token === "localWeekYear2" || token === "localWeekYear4" ? "localWeekYear"
+			: weekdayName ? "dayOfWeek"
 			: token === "monthName" ? "month" : token;
 		const value = token === "monthName" ? parseMonthName(raw)
-			: token === "year2" || token === "weekYear2" ? obsidianMoment.parseTwoDigitYear(raw) : Number(raw);
-		if (value === null || (fields.has(name) && fields.get(name) !== value)) return null;
+			: weekdayName ? localeData.weekdaysParse(raw, token, true)
+			: token === "year2" || token === "weekYear2" || token === "localWeekYear2" ? obsidianMoment.parseTwoDigitYear(raw) : Number(raw);
+		if (typeof value !== "number" || (fields.has(name) && fields.get(name) !== value)) return null;
 		fields.set(name, value);
 	}
 
@@ -193,6 +206,18 @@ export function parseDailyNoteDateFromPath(path: string, config: DailyNotesPathC
 	if (weekYear !== undefined && week !== undefined && weekday !== undefined
 		&& (week < 1 || weekday < 1 || weekday > 7 || +isoWeekDate(weekYear, week, weekday) !== localDay
 			|| isoWeekDate(weekYear, week, 4).getFullYear() !== weekYear)) return null;
+	const dayOfWeek = fields.get("dayOfWeek");
+	if (dayOfWeek !== undefined && date.getDay() !== dayOfWeek) return null;
+	const localWeekYear = fields.get("localWeekYear");
+	const localWeek = fields.get("localWeek");
+	const localWeekday = fields.get("localWeekday");
+	if (localWeekYear !== undefined || localWeek !== undefined || localWeekday !== undefined) {
+		// 按当前 locale 核对周历字段，即使日期来自日历格式的回退解析。
+		const localizedDate = (obsidianMoment as unknown as typeof import("moment"))(date);
+		if ((localWeekYear !== undefined && localizedDate.weekYear() !== localWeekYear)
+			|| (localWeek !== undefined && localizedDate.week() !== localWeek)
+			|| (localWeekday !== undefined && localizedDate.weekday() !== localWeekday)) return null;
+	}
 	return date;
 }
 
@@ -252,13 +277,18 @@ function buildDatePattern(format: string): DatePattern {
 		append(escapeRegExp(format[index]));
 		index += 1;
 	}
+	const localWeekComplete = (tokens.includes("localWeekYear4") || tokens.includes("localWeekYear2"))
+		&& tokens.includes("localWeek")
+		&& tokens.some(token => token === "localWeekday" || token === "dayOfWeek" || token === "dd" || token === "ddd" || token === "dddd");
 	return {
 		localizedRegex: new RegExp("^" + localizedSource + "$"),
 		regex: new RegExp(`^${source}$`),
 		tokens,
+		localWeekComplete,
 		complete: ((tokens.includes("year4") || tokens.includes("year2"))
 			&& (tokens.includes("ordinal") || ((tokens.includes("month") || tokens.includes("monthName")) && tokens.includes("day"))))
-			|| ((tokens.includes("weekYear4") || tokens.includes("weekYear2")) && tokens.includes("week") && tokens.includes("weekday")),
+			|| ((tokens.includes("weekYear4") || tokens.includes("weekYear2")) && tokens.includes("week") && tokens.includes("weekday"))
+			|| localWeekComplete,
 	};
 }
 

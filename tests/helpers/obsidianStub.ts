@@ -32,6 +32,19 @@ export async function ensureObsidianStub(): Promise<void> {
 	};
 }
 
+export async function useRealObsidianMoment(): Promise<() => void> {
+	await ensureObsidianStub();
+	const obsidian = require("obsidian") as { moment: typeof import("obsidian").moment };
+	const stubMoment = obsidian.moment;
+	const moment = require("moment") as typeof stubMoment;
+	const locale = moment.locale();
+	obsidian.moment = moment;
+	return () => {
+		obsidian.moment = stubMoment;
+		moment.locale(locale);
+	};
+}
+
 function buildObsidianStub(): string {
 	return [
 		"class TFile {",

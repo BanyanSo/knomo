@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ensureObsidianStub } from "./helpers/obsidianStub";
+import { ensureObsidianStub, useRealObsidianMoment } from "./helpers/obsidianStub";
 
 test("parses localized month names through the current Obsidian Moment locale", async () => {
 	await ensureObsidianStub();
@@ -106,4 +106,68 @@ test("keeps strict German ordinal Daily dates and rejects contradictory day toke
 		const service = new DailyNoteService(vault.app);
 		assert.equal((await service.getOrCreateDailyNoteForDateWithConfig(new Date(2026, 10, 21), config)).path, generated);
 	} finally { moment.locale("en"); }
+});
+
+test("upgraded local week formats read old Daily dates and allow new Daily creation", async (t) => {
+	t.after(await useRealObsidianMoment());
+	const { moment } = await import("obsidian");
+	const { getDailyPathRules, parseDailyNoteDateFromPath } = await import("../src/utils/dailyNotes");
+	const { DailyNoteService } = await import("../src/services/DailyNoteService");
+	const { InMemoryVault } = await import("./helpers/InMemoryVault");
+	const cases = [
+		["en", "gggg-[W]ww-e", [2026, 11, 21], "2026-W47-6", "2026-W48-0"],
+		["de", "gggg-[W]ww-e", [2026, 11, 21], "2026-W47-5", "2026-W47-6"],
+		["de", "gg-[W]w-d", [2027, 1, 3], "26-W53-0", "27-W1-1"],
+		["de", "gggg-[W]ww-dd", [2027, 1, 3], "2026-W53-So", "2027-W01-Mo"],
+		["en", "gggg-[W]ww-ddd", [2026, 11, 21], "2026-W47-Sat", "2026-W48-Sun"],
+		["de", "gggg-[W]ww-dddd", [2027, 1, 3], "2026-W53-Sonntag", "2027-W01-Montag"],
+	] as const;
+	for (const [locale, format, date, existingName, newName] of cases) {
+		moment.locale(locale);
+		const [year, month, day] = date;
+		const config = { folder: "Daily", format };
+		const path = `Daily/${existingName}.md`;
+		const vault = new InMemoryVault({ [path]: "- 09:00 old memo" });
+		const service = new DailyNoteService(vault.app, { getConfig: () => config, loadConfig: async () => config });
+		assert.equal(service.getStatus().enabled, true, format);
+		assert.deepEqual(toDateParts(parseDailyNoteDateFromPath(path, config)), date, path);
+		assert.equal((await service.getOrCreateDailyNoteForDateWithConfig(new Date(year, month - 1, day), config)).path, path);
+		assert.equal((await service.getOrCreateDailyNoteForDateWithConfig(new Date(year, month - 1, day + 1), config)).path, `Daily/${newName}.md`);
+	}
+	moment.locale("en");
+	const config = { folder: "Daily", format: "gggg-[W]ww-e" };
+	assert.equal(parseDailyNoteDateFromPath("Daily/2026-W53-0.md", config), null);
+	assert.equal(parseDailyNoteDateFromPath("Daily/2026-W54-0.md", config), null);
+	assert.equal(parseDailyNoteDateFromPath("Daily/2026-W47-7.md", config), null);
+	assert.equal(getDailyPathRules("gggg-[W]ww").complete, false);
+	assert.equal(getDailyPathRules("gggg-[W]ww-[ddd]").complete, false);
+	assert.equal(getDailyPathRules("gggg-[W]WW-e").complete, false);
+});
+
+test("validates extra local week fields even when a calendar date uses fallback parsing", async (t) => {
+	t.after(await useRealObsidianMoment());
+	const { moment } = await import("obsidian");
+	const { parseDailyNoteDateFromPath } = await import("../src/utils/dailyNotes");
+	const { DailyNoteService } = await import("../src/services/DailyNoteService");
+	const { InMemoryVault } = await import("./helpers/InMemoryVault");
+	moment.locale("en");
+	const config = { folder: "Daily", format: "YYYY-MM-DD-[Week]wo-e" };
+	const date = new Date(2026, 10, 21);
+	const path = "Daily/2026-11-21-Week47th-6.md";
+	const vault = new InMemoryVault({});
+	const service = new DailyNoteService(vault.app);
+	assert.deepEqual(toDateParts(parseDailyNoteDateFromPath(path, config)), [2026, 11, 21]);
+	assert.equal((await service.getOrCreateDailyNoteForDateWithConfig(date, config)).path, path);
+	assert.equal(parseDailyNoteDateFromPath("Daily/2026-11-21-Week47th-5.md", config), null);
+});
+
+test("rejects conflicting weekday tokens in a local week path", async (t) => {
+	t.after(await useRealObsidianMoment());
+	const { moment } = await import("obsidian");
+	const { parseDailyNoteDateFromPath } = await import("../src/utils/dailyNotes");
+	moment.locale("en");
+	const config = { folder: "Daily", format: "gggg-[W]ww-d-ddd-e" };
+	assert.deepEqual(toDateParts(parseDailyNoteDateFromPath("Daily/2026-W47-6-Sat-6.md", config)), [2026, 11, 21]);
+	assert.equal(parseDailyNoteDateFromPath("Daily/2026-W47-5-Sat-6.md", config), null);
+	assert.equal(parseDailyNoteDateFromPath("Daily/2026-W47-6-Sat-5.md", config), null);
 });

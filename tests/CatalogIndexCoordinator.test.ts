@@ -8,7 +8,7 @@ import type { CatalogScanSnapshot } from "../src/types/catalogView";
 import { LowPriorityWorkQueue } from "../src/services/LowPriorityWorkQueue";
 
 import { createDeferred } from "./helpers/deferred";
-import { ensureObsidianStub } from "./helpers/obsidianStub";
+import { ensureObsidianStub, useRealObsidianMoment } from "./helpers/obsidianStub";
 
 test("并发定向读取各自返回目标 Daily，候选 B 不竞争 A 的共享单槽或依赖索引", async () => {
 	await ensureObsidianStub();
@@ -744,6 +744,28 @@ test("Catalog 扫描识别 Daily 根区域及任意标题下的所有时间 memo
 	} finally {
 		fixture.unload();
 	}
+});
+
+test("Catalog 按本地周历索引带星期名称的跨年日记", async (t) => {
+	t.after(await useRealObsidianMoment());
+	const { moment } = await import("obsidian");
+	const { CatalogIndexCoordinator } = await import("../src/services/CatalogIndexCoordinator");
+	const { DiaryMemoParser } = await import("../src/services/DiaryMemoParser");
+	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
+	const { InMemoryMemoCatalogStore } = await import("../src/services/MemoCatalogStore");
+	moment.locale("de");
+	const fixture = await createCoordinatorFixture([{ path: "Journal/2026-W53-Sonntag.md", content: "- 09:00 old memo", mtime: 10 }]);
+	const store = new InMemoryMemoCatalogStore();
+	const coordinator = new CatalogIndexCoordinator(fixture.app, new MemoCatalogService(store),
+		new DiaryMemoParser(async bytes => sha256(bytes)), async () => ({ folder: "Journal", format: "gggg-[W]ww-dddd" }),
+		{ now: () => 1_000, fullAuditIntervalMs: 10_000 });
+	try {
+		coordinator.start(fixture.owner);
+		await coordinator.initialize();
+		await coordinator.waitForIdle();
+		const page = await store.query({ limit: 10 });
+		assert.deepEqual(page.items.map(item => [item.content, item.logicalDate]), [["old memo", "2027-01-03"]]);
+	} finally { fixture.unload(); }
 });
 
 test("共享配置晚到只更新 coverage，不重读历史 Daily", async () => {

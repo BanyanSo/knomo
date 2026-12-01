@@ -329,7 +329,7 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 		}
 	}
 
-	async deleteFilePartition(sourcePath: string, signal?: AbortSignal): Promise<number> {
+	async deleteFilePartition(sourcePath: string, signal?: AbortSignal, canDelete?: () => boolean): Promise<number | null> {
 		await this.open();
 		signal?.throwIfAborted();
 		const generation = this.snapshotGeneration;
@@ -362,12 +362,17 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 			buoyKeysRequest,
 		]);
 		const currentRevision = revisionRecord?.value ?? 0;
-		if (file === undefined) {
-			await done;
-			return currentRevision;
-		}
 		try {
 			signal?.throwIfAborted();
+			// 分区读取期间宿主的路径或 Daily 范围可能已经变化。
+			if (canDelete?.() === false) {
+				await done;
+				return null;
+			}
+			if (file === undefined) {
+				await done;
+				return currentRevision;
+			}
 			transaction.objectStore(FILE_HEADERS_STORE).delete(sourcePath);
 			for (const key of observationKeys) observations.delete(key);
 			for (const key of postingKeys) postings.delete(key);

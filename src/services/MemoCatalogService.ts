@@ -68,10 +68,10 @@ export class MemoCatalogService {
 		return revision;
 	}
 
-	async deleteFile(sourcePath: string, signal?: AbortSignal): Promise<number> {
-		const revision = await this.store.deleteFilePartition(sourcePath, signal);
+	async deleteFile(sourcePath: string, signal?: AbortSignal, canDelete?: () => boolean): Promise<number | null> {
+		const revision = await this.store.deleteFilePartition(sourcePath, signal, canDelete);
 		signal?.throwIfAborted();
-		this.changed(sourcePath);
+		if (revision !== null) this.changed(sourcePath);
 		return revision;
 	}
 

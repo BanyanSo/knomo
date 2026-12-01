@@ -162,7 +162,8 @@ export default class KnomoPlugin extends Plugin {
 		});
 		const canProjectMonthly = () => !lowPriorityWorkQueue.signal.aborted && catalogInitialized
 			&& knomoCurrentConfigService.isMonthlyProjectionAllowed();
-		let catalogInitialization: Promise<void>;
+		let catalogInitialization = Promise.resolve();
+		let startupCatalogInitialization: Promise<void> | null = null;
 		const trackCatalogInventory = <T>(scope: string | null, operation: Promise<T>): Promise<T> => {
 			if (catalogInventoryScope !== scope) catalogInitialized = false;
 			catalogInventoryScope = scope;
@@ -186,7 +187,8 @@ export default class KnomoPlugin extends Plugin {
 		const refreshCatalogInventory = (scope = getDailyScope()): Promise<CatalogRefreshResult> => {
 			const previous = catalogInitialization;
 			return trackCatalogInventory(scope, (async () => {
-				await previous.catch(() => undefined);
+				// 首次清点由协调器合并。后续配置刷新继续按顺序处理。
+				if (previous !== startupCatalogInitialization) await previous.catch(() => undefined);
 				if (lowPriorityWorkQueue.signal.aborted) throw new Error("Catalog refresh cancelled.");
 				return this.catalogIndexCoordinator!.refreshLocalCatalog();
 			})());
@@ -702,6 +704,7 @@ export default class KnomoPlugin extends Plugin {
 		const configurationInitialization = knomoCurrentConfigService.initialize();
 		void startupBootstrapService.initialize(configurationInitialization).catch(() => undefined);
 		void trackCatalogInventory(getDailyScope(), this.catalogIndexCoordinator.initialize()).catch(() => undefined);
+		startupCatalogInitialization = catalogInitialization;
 		this.runtimeInitializationPromise = initializeCatalogRuntime({
 			initializeCatalog: () => catalogInitialization,
 			primeCatalog: async () => { await this.catalogReadService?.prime(); },

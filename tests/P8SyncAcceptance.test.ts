@@ -23,7 +23,7 @@ test("P8 两个独立本地 IDB：Daily 先到可操作，后到快照不影响�
 	b.deliverFrom(a, [daily]);
 	const cleanup: Array<() => void> = [];
 	async function device(vault: InstanceType<typeof InMemoryVault>, name: string) {
-		Object.assign(vault.app, { workspace: { activeLeaf: null, getActiveViewOfType: () => null, on: () => ({}),
+		Object.assign(vault.app, { workspace: { layoutReady: true, activeLeaf: null, getActiveViewOfType: () => null, on: () => ({}),
 			containerEl: { doc: { visibilityState: "visible" }, win: { setTimeout, clearTimeout } } },
 			metadataCache: { getFirstLinkpathDest: () => vault.app.vault.getAbstractFileByPath("Target.md"), getFileCache: () => null } });
 		Object.assign(vault.app.vault, { on: () => ({}), delete: async (file: TFile) => vault.remove(file.path) });

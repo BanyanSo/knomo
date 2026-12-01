@@ -15,6 +15,7 @@ let Daily: typeof import("../src/services/DailyNotesProvider").DailyNotesProvide
 let Indexed: typeof import("../src/services/IndexedDbMemoCatalogStore").IndexedDbMemoCatalogStore;
 let Memory: typeof import("../src/services/MemoCatalogStore").InMemoryMemoCatalogStore;
 let Coordinator: typeof import("../src/services/CatalogIndexCoordinator").CatalogIndexCoordinator;
+let initializeCatalogCoordinator: InstanceType<typeof Coordinator>["initialize"];
 let Current: typeof import("../src/services/KnomoCurrentConfigService").KnomoCurrentConfigService;
 let Monthly: typeof import("../src/services/MonthlyProjectionCoordinator").MonthlyProjectionCoordinator;
 let initializeMonthly: InstanceType<typeof Monthly>["initialize"];
@@ -30,6 +31,7 @@ before(async () => {
 	({ IndexedDbMemoCatalogStore: Indexed } = await import("../src/services/IndexedDbMemoCatalogStore"));
 	({ InMemoryMemoCatalogStore: Memory } = await import("../src/services/MemoCatalogStore"));
 	({ CatalogIndexCoordinator: Coordinator } = await import("../src/services/CatalogIndexCoordinator"));
+	initializeCatalogCoordinator = Coordinator.prototype.initialize;
 	({ KnomoCurrentConfigService: Current } = await import("../src/services/KnomoCurrentConfigService"));
 	({ MonthlyProjectionCoordinator: Monthly } = await import("../src/services/MonthlyProjectionCoordinator"));
 	initializeMonthly = Monthly.prototype.initialize;
@@ -406,8 +408,11 @@ function harness(t: TestContext, dailyState: "ready" | "disabled" | "unavailable
 			adapter: { read: async () => { throw new Error("Daily unavailable"); } },
 			getConfig: () => [], setConfig: async () => undefined },
 		metadataCache: { on: () => ({}) },
-		workspace: { containerEl: { win: { setTimeout, clearTimeout }, doc: { visibilityState: "visible", body: { removeClass() {}, findAll: () => [] } } },
-			on: () => ({}), getLeavesOfType: () => [], onLayoutReady: (callback: () => void) => layouts.push(callback) },
+		workspace: { layoutReady: false, containerEl: { win: { setTimeout, clearTimeout }, doc: { visibilityState: "visible", body: { removeClass() {}, findAll: () => [] } } },
+			on: () => ({}), getLeavesOfType: () => [], onLayoutReady: (callback: () => void) => {
+				if (app.workspace.layoutReady) callback();
+				else layouts.push(callback);
+			} },
 		...(dailyState === "unavailable" ? {} : { internalPlugins: { plugins: {
 			"daily-notes": { enabled: dailyState === "ready", instance: dailyState === "ready" ? { options: { folder: "Daily", format: "YYYY-MM-DD" } } : undefined },
 		} } }),
@@ -668,8 +673,55 @@ test("P2 Catalog inventory 失败不阻断独立配置和 Bootstrap 就绪", asy
 	assert.equal(h.calls.includes("monthly"), false);
 });
 
+test("布局前可打开视图、保存草稿并记录 Daily，首轮清点完成后才放行 Monthly 和 prime", { timeout: 5000 }, async t => {
+	const h = harness(t);
+	t.mock.method(Coordinator.prototype, "initialize", initializeCatalogCoordinator);
+	const { InMemoryVault } = await import("./helpers/InMemoryVault");
+	const { emptyComposerDraft, LocalComposerDraftStore } = await import("../src/ui/LocalComposerDraftStore");
+	const { CatalogReadService } = await import("../src/services/CatalogReadService");
+	const vault = new InMemoryVault();
+	const app = h.plugin.app;
+	Object.assign(app.vault, vault.app.vault);
+	const enumerate = t.mock.method(app.vault, "getMarkdownFiles");
+	const prime = t.mock.method(CatalogReadService.prototype, "prime", async () => undefined);
+	const monthlyStarted = deferred();
+	t.mock.method(Monthly.prototype, "initialize", async () => { monthlyStarted.resolve(); });
+	const state = new Map<string, unknown>();
+	Object.assign(app, { loadLocalStorage: (key: string) => state.get(key), saveLocalStorage: (key: string, value: unknown) => state.set(key, value) });
+	const leaf = { view: null, setViewState: t.mock.fn(async () => undefined) };
+	Object.assign(app.workspace, { getLeaf: () => leaf, revealLeaf: async () => undefined, setActiveLeaf: () => undefined, getActiveViewOfType: () => null });
+	const loading = h.plugin.onload(); h.release(); await loading;
+	const runtime = h.plugin as unknown as {
+		memoCommandService: MemoCommandService; catalogIndexCoordinator: InstanceType<typeof Coordinator>;
+		runtimeInitializationPromise: Promise<boolean>;
+	};
+	await h.plugin.activateView();
+	assert.deepEqual(leaf.setViewState.mock.calls[0]?.arguments, [{ type: "knomo-view", active: true }]);
+	const drafts = new LocalComposerDraftStore(app, () => assert.fail("draft persistence failed"));
+	const draft = emptyComposerDraft();
+	draft.active.content = "startup draft";
+	drafts.update(draft);
+	assert.equal(drafts.draft.active.content, "startup draft");
+	assert.equal(state.size, 1);
+	await h.getCurrent().initialize();
+	const record = runtime.memoCommandService.startCreate(drafts.draft.active.content);
+	await record.dailyCommitted;
+	assert.equal((await record.settled).localRefreshPending, false);
+	assert.ok(Object.values(vault.snapshot()).some(content => content.includes("startup draft")));
+	assert.equal(enumerate.mock.callCount(), 0);
+	assert.equal(prime.mock.callCount(), 0);
+	assert.equal(runtime.catalogIndexCoordinator.captureDefaultFeedInventory(), null);
+
+	h.layout();
+	assert.equal(await runtime.runtimeInitializationPromise, true);
+	await monthlyStarted.promise;
+	await runtime.catalogIndexCoordinator.waitForIdle();
+	assert.equal(prime.mock.callCount(), 1);
+	assert.ok(enumerate.mock.callCount() > 0);
+	assert.equal(runtime.catalogIndexCoordinator.captureDefaultFeedInventory()?.coverage, "full");
+});
+
 test("真实 Catalog 首次清单读取失败，窗口可见后的自动恢复启动 Monthly", { timeout: 5000 }, async t => {
-	const initialize = Coordinator.prototype.initialize;
 	const h = harness(t);
 	const { InMemoryVault } = await import("./helpers/InMemoryVault");
 	const vault = new InMemoryVault();
@@ -683,7 +735,7 @@ test("真实 Catalog 首次清单读取失败，窗口可见后的自动恢复�
 			if (++reads === 1) throw new Error("temporary inventory read failure");
 			return getConfig();
 		};
-		await initialize.call(this);
+		await initializeCatalogCoordinator.call(this);
 		firstInventory.resolve();
 	});
 	const doc = new EventTarget();
@@ -693,9 +745,9 @@ test("真实 Catalog 首次清单读取失败，窗口可见后的自动恢复�
 	t.mock.method(Monthly.prototype, "initialize", async () => { started.resolve(); });
 	const loading = h.plugin.onload(); h.release(); await loading;
 	const catalog = (h.plugin as unknown as { catalogIndexCoordinator: InstanceType<typeof Coordinator> }).catalogIndexCoordinator;
+	await h.getCurrent().initialize(); h.layout();
 	await firstInventory.promise;
 	assert.equal(catalog.getScanSnapshot().failedFileCount, 1);
-	await h.getCurrent().initialize(); h.layout();
 	assert.equal((h.plugin as unknown as { monthlyProjectionCoordinator: InstanceType<typeof Monthly> }).monthlyProjectionCoordinator.getProjectionState(), "stale");
 	Object.assign(container.doc, { visibilityState: "hidden" });
 	doc.dispatchEvent(new Event("visibilitychange"));

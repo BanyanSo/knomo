@@ -99,6 +99,7 @@ export class CatalogIndexCoordinator {
 	private readonly coverageByDate = new Map<string, { total: number; covered: number }>();
 	private readonly pendingDeletedPaths = new Set<string>();
 	private readonly scopePendingPaths = new Set<string>();
+	private readonly scopePendingFolders = new Set<string>();
 	private readonly pendingPeriodChecks = new Map<string, "verify-sources" | "source-readable">();
 	private readonly failedPaths = new Map<string, CatalogFailure>();
 	private readonly idleResolvers: Array<() => void> = [];
@@ -115,7 +116,7 @@ export class CatalogIndexCoordinator {
 	private inventoryStoreGeneration: string | null = null;
 	private feedInventoryVerified = false;
 	private feedInventoryVersion = 0;
-	private deletingPath = false;
+	private activeDeletion: { sourcePath: string; controller: AbortController } | null = null;
 	private publishingCommittedFiles = 0;
 	private recentProgressDate: string | null = null;
 	private publishedCoverage: CatalogCoverage | null = null;
@@ -128,6 +129,9 @@ export class CatalogIndexCoordinator {
 	private lastProgressAt = Number.NEGATIVE_INFINITY;
 	private fullAuditScheduled = false;
 	private opened = false;
+	private opening: Promise<void> | null = null;
+	private initialization: Promise<void> | null = null;
+	private releaseLayoutWait: (() => void) | null = null;
 	private stopped = false;
 	private paused = false;
 	private processing = false;
@@ -190,17 +194,48 @@ export class CatalogIndexCoordinator {
 		this.paused = this.app.workspace.containerEl.doc.visibilityState === "hidden";
 	}
 
-	async initialize(): Promise<void> {
-		if (!this.enabled || this.isStopped() || this.opened) {
-			return;
+	initialize(): Promise<void> {
+		if (this.initialization !== null) return this.initialization;
+		if (!this.enabled || this.isStopped() || this.opened) return Promise.resolve();
+		const opening = this.opening = this.catalogService.open().then(() => {
+			if (this.isStopped()) this.catalogService.close();
+			else this.opened = true;
+		});
+		this.initialization = this.initializeInventory(opening).finally(() => {
+			this.opening = null;
+			this.initialization = null;
+			this.scheduleDrain();
+			this.resolveIdleIfNeeded();
+		});
+		return this.initialization;
+	}
+
+	private async initializeInventory(opening: Promise<void>): Promise<void> {
+		await opening;
+		if (this.isStopped()) return;
+		// 等待宿主清单就绪时不占用 Catalog 和 Monthly 共享的后台队列。
+		await this.waitForLayoutReady();
+		while (!this.isStopped()) {
+			this.reconcileAgain = false;
+			await this.reconcileInventory();
+			if (!this.reconcileAgain) break;
 		}
-		await this.catalogService.open();
-		if (this.isStopped()) {
-			this.catalogService.close();
-			return;
-		}
-		this.opened = true;
-		await this.reconcileInventory();
+	}
+
+	private waitForLayoutReady(): Promise<void> {
+		if (this.app.workspace.layoutReady) return Promise.resolve();
+		return new Promise<void>(resolve => {
+			const signal = this.workQueue?.signal;
+			const finish = () => {
+				if (this.releaseLayoutWait !== finish) return;
+				this.releaseLayoutWait = null;
+				signal?.removeEventListener("abort", finish);
+				resolve();
+			};
+			this.releaseLayoutWait = finish;
+			signal?.addEventListener("abort", finish, { once: true });
+			this.app.workspace.onLayoutReady(finish);
+		});
 	}
 
 	hasInventoryFailure(): boolean {
@@ -235,7 +270,7 @@ export class CatalogIndexCoordinator {
 		if (!this.feedInventoryVerified || !this.inventoryScope || !this.isInventoryCurrent(this.inventorySignal)
 			|| this.reconcileAgain || this.reconcileQueued || this.reconcileTimer !== null
 			|| !this.isConfigurationComplete() || this.failedPaths.has("") || this.paused
-			|| this.deletingPath || this.pendingDeletedPaths.size > 0 || this.publishingCommittedFiles > 0
+			|| this.activeDeletion !== null || this.pendingDeletedPaths.size > 0 || this.publishingCommittedFiles > 0
 			|| !lifecycle.persistent || !lifecycle.writable || (lifecycle.state !== "ready" && lifecycle.state !== "rebuilding")
 			|| this.inventoryStoreGeneration !== store.getRuntimeGeneration()) return false;
 		return true;
@@ -252,6 +287,7 @@ export class CatalogIndexCoordinator {
 		if (this.activePath !== null) this.scopePendingPaths.add(this.activePath);
 		this.scopeController.abort(new Error("Catalog Daily scope changed."));
 		this.scopeController = new AbortController();
+		if (this.reconciling) this.reconcileAgain = true;
 		this.feedInventoryVerified = false;
 		this.feedInventoryVersion++;
 		this.recentProgressDate = null;
@@ -272,9 +308,9 @@ export class CatalogIndexCoordinator {
 
 	getScanSnapshot(): CatalogScanSnapshot {
 		const failedFileCount = this.failedPaths.size;
-		const hasWork = (this.enabled && !this.opened) || this.reconciling || this.reconcileQueued || this.reconcileTimer !== null
+		const hasWork = (this.enabled && !this.opened) || this.initialization !== null || this.reconciling || this.reconcileQueued || this.reconcileTimer !== null
 			|| this.drainCoveragePending || this.queue.length > 0 || this.activePath !== null
-			|| this.pendingDeletedPaths.size > 0 || this.deletingPath;
+			|| this.pendingDeletedPaths.size > 0 || this.activeDeletion !== null;
 		return {
 			state: this.isStopped() ? "idle" : this.hasInventoryFailure() ? "waiting-retry" : this.paused && hasWork ? "paused"
 				: hasWork ? "scanning" : failedFileCount > 0 ? "waiting-retry" : "idle",
@@ -284,6 +320,13 @@ export class CatalogIndexCoordinator {
 
 	async refreshPaths(paths: readonly string[]): Promise<void> {
 		if (!this.opened || this.isStopped()) throw new Error("Memo Catalog is not available.");
+		if (this.initialization !== null) {
+			const scope = this.scopeController.signal;
+			await this.initialization;
+			if (this.isStopped()) return;
+			scope.throwIfAborted();
+		}
+		if (this.inventoryScope === null) throw new Error("Memo Catalog Daily inventory is not available.");
 		const signal = this.inventorySignal;
 		signal.throwIfAborted();
 		const normalizedPaths = [...new Set(paths.map((path) => normalizePath(path)))];
@@ -293,8 +336,7 @@ export class CatalogIndexCoordinator {
 			this.pathResolvers.set(path, resolvers);
 		}));
 		for (const path of normalizedPaths) {
-			const abstractFile = this.app.vault.getAbstractFileByPath(path);
-			const entry = abstractFile instanceof TFile ? this.toInventoryEntry(abstractFile) : null;
+			const entry = this.getCurrentInventoryEntry(path);
 			if (entry === null) {
 				this.enqueueDeletedPath(path);
 			} else {
@@ -320,17 +362,16 @@ export class CatalogIndexCoordinator {
 		return { path, logicalDate, ...parsed };
 	}
 
-	private notifyPresentationSource(source: BeaconSource, revision: CatalogPathRevision, settings: string, signal: AbortSignal): void {
+	private notifyPresentationSource(source: BeaconSource, isCurrent: () => boolean): void {
 		queueMicrotask(() => {
-			if (this.isInventoryCurrent(signal) && settings === this.settingsFingerprint && this.isPathRevisionCurrent(source.path, revision)) {
-				this.onPresentationSource?.(source);
-			}
+			if (isCurrent()) this.onPresentationSource?.(source);
 		});
 	}
 
 	async replaceCommittedFile(input: MarkdownCatalogCommitInput): Promise<void> {
 		if (!this.opened || this.isStopped()) throw new Error("Memo Catalog is not available.");
-		const signal = this.inventorySignal;
+		const needsInitialConfig = this.dailyConfig === null;
+		const signal = needsInitialConfig ? this.scopeController.signal : this.inventorySignal;
 		signal.throwIfAborted();
 		const sourcePath = normalizePath(input.file.path);
 		const inventory: CatalogInventoryEntry = {
@@ -341,8 +382,18 @@ export class CatalogIndexCoordinator {
 		};
 		this.bumpPathGeneration(sourcePath);
 		const revision = { file: input.file, generation: this.getPathGeneration(sourcePath), mtime: input.file.stat.mtime, size: input.file.stat.size };
-		const settingsFingerprint = this.settingsFingerprint;
-		this.notifyPresentationSource({ path: sourcePath, logicalDate: input.logicalDate, ...input.parsed }, revision, settingsFingerprint, signal);
+		// 已落盘的记录可以直接发布分区，仍由正式清点确认库范围和覆盖。
+		const startupConfig = needsInitialConfig ? await this.getDailyConfig() : null;
+		const startupScope = startupConfig === null ? null : buildDailyInventoryScopeKey(startupConfig);
+		const settingsFingerprint = startupConfig === null ? this.settingsFingerprint : buildSettingsFingerprint(startupConfig);
+		if (startupConfig !== null) {
+			const date = parseDailyNoteDateFromPath(sourcePath, startupConfig);
+			if (date === null || formatDatePart(date) !== input.logicalDate) throw new Error("Daily scope changed before Catalog publication.");
+		}
+		const isCurrent = () => !this.isStopped() && !signal.aborted && this.isPathRevisionCurrent(sourcePath, revision)
+			&& (startupScope === null ? this.isInventoryCurrent(signal) && settingsFingerprint === this.settingsFingerprint
+				: this.isDailyScopeCurrent(startupScope));
+		this.notifyPresentationSource({ path: sourcePath, logicalDate: input.logicalDate, ...input.parsed }, isCurrent);
 		if (this.reconciling || this.reconcileQueued) this.reconcileAgain = true;
 		this.publishingCommittedFiles++;
 		this.feedInventoryVersion++;
@@ -360,7 +411,7 @@ export class CatalogIndexCoordinator {
 			}, {
 				sliceBudgetMs: Math.max(1, Math.min(8, this.sliceBudgetMs)), yieldControl: () => this.yieldToEventLoop(),
 				signal,
-				isCurrent: () => this.isInventoryCurrent(signal) && settingsFingerprint === this.settingsFingerprint && this.isPathRevisionCurrent(sourcePath, revision),
+				isCurrent,
 			});
 			if (this.isStopped()) throw new Error("Memo Catalog is not available.");
 			signal.throwIfAborted();
@@ -368,14 +419,16 @@ export class CatalogIndexCoordinator {
 				this.requeueCurrentPath(sourcePath);
 				throw new Error("Memo Catalog source changed during preparation.");
 			}
-			if (!this.isPathRevisionCurrent(sourcePath, revision)) {
+			if (!isCurrent()) {
 				this.requeueCurrentPath(sourcePath);
 				this.notifyDailyPeriodsChanged([inventory.logicalDate.slice(0, 7)]);
 				return;
 			}
-			this.upsertInventoryEntry(inventory);
-			this.setPathCovered(sourcePath, true);
-			this.failedPaths.delete(sourcePath);
+			if (this.dailyConfig !== null) {
+				this.upsertInventoryEntry(inventory);
+				this.setPathCovered(sourcePath, true);
+				this.failedPaths.delete(sourcePath);
+			}
 			if (this.canPublishCoverage(signal)) {
 				const coverage = this.buildCoverage();
 				await this.catalogService.getStore().setCoverage(coverage, signal);
@@ -430,10 +483,12 @@ export class CatalogIndexCoordinator {
 	}
 
 	async refreshLocalCatalog(): Promise<CatalogRefreshResult> {
+		const initializing = this.initialization;
+		if (!this.opened && this.opening !== null) await this.opening;
 		if (!this.opened || this.isStopped()) throw new Error("Memo Catalog is not available.");
 		const before = await this.catalogService.listFileHeaders();
 		if (this.isStopped()) throw new Error("Memo Catalog is not available.");
-		await this.reconcileInventory();
+		await (initializing ?? this.reconcileInventory());
 		await this.waitForIdle();
 		if (this.isStopped()) throw new Error("Memo Catalog is not available.");
 		const after = await this.catalogService.listFileHeaders();
@@ -445,15 +500,9 @@ export class CatalogIndexCoordinator {
 			return;
 		}
 		if (event !== "confirmed-modify") this.onSourceEvent?.(file.path, "change");
-		if (event === "create" && this.app.workspace.layoutReady === false) {
-			const path = normalizePath(file.path);
-			// 已收到删除事件的路径确实发生了变化，同文件头也须核验重建后的正文。
-			if (!this.pendingDeletedPaths.has(path)) {
-				this.reconcileStartupCreate(file, path);
-				return;
-			}
-		}
-		if (this.deferEventDuringScopeChange(file.path)) return;
+		// 布局前 Obsidian 会回放已有文件的 create。真实的删除和改名另行记录。
+		if (event === "create" && !this.app.workspace.layoutReady) return;
+		if (this.deferEventBeforeInventory(file)) return;
 		const entry = this.toInventoryEntry(file);
 		if (entry === null) return;
 		if (this.reconciling || this.reconcileQueued) this.reconcileAgain = true;
@@ -464,20 +513,10 @@ export class CatalogIndexCoordinator {
 		this.scheduleDrain();
 	}
 
-	private reconcileStartupCreate(file: TFile, sourcePath: string): void {
-		// 布局前宿主会回放已有文件的 create。新到达的文件由清单核对索引文件头。
-		if (!this.inventorySignal.aborted && this.dailyConfig !== null) {
-			const known = this.inventoryByPath.get(sourcePath);
-			if (known?.mtime === file.stat.mtime && known.size === file.stat.size) return;
-			if (!this.matchesDailyPath(sourcePath)) return;
-		}
-		if (this.processing || this.reconciling || this.reconcileQueued) this.reconcileAgain = true;
-		else this.scheduleReconcile();
-	}
-
 	private handleFileRenamed(file: unknown, oldPath: string): void {
-		if (file instanceof TFile || file instanceof TFolder) this.onSourceEvent?.(oldPath, "rename", file.path);
-		if (this.deferEventDuringScopeChange(oldPath, file instanceof TFile ? file.path : undefined)) return;
+		if (this.isStopped() || !(file instanceof TFile || file instanceof TFolder)) return;
+		this.onSourceEvent?.(oldPath, "rename", file.path);
+		if (this.deferEventBeforeInventory(file, oldPath)) return;
 		const normalizedOldPath = normalizePath(oldPath);
 		if (file instanceof TFolder) {
 			if (this.reconciling || this.reconcileQueued) this.reconcileAgain = true;
@@ -491,7 +530,7 @@ export class CatalogIndexCoordinator {
 			if (this.reconciling || this.reconcileQueued) this.reconcileAgain = true;
 			this.enqueueDeletedPath(normalizedOldPath);
 		}
-		if (!(file instanceof TFile) || file.extension !== "md") {
+		if (file.extension !== "md") {
 			this.scheduleDrain();
 			return;
 		}
@@ -509,15 +548,13 @@ export class CatalogIndexCoordinator {
 	}
 
 	private handleFileDeleted(file: unknown): void {
-		if (file instanceof TFile || file instanceof TFolder) this.onSourceEvent?.(file.path, "delete");
-		if (this.deferEventDuringScopeChange(file instanceof TFile ? file.path : undefined)) return;
+		if (this.isStopped() || !(file instanceof TFile || file instanceof TFolder)) return;
+		this.onSourceEvent?.(file.path, "delete");
+		if (this.deferEventBeforeInventory(file)) return;
 		if (file instanceof TFolder) {
 			if (this.reconciling || this.reconcileQueued) this.reconcileAgain = true;
 			this.enqueueDeletedFolderPaths(normalizePath(file.path));
 			this.scheduleDrain();
-			return;
-		}
-		if (!(file instanceof TFile)) {
 			return;
 		}
 		const sourcePath = normalizePath(file.path);
@@ -527,11 +564,15 @@ export class CatalogIndexCoordinator {
 		this.scheduleDrain();
 	}
 
-	private deferEventDuringScopeChange(...paths: Array<string | undefined>): boolean {
-		if (!this.inventorySignal.aborted) return false;
-		// 新范围的清单可能已经取样，期间的文件事件须留给下一轮发现。
-		for (const path of paths) {
-			if (path?.toLowerCase().endsWith(".md")) this.scopePendingPaths.add(normalizePath(path));
+	private deferEventBeforeInventory(file: TFile | TFolder, oldPath?: string): boolean {
+		if (this.dailyConfig !== null && !this.inventorySignal.aborted) return false;
+		// 首次清点和范围切换都保留真实变动，同文件头也要重新核验正文。
+		if (file instanceof TFolder) {
+			this.scopePendingFolders.add(normalizePath(file.path));
+			if (oldPath !== undefined) this.scopePendingFolders.add(normalizePath(oldPath));
+		} else {
+			if (file.extension === "md") this.scopePendingPaths.add(normalizePath(file.path));
+			if (oldPath?.toLowerCase().endsWith(".md")) this.scopePendingPaths.add(normalizePath(oldPath));
 		}
 		if (this.reconciling) this.reconcileAgain = true;
 		return true;
@@ -548,7 +589,9 @@ export class CatalogIndexCoordinator {
 	}
 
 	private scheduleReconcile(delay = 0): void {
-		if (!this.enabled || this.isStopped() || !this.opened) {
+		if (!this.enabled || this.isStopped() || !this.opened) return;
+		if (this.initialization !== null) {
+			if (this.reconciling) this.reconcileAgain = true;
 			return;
 		}
 		const win = this.app.workspace.containerEl.win;
@@ -562,7 +605,7 @@ export class CatalogIndexCoordinator {
 	}
 
 	private async reconcileInventory(): Promise<void> {
-		if (!this.opened || this.isStopped()) {
+		if (!this.opened || this.isStopped() || !this.app.workspace.layoutReady) {
 			return;
 		}
 		if (this.processing || this.reconciling || this.reconcileQueued) {
@@ -595,7 +638,6 @@ export class CatalogIndexCoordinator {
 			if (signal.aborted || this.isStopped()) return;
 			const dailyScope = buildDailyInventoryScopeKey(dailyConfig);
 			const runtime = this.createCooperativeRuntime(signal);
-			const inventoryBeforeLayout = !this.app.workspace.layoutReady;
 			const inventory = await collectDailyInventory(this.app, dailyConfig, runtime);
 			if (signal.aborted || this.isStopped()) return;
 			const yieldController = new CooperativeYieldController(runtime);
@@ -607,9 +649,9 @@ export class CatalogIndexCoordinator {
 					if (signal.aborted || this.isStopped()) return;
 				}
 			}
-			if (!this.isDailyScopeCurrent(dailyScope) || signal.aborted || this.isStopped()) return;
+			if (!this.isDailyScopeCurrent(dailyScope) || signal.aborted || this.isStopped() || this.reconcileAgain) return;
 			await this.dailyInventory?.replaceCooperatively(inventory, dailyScope, runtime, signal);
-			if (signal.aborted || this.isStopped()) return;
+			if (signal.aborted || this.isStopped() || this.reconcileAgain) return;
 			this.inventoryByPath = nextInventoryByPath;
 			this.dailyConfig = dailyConfig;
 			this.inventoryScope = dailyScope;
@@ -638,25 +680,27 @@ export class CatalogIndexCoordinator {
 				for (const storedFile of storedFiles) {
 					if (signal.aborted || this.isStopped()) return;
 					if (!this.inventoryByPath.has(storedFile.sourcePath)
-						&& await this.deleteCatalogPathIfAbsent(storedFile.sourcePath, signal)) {
+						&& !this.pendingDeletedPaths.has(storedFile.sourcePath)
+						&& await this.deleteCatalogPathIfAbsent(storedFile.sourcePath, signal, storeGeneration)) {
 						changedPeriods.add(storedFile.logicalDate.slice(0, 7));
+						storedByPath.delete(storedFile.sourcePath);
 					}
 					if (yieldController.shouldYield()) await yieldController.yieldNow();
 				}
-				for (const deletedPath of this.pendingDeletedPaths) {
+				for (const deletedPath of [...this.pendingDeletedPaths]) {
 					if (signal.aborted || this.isStopped()) return;
+					if (!this.pendingDeletedPaths.delete(deletedPath)) continue;
 					const stored = storedByPath.get(deletedPath);
-					const deleted = await this.deleteCatalogPathIfAbsent(deletedPath, signal);
-					if (deleted && stored !== undefined) changedPeriods.add(stored.logicalDate.slice(0, 7));
-					storedByPath.delete(deletedPath);
+					if (await this.deleteCatalogPathIfAbsent(deletedPath, signal, storeGeneration)) {
+						if (stored !== undefined) changedPeriods.add(stored.logicalDate.slice(0, 7));
+						storedByPath.delete(deletedPath);
+					}
 					if (yieldController.shouldYield()) await yieldController.yieldNow();
 				}
-				if (signal.aborted || this.isStopped()) return;
-				this.pendingDeletedPaths.clear();
 			} finally {
 				// 后续分区删除失败时，已提交的月份仍需要更新。
 				if (!this.suppressScannedPeriodChanges && this.isInventoryCurrent(signal)) {
-					this.notifyDailyPeriodsChanged([...changedPeriods], inventoryBeforeLayout ? "verify-sources" : "changed");
+					this.notifyDailyPeriodsChanged([...changedPeriods]);
 				}
 			}
 
@@ -676,7 +720,8 @@ export class CatalogIndexCoordinator {
 			this.coveredPaths.clear();
 			for (const entry of inventory) {
 				const stored = storedByPath.get(entry.sourcePath);
-				if (!this.scopePendingPaths.has(entry.sourcePath) && !this.failedPaths.has(entry.sourcePath)
+				if (!this.scopePendingPaths.has(entry.sourcePath) && !isInAnyFolder(entry.sourcePath, this.scopePendingFolders)
+					&& !this.failedPaths.has(entry.sourcePath)
 					&& isCurrentFileRecord(stored, entry, this.settingsFingerprint)) {
 					this.coveredPaths.add(entry.sourcePath);
 				} else {
@@ -718,6 +763,7 @@ export class CatalogIndexCoordinator {
 			}
 			this.queue = queue;
 			this.scopePendingPaths.clear();
+			this.scopePendingFolders.clear();
 			this.inventoryStoreGeneration = storeGeneration;
 			this.fullAuditScheduled = resumingFullAudit || startingFullAudit;
 			this.checkpointStartedAt = checkpointCompatible ? checkpoint.startedAt : this.now();
@@ -727,13 +773,14 @@ export class CatalogIndexCoordinator {
 			for (const path of this.failedPaths.keys()) {
 				if (!this.inventoryByPath.has(path)) this.failedPaths.delete(path);
 			}
+			if (this.reconcileAgain) return;
 			this.feedInventoryVerified = true;
 			await this.saveProgress(true, true, signal);
-			if (signal.aborted || this.isStopped()) return;
+			if (signal.aborted || this.isStopped() || this.reconcileAgain) return;
 			if (this.queue.length === 0) {
 				await this.finishScan(signal);
 			}
-			if (this.isInventoryCurrent(signal)) this.onInventoryReconciled?.(dailyScope);
+			if (this.isInventoryCurrent(signal) && !this.reconcileAgain) this.onInventoryReconciled?.(dailyScope);
 		} catch (error) {
 			if (signal.aborted || this.isStopped()) return;
 			this.feedInventoryVerified = false;
@@ -755,7 +802,7 @@ export class CatalogIndexCoordinator {
 			this.reconciling = false;
 			this.scheduleDrain();
 			this.closeStoreWhenSafe();
-			if (this.reconcileAgain) {
+			if (this.reconcileAgain && this.initialization === null) {
 				this.reconcileAgain = false;
 				this.scheduleReconcile(0);
 			}
@@ -764,7 +811,8 @@ export class CatalogIndexCoordinator {
 	}
 
 	private scheduleDrain(): void {
-		if (this.isStopped() || this.inventorySignal.aborted || this.paused || this.processing || this.reconciling || this.drainQueued || this.drainTimer !== null
+		if (this.isStopped() || this.initialization !== null || this.inventoryScope === null || this.inventorySignal.aborted
+			|| this.paused || this.processing || this.reconciling || this.drainQueued || this.drainTimer !== null
 			|| (this.queue.length === 0 && this.pendingDeletedPaths.size === 0)) {
 			return;
 		}
@@ -792,7 +840,7 @@ export class CatalogIndexCoordinator {
 				const deletedPath = this.pendingDeletedPaths.values().next().value;
 				if (deletedPath !== undefined) {
 					this.pendingDeletedPaths.delete(deletedPath);
-					await this.deleteCatalogPathIfAbsent(deletedPath, signal);
+					await this.deleteCatalogPathIfAbsent(deletedPath, signal, this.inventoryStoreGeneration);
 					if (signal.aborted || this.isStopped()) return;
 					this.failedPaths.delete(deletedPath);
 					if (!this.queue.includes(deletedPath)) this.resolvePath(deletedPath);
@@ -820,7 +868,7 @@ export class CatalogIndexCoordinator {
 				&& (this.queue.length > 0 || this.pendingDeletedPaths.size > 0)
 				&& monotonicNow() - sliceStartedAt < this.sliceBudgetMs);
 			if (!this.isStopped()) await this.saveProgress(this.paused);
-			if (!this.isStopped() && this.queue.length === 0 && this.pendingDeletedPaths.size === 0) {
+			if (!this.isStopped() && this.feedInventoryVerified && this.queue.length === 0 && this.pendingDeletedPaths.size === 0) {
 				await this.finishScan(signal);
 			}
 		} finally {
@@ -845,15 +893,10 @@ export class CatalogIndexCoordinator {
 		if (signal.aborted || this.isStopped()) return;
 		const inventory = this.inventoryByPath.get(sourcePath);
 		const abstractFile = this.app.vault.getAbstractFileByPath(sourcePath);
-		if (inventory === undefined || !(abstractFile instanceof TFile)) {
-			if (inventory !== undefined) {
-				// 缺少删除事件时，旧分区可能仍在主库。先暂停展示，再由清单核对处理。
-				this.feedInventoryVerified = false;
-				this.reconcileAgain = true;
-			}
-			await this.deleteCatalogPathIfAbsent(sourcePath, signal);
-			if (signal.aborted || this.isStopped()) return;
-			this.removeInventoryEntry(sourcePath);
+		if (inventory === undefined || !(abstractFile instanceof TFile) || abstractFile.extension !== "md") {
+			// 缺少删除事件时，让重新取样判定旧分区归属。
+			this.feedInventoryVerified = false;
+			this.reconcileAgain = true;
 			return;
 		}
 		const revision: CatalogPathRevision = {
@@ -883,7 +926,9 @@ export class CatalogIndexCoordinator {
 				yieldControl: () => this.yieldToEventLoop(),
 			});
 			if (signal.aborted || this.isStopped()) return;
-			this.notifyPresentationSource({ path: sourcePath, logicalDate: inventory.logicalDate, ...parsed }, revision, settingsFingerprint, signal);
+			const isCurrent = () => this.isInventoryCurrent(signal) && settingsFingerprint === this.settingsFingerprint
+				&& this.isPathRevisionCurrent(sourcePath, revision);
+			this.notifyPresentationSource({ path: sourcePath, logicalDate: inventory.logicalDate, ...parsed }, isCurrent);
 			await this.runPathSerial(sourcePath, async () => {
 				if (signal.aborted || this.isStopped()) return;
 				if (!this.isPathRevisionCurrent(sourcePath, revision)) {
@@ -923,7 +968,7 @@ export class CatalogIndexCoordinator {
 					}, {
 						sliceBudgetMs: Math.max(1, Math.min(8, this.sliceBudgetMs)), yieldControl: () => this.yieldToEventLoop(),
 						signal,
-						isCurrent: () => this.isInventoryCurrent(signal) && settingsFingerprint === this.settingsFingerprint && this.isPathRevisionCurrent(sourcePath, revision),
+						isCurrent,
 					});
 					if (signal.aborted || this.isStopped()) return;
 					if (catalogRevision === null) {
@@ -1033,7 +1078,7 @@ export class CatalogIndexCoordinator {
 	}
 
 	private canPublishCoverage(signal: AbortSignal): boolean {
-		if (!this.isInventoryCurrent(signal)) return false;
+		if (this.inventoryScope === null || !this.isInventoryCurrent(signal)) return false;
 		const store = this.catalogService.getStore();
 		// 主库重连以后，旧存储的扫描计数不能替代当前清单核验。
 		return !store.getLifecycle().persistent || this.inventoryStoreGeneration === store.getRuntimeGeneration();
@@ -1310,10 +1355,11 @@ export class CatalogIndexCoordinator {
 	}
 
 	private requeueCurrentPath(sourcePath: string): void {
-		const abstractFile = this.app.vault.getAbstractFileByPath(sourcePath);
-		const entry = abstractFile instanceof TFile && abstractFile.extension === "md"
-			? this.toInventoryEntry(abstractFile)
-			: null;
+		if (this.dailyConfig === null) {
+			this.scopePendingPaths.add(sourcePath);
+			return;
+		}
+		const entry = this.getCurrentInventoryEntry(sourcePath);
 		if (entry === null) {
 			this.enqueueDeletedPath(sourcePath);
 			return;
@@ -1322,6 +1368,13 @@ export class CatalogIndexCoordinator {
 		this.upsertInventoryEntry(entry);
 		this.setPathCovered(sourcePath, false);
 		this.enqueuePath(sourcePath);
+	}
+
+	private getCurrentInventoryEntry(sourcePath: string): CatalogInventoryEntry | null {
+		const abstractFile = this.app.vault.getAbstractFileByPath(sourcePath);
+		return abstractFile instanceof TFile && abstractFile.extension === "md" && normalizePath(abstractFile.path) === sourcePath
+			? this.toInventoryEntry(abstractFile)
+			: null;
 	}
 
 	private isPathRevisionCurrent(sourcePath: string, revision: CatalogPathRevision): boolean {
@@ -1339,17 +1392,35 @@ export class CatalogIndexCoordinator {
 
 	private bumpPathGeneration(sourcePath: string): void {
 		this.pathGenerations.set(sourcePath, this.getPathGeneration(sourcePath) + 1);
+		if (this.activeDeletion?.sourcePath === sourcePath) this.activeDeletion.controller.abort();
 	}
 
-	private deleteCatalogPathIfAbsent(sourcePath: string, signal: AbortSignal): Promise<boolean> {
+	private deleteCatalogPathIfAbsent(sourcePath: string, signal: AbortSignal, storeGeneration: string | null): Promise<boolean> {
 		return this.runPathSerial(sourcePath, async () => {
 			if (!this.isInventoryCurrent(signal) || this.inventoryByPath.has(sourcePath)) return false;
-			this.deletingPath = true;
+			const store = this.catalogService.getStore();
+			const generation = this.getPathGeneration(sourcePath);
+			const canDelete = () => this.isInventoryCurrent(signal) && store.getRuntimeGeneration() === storeGeneration
+				&& this.getPathGeneration(sourcePath) === generation && !this.inventoryByPath.has(sourcePath)
+				&& this.getCurrentInventoryEntry(sourcePath) === null;
+			if (!canDelete()) {
+				this.recheckRetainedPath(sourcePath, signal);
+				return false;
+			}
+			const controller = new AbortController();
+			const cancel = () => controller.abort(signal.reason);
+			signal.addEventListener("abort", cancel, { once: true });
+			this.activeDeletion = { sourcePath, controller };
 			this.feedInventoryVersion++;
 			try {
-				await this.catalogService.deleteFile(sourcePath, signal);
-				return true;
+				if (await this.catalogService.deleteFile(sourcePath, controller.signal, canDelete) !== null) return true;
+				this.recheckRetainedPath(sourcePath, signal);
+				return false;
 			} catch (error) {
+				if (controller.signal.aborted && this.isInventoryCurrent(signal)) {
+					this.recheckRetainedPath(sourcePath, signal);
+					return false;
+				}
 				if (this.isInventoryCurrent(signal)) {
 					// 待删除集合已出队。失败时直到重新核对清单与文件头才允许展示。
 					this.feedInventoryVerified = false;
@@ -1362,9 +1433,23 @@ export class CatalogIndexCoordinator {
 				}
 				throw error;
 			} finally {
-				this.deletingPath = false;
+				signal.removeEventListener("abort", cancel);
+				this.activeDeletion = null;
 			}
 		});
+	}
+
+	private recheckRetainedPath(sourcePath: string, signal: AbortSignal): void {
+		if (!this.isInventoryCurrent(signal) || this.inventoryByPath.has(sourcePath)) return;
+		const entry = this.getCurrentInventoryEntry(sourcePath);
+		if (entry === null) {
+			this.reconcileAgain = true;
+			return;
+		}
+		this.pendingDeletedPaths.delete(sourcePath);
+		this.upsertInventoryEntry(entry);
+		this.setPathCovered(sourcePath, false);
+		this.enqueuePath(sourcePath);
 	}
 
 	private async runPathSerial<T>(sourcePath: string, action: () => Promise<T>): Promise<T> {
@@ -1422,6 +1507,7 @@ export class CatalogIndexCoordinator {
 	private stop(): void {
 		if (this.stopped) return;
 		this.stopped = true;
+		this.releaseLayoutWait?.();
 		this.scopeController.abort(new Error("Catalog indexing stopped."));
 		const win = this.app.workspace.containerEl.win;
 		for (const timer of [this.drainTimer, this.reconcileTimer, this.auditTimer]) {
@@ -1441,6 +1527,7 @@ export class CatalogIndexCoordinator {
 		this.queue = [];
 		this.pendingDeletedPaths.clear();
 		this.scopePendingPaths.clear();
+		this.scopePendingFolders.clear();
 		this.pendingPeriodChecks.clear();
 		for (const path of this.pathResolvers.keys()) this.resolvePath(path);
 		this.closeWhenIdle = this.opened;
@@ -1454,7 +1541,7 @@ export class CatalogIndexCoordinator {
 
 	private isIdle(): boolean {
 		return this.queue.length === 0 && this.pendingDeletedPaths.size === 0
-			&& !this.processing && !this.reconciling && !this.reconcileQueued
+			&& this.initialization === null && !this.processing && !this.reconciling && !this.reconcileQueued
 			&& this.pathSerialTails.size === 0
 			&& !this.drainQueued && this.drainTimer === null && this.reconcileTimer === null;
 	}
@@ -1554,6 +1641,13 @@ function isCurrentFileRecord(
 		&& record.size === inventory.size
 		&& record.parserVersion === CATALOG_PARSER_VERSION
 		&& record.settingsFingerprint === settingsFingerprint;
+}
+
+function isInAnyFolder(sourcePath: string, folders: ReadonlySet<string>): boolean {
+	for (const folder of folders) {
+		if (sourcePath.startsWith(`${folder}/`)) return true;
+	}
+	return false;
 }
 
 function sortPathsNewestFirst(

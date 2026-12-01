@@ -25,6 +25,9 @@ export class DailyNotesProvider {
 	private cachedConfig: DailyNotesConfig | null = null;
 	private configSource: "runtime" | "file" | null = null;
 	private loadGeneration = 0;
+	private revision = 0;
+
+	getRevision(): number { return this.revision; }
 	private readonly listeners = new Set<() => void>();
 
 	constructor(private readonly app: App) {}
@@ -38,7 +41,10 @@ export class DailyNotesProvider {
 		const changed = JSON.stringify(config) !== JSON.stringify(this.cachedConfig);
 		this.cachedConfig = config;
 		this.configSource = config === null ? null : source;
-		if (changed) for (const listener of this.listeners) listener();
+		if (changed) {
+			this.revision++;
+			for (const listener of this.listeners) listener();
+		}
 	}
 
 	getConfig(): DailyNotesConfig | null {

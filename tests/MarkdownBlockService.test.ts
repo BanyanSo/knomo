@@ -64,6 +64,7 @@ test("daily note creation returns existing file without applying template", asyn
 		{
 			vault: {
 				getAbstractFileByPath: (path: string) => path === existingFile.path ? existingFile : null,
+				read: async () => "- 09:00 existing Daily",
 				create: async () => {
 					createCalls += 1;
 					throw new Error("should not create");

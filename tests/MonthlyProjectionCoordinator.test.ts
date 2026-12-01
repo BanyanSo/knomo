@@ -434,7 +434,7 @@ test("晚补齐八个 Catalog 分区只核验一次已收敛的月份，后续�
 	} finally { cleanups.forEach(cleanup => cleanup()); }
 });
 
-test("Catalog 批量清理第二份分区失败时，已提交删除的月份仍自动更新", async () => {
+test("已确认的 Daily 清单独立于 Catalog 分区清理失败，两个旧月份都自动更新", async () => {
 	const july = "Daily/2026-07-01.md";
 	const august = "Daily/2026-08-01.md";
 	const julyArchive = "Memos/2026-07.md";
@@ -466,11 +466,11 @@ test("Catalog 批量清理第二份分区失败时，已提交删除的月份仍
 		assert.equal(result.failed, 1);
 		assert.match(result.errors[0] ?? "", /second partition deletion failed/u);
 		assert.ok(await store.getFile(august));
-		assert.deepEqual(notices, [{ periods: ["2026-07"], change: "changed" }]);
+		assert.deepEqual(notices, [{ periods: ["2026-08", "2026-07"], change: "changed" }]);
 		await runScheduledMonthly(h);
 		assert.ok(f.replica.read(julyArchive)?.includes("knomo:monthly-archive"));
 		assert.doesNotMatch(f.replica.read(julyArchive)!, /July removed/u);
-		assert.equal(f.replica.read(MONTHLY_PATH), augustBefore);
+		assert.doesNotMatch(f.replica.read(MONTHLY_PATH)!, /August removed/u);
 	} finally { stop(); h.stop(); }
 });
 
@@ -747,7 +747,7 @@ test("配置在 Monthly 构建中变化即拒绝旧任务提交，包括同目�
 		return result;
 	};
 	const result = await fixture.coordinator.rebuildPeriod("2026-08");
-	assert.equal(result.failed, 1);
+	assert.deepEqual(result, { projected: 0, failed: 0 });
 	assert.equal(fixture.replica.read(MONTHLY_PATH), null);
 	assert.equal((await fixture.coordinator.rebuildPeriod("2026-08")).projected, 1);
 });
@@ -1705,3 +1705,41 @@ function assertString(value: string | undefined): string {
 	assert.equal(typeof value, "string");
 	return value ?? "";
 }
+
+test("同一范围失联又恢复时，重启尚未完成的启动历史核验", async () => {
+	const { buildDailyInventoryScopeKey } = await import("../src/services/DailyInventoryIndex");
+	const scope = buildDailyInventoryScopeKey({ folder: "Daily", format: "YYYY-MM-DD" });
+	const inventory = new DailyInventoryIndex();
+	const july = "Daily/2026-07-01.md", june = "Daily/2026-06-01.md";
+	const f = createFixture({
+		[july]: "- 09:00 July\n",
+		[june]: "- 09:00 missed June\n",
+		"Memos/2026-07.md": "<!-- knomo:monthly-archive -->\nprevious\n",
+	}, () => inventory.hasScope(scope), { dailyInventory: inventory });
+	const entries = f.replica.app.vault.getMarkdownFiles().filter(file => file.path.startsWith("Daily/")).map(file => ({
+		sourcePath: file.path, logicalDate: file.basename, mtime: file.stat.mtime, size: file.stat.size,
+	}));
+	inventory.replace(entries, scope);
+	const reading = deferred(), release = deferred();
+	const read = f.replica.app.vault.readBinary;
+	let block = true;
+	f.replica.app.vault.readBinary = async file => {
+		if (block && file.path === "Memos/2026-07.md") {
+			block = false;
+			reading.resolve();
+			await release.promise;
+		}
+		return read(file);
+	};
+	const starting = f.coordinator.initialize();
+	await reading.promise;
+	inventory.invalidate();
+	// 先让旧读取观察到失联；启动可能正常结束，但历史月份仍有待处理。
+	release.resolve();
+	await starting;
+	inventory.replace(entries, scope);
+	await f.coordinator.resumeConfirmedInventory();
+	await f.coordinator.run(true);
+	assert.match(f.replica.read("Memos/2026-06.md") ?? "", /missed June/u);
+	assert.equal(f.coordinator.getProjectionState(), "ready");
+});

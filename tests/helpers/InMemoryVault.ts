@@ -16,7 +16,10 @@ export class InMemoryVault {
 				return file instanceof TFile ? file.stat : null;
 			},
 		};
+		const root = Object.assign(new TFolder(), { path: "/", children: [] as TAbstractFile[] });
+		this.files.set("", root);
 		const vault = {
+			getRoot: () => root,
 			configDir: ".obsidian",
 			adapter,
 			getFiles: () => [...this.files.values()].filter((file): file is TFile => file instanceof TFile),
@@ -65,7 +68,7 @@ export class InMemoryVault {
 	}
 
 	remove(path: string): void {
-		const parent = this.files.get(path.slice(0, path.lastIndexOf("/")));
+		const parent = this.files.get(path.slice(0, Math.max(0, path.lastIndexOf("/"))));
 		if (parent instanceof TFolder) parent.children = parent.children.filter((child) => child.path !== path);
 		this.files.delete(path);
 		this.contents.delete(path);
@@ -118,8 +121,7 @@ export class InMemoryVault {
 
 	private addToParent(path: string, child: TAbstractFile): void {
 		const separator = path.lastIndexOf("/");
-		if (separator < 0) return;
-		const parent = this.files.get(path.slice(0, separator));
+		const parent = this.files.get(path.slice(0, Math.max(0, separator)));
 		if (parent instanceof TFolder && !parent.children.includes(child)) parent.children.push(child);
 	}
 }

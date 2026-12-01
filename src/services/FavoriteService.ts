@@ -178,7 +178,8 @@ export class FavoriteService {
 		}), selection));
 	}
 
-	sourceChanged(path: string, kind: "change" | "delete" | "rename", newPath?: string): void {
+	sourceChanged(path: string, kind: "change" | "delete" | "rename", newPath?: string,
+		getMovedFile?: (target: string) => object | null): void {
 		if (this.closed) return;
 		this.isCurrent();
 		const affected = new Set([...this.byPath.keys(), ...Array.from(this.pending.values(), handle => handle.sourcePath)]
@@ -189,7 +190,7 @@ export class FavoriteService {
 				const old = previous?.path ?? item.sourcePath;
 				if (!within(old, path)) continue;
 				const destination = newPath + old.slice(path.length);
-				const file = this.options.getFileIdentity(destination);
+				const file = getMovedFile?.(destination) ?? this.options.getFileIdentity(destination);
 				if (file && (!previous || previous.file === file)) {
 					this.transfers.set(item.favoriteId, { ...previous, path: destination, file });
 					affected.add(item.sourcePath);

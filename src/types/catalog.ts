@@ -295,6 +295,8 @@ export interface CatalogFileRevisionBatch<TObservation extends MemoObservation =
 }
 
 export interface CatalogInventoryEntry {
+	// 路径暂未通过 Vault 清点，保留旧分区及所属月份。
+	unconfirmed?: true;
 	sourcePath: string;
 	logicalDate: string;
 	mtime: number;

@@ -25,6 +25,7 @@ import {
 	MONTHLY_PROJECTION_CHECKPOINT_META_KEY,
 	MonthlyProjectionCoordinator,
 } from "./services/MonthlyProjectionCoordinator";
+import { hasKnomoMonthlyArchiveMarker } from "./services/MonthlyProjection";
 import { MonthlyProjectionInputBuilder } from "./services/MonthlyProjectionInputBuilder";
 import { IndexedDbMemoCatalogStore } from "./services/IndexedDbMemoCatalogStore";
 import { KnomoCurrentConfigService } from "./services/KnomoCurrentConfigService";
@@ -59,7 +60,7 @@ import { createKnomoQuickCommands, KnomoQuickCommandController } from "./ui/Knom
 import { createKnomoProtocolHandler } from "./ui/KnomoProtocolHandler";
 import type { CatalogCoverage, CatalogRefreshResult } from "./types/catalog";
 import { formatDatePart } from "./utils/date";
-import { parseDailyNoteDateFromPath } from "./utils/dailyNotes";
+import { normalizeDailyFolder, parseDailyNoteDateFromPath } from "./utils/dailyNotes";
 
 const OPEN_VIEWS_REFRESH_DEBOUNCE_MS = 150;
 const FAVORITES_STARTUP_WORK_PRIORITY = 30;
@@ -161,6 +162,7 @@ export default class KnomoPlugin extends Plugin {
 			},
 		});
 		const canProjectMonthly = () => !lowPriorityWorkQueue.signal.aborted && catalogInitialized
+			&& this.catalogIndexCoordinator?.isDailyInventoryConfirmed() === true
 			&& knomoCurrentConfigService.isMonthlyProjectionAllowed();
 		let catalogInitialization = Promise.resolve();
 		let startupCatalogInitialization: Promise<void> | null = null;
@@ -171,12 +173,12 @@ export default class KnomoPlugin extends Plugin {
 				&& !lowPriorityWorkQueue.signal.aborted;
 			const tracked = operation.then(result => {
 				if (isCurrent()) {
-					if (this.catalogIndexCoordinator!.hasInventoryFailure()) invalidateCatalogInventory();
+					if (!this.catalogIndexCoordinator!.isDailyInventoryConfirmed()) invalidateCatalogInventory();
 					else if (scope !== null) acceptCatalogInventory(scope);
 				}
 				return result;
 			}, error => {
-				if (isCurrent()) invalidateCatalogInventory();
+				if (isCurrent() && (!catalogInitialized || !this.catalogIndexCoordinator!.isDailyInventoryConfirmed())) invalidateCatalogInventory();
 				throw error;
 			});
 			const completion = catalogInitialization = tracked.then(() => undefined);
@@ -204,12 +206,14 @@ export default class KnomoPlugin extends Plugin {
 			return tracked;
 		};
 		const initializeMonthly = async () => {
-			// 配置通知可能排入新的 inventory，旧尝试完成不能提前放行 Monthly。
-			let inventory: Promise<void>;
-			do {
-				inventory = catalogInitialization;
-				await inventory.catch(() => undefined);
-			} while (inventory !== catalogInitialization);
+			// 已确认清单可以直接交给 Monthly；Catalog 后续补分区独立进行。
+			if (!canProjectMonthly()) {
+				let inventory: Promise<void>;
+				do {
+					inventory = catalogInitialization;
+					await inventory.catch(() => undefined);
+				} while (inventory !== catalogInitialization);
+			}
 			if (!canProjectMonthly()) return;
 			if (monthlyInitialization === null) {
 				monthlyInitialization = trackMonthlyConfiguration(getMonthlyConfigurationKey(), this.monthlyProjectionCoordinator!.initialize()).catch(error => {
@@ -273,6 +277,12 @@ export default class KnomoPlugin extends Plugin {
 				getDailyConfig: () => Promise.resolve(getEffectiveDailyConfig()),
 				getSettings: getEffectiveMonthlySettings,
 				dailyInventory,
+				requestDailyInventory: () => this.catalogIndexCoordinator!.refreshDailyInventory(),
+				isGeneratedDailyPath: path => {
+					const config = { ...getEffectiveDailyConfig(), template: undefined };
+					const date = parseDailyNoteDateFromPath(path, config);
+					return date !== null && dailyNoteService.getDailyNotePathForDateWithConfig(date, config) === path;
+				},
 			},
 		);
 		let monthlyProjectionFailureVisible = false;
@@ -282,10 +292,6 @@ export default class KnomoPlugin extends Plugin {
 				inputBuilder: projectionInputBuilder,
 				selfWriteTracker,
 				checkpointStore: this.memoCatalogService.getStore(),
-				listCatalogPeriods: () => {
-					if (this.catalogReadService === null) throw new Error("Catalog read service is not available.");
-					return this.catalogReadService.listMonthlyProjectionPeriods();
-				},
 				isProjectionAllowed: canProjectMonthly,
 				workQueue: lowPriorityWorkQueue,
 				onStateChanged: () => {
@@ -310,15 +316,17 @@ export default class KnomoPlugin extends Plugin {
 					this.beaconService?.observeSource(source);
 					this.favoriteService?.observeSource(source);
 				},
-				onSourceEvent: (path, kind, newPath) => {
-					this.beaconService?.sourceChanged(path, kind, newPath);
-					this.favoriteService?.sourceChanged(path, kind, newPath);
+				onSourceEvent: (path, kind, newPath, getMovedFile) => {
+					this.beaconService?.sourceChanged(path, kind, newPath, getMovedFile);
+					this.favoriteService?.sourceChanged(path, kind, newPath, getMovedFile);
 				},
 				isConfigurationComplete: () => dailyNotesProvider.getConfig() !== null,
 				isDailyScopeCurrent: scope => getDailyScope() === scope,
 				onProgress: (coverage, scan, feedBoundary) => this.updateOpenViewCatalogProgress(coverage, scan, feedBoundary),
 				onInventoryReconciled: scope => {
-					if (acceptCatalogInventory(scope)) {
+					const recovered = acceptCatalogInventory(scope);
+					void this.monthlyProjectionCoordinator?.resumeConfirmedInventory(scope);
+					if (recovered) {
 						void configurationInitialization.catch(() => undefined)
 							.then(refreshMonthlyConfiguration).catch(() => settingTab?.refreshAttentionIfVisible());
 					}
@@ -330,7 +338,6 @@ export default class KnomoPlugin extends Plugin {
 					void this.queueRefreshOpenViews().catch(error => logContinuationFailure("view", "catalog-settled", error));
 					void this.beaconService?.refreshIfNeeded();
 					await this.catalogReadService?.relations.refreshState();
-					await this.monthlyProjectionCoordinator?.handleCatalogSettled();
 					settingTab?.refreshAttentionIfVisible();
 				},
 				dailyInventory,
@@ -338,7 +345,13 @@ export default class KnomoPlugin extends Plugin {
 			},
 		);
 
-		const dailyWriteGateway = new DailyMemoWriteGateway(this.app, diaryMemoParser, { cancellationSignal: lowPriorityWorkQueue.signal });
+		const dailyWriteGateway = new DailyMemoWriteGateway(this.app, diaryMemoParser, {
+			cancellationSignal: lowPriorityWorkQueue.signal,
+			getScopeRevision: () => {
+				dailyNotesProvider.getConfig();
+				return dailyNotesProvider.getRevision();
+			},
+		});
 		const canPresentDailyChange = (change: DailyMemoPresentationChange) => {
 			if (lowPriorityWorkQueue.signal.aborted) return false;
 			const date = parseDailyNoteDateFromPath(change.sourcePath, getEffectiveDailyConfig());
@@ -410,9 +423,27 @@ export default class KnomoPlugin extends Plugin {
 			},
 			getLogicalDateForPath,
 			getOriginalDailyFile: async (path, logicalDate) => {
-				const date = parseDailyNoteDateFromPath(path, getEffectiveDailyConfig());
+				const config = getEffectiveDailyConfig();
+				const scope = buildDailyInventoryScopeKey(config);
+				const date = parseDailyNoteDateFromPath(path, config);
+				if (date === null || formatDatePart(date) !== logicalDate) return null;
+				const folder = normalizeDailyFolder(config.folder);
+				if (folder !== "" && !(this.app.vault.getAbstractFileByPath(folder) instanceof TFolder)) throw new Error("Daily directory unavailable: " + folder);
+				const revision = dailyNotesProvider.getRevision();
 				const file = this.app.vault.getAbstractFileByPath(path);
-				return date !== null && formatDatePart(date) === logicalDate && file instanceof TFile ? file : null;
+				if (!(file instanceof TFile)) {
+					if (file === null && (await this.app.vault.adapter.exists(path) || this.app.vault.getAbstractFileByPath(path) !== null
+						|| getDailyScope() !== scope || dailyNotesProvider.getRevision() !== revision)) {
+						throw new Error("Original Daily is not yet confirmed: " + path);
+					}
+					return null;
+				}
+				const { mtime, size } = file.stat;
+				const content = await this.app.vault.read(file);
+				if (getDailyScope() !== scope || dailyNotesProvider.getRevision() !== revision
+					|| file.path !== path || this.app.vault.getAbstractFileByPath(path) !== file
+					|| file.stat.mtime !== mtime || file.stat.size !== size) throw new Error("Original Daily changed during restore: " + path);
+				return hasKnomoMonthlyArchiveMarker(content) ? null : file;
 			},
 			getDailyFileForDate: (date) => dailyNoteService.getOrCreateDailyNoteForDateWithConfig(parseLogicalDate(date), getEffectiveDailyConfig()),
 			updateCatalogPartition: (input) => this.updateCommittedCatalogPartition(input),
@@ -454,6 +485,10 @@ export default class KnomoPlugin extends Plugin {
 		this.catalogReadService = this.memoCommandService.getReadService();
 		const runDailyMutation = this.memoCommandService.runDailyMutation.bind(this.memoCommandService);
 		const dailyAnchors = {
+			getFileIdentity: (path: string) => {
+				const file = this.app.vault.getAbstractFileByPath(path);
+				return file instanceof TFile ? file : null;
+			},
 			readSource: async (path: string) => {
 				// 灯标只依赖 Daily 范围和可读设置，不等待 Monthly 配置核验。
 				if (lowPriorityWorkQueue.signal.aborted || this.settingsService.getLoadStatus() !== "ready") throw new BeaconSourceUnavailableError();
@@ -483,10 +518,6 @@ export default class KnomoPlugin extends Plugin {
 				const configuration = dailyNotesProvider.getConfig();
 				const date = configuration ? parseDailyNoteDateFromPath(path, configuration) : null;
 				return date === null ? null : formatDatePart(date);
-			},
-			getFileIdentity: path => {
-				const file = this.app.vault.getAbstractFileByPath(path);
-				return file instanceof TFile ? file : null;
 			},
 		}, runDailyMutation);
 		this.register(() => this.favoriteService?.dispose());
@@ -555,7 +586,7 @@ export default class KnomoPlugin extends Plugin {
 				const dailyRefresh = dailyScopeChanged ? refreshCatalogInventory(nextDailyScope).catch(() => undefined) : null;
 				if (knomoCurrentConfigService.getStatus() !== "ready") await knomoCurrentConfigService.initialize();
 				if (lowPriorityWorkQueue.signal.aborted) return;
-				// 标题、模板和 Monthly 输出规则不参与 Daily 范围键。
+				// 写入标题和 Monthly 输出规则不参与 Daily 范围键。
 				const scope = getDailyScope();
 				if (dailyRefresh !== null) {
 					await dailyRefresh;

@@ -140,6 +140,13 @@ export function hasKnomoMonthlyArchiveMarker(content: string): boolean {
 	return extractLeadingMonthlyArchiveMarker(content) !== null;
 }
 
+export function hasMonthlyArchiveMarkerInBytes(bytes: Uint8Array): boolean {
+	const decoder = new TextDecoder();
+	const prefix = decoder.decode(bytes.subarray(0, 256), { stream: bytes.length > 256 }).trimStart();
+	if (prefix.length > 0 && !prefix.startsWith("<")) return false;
+	return hasKnomoMonthlyArchiveMarker(bytes.length <= 256 ? prefix : new TextDecoder().decode(bytes));
+}
+
 export function extractLegacyMonthlyArchiveMarker(content: string): string | null {
 	const marker = extractLeadingMonthlyArchiveMarker(content);
 	return marker !== null && marker.trim() !== MONTHLY_ARCHIVE_COMMENT ? marker : null;

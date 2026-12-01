@@ -2,6 +2,7 @@ import { MarkdownView, normalizePath, TFile } from "obsidian";
 import type { App, Editor } from "obsidian";
 
 import type { DiaryMemoParseResult, DiaryMemoParseRuntime } from "./DiaryMemoParser";
+import { hasKnomoMonthlyArchiveMarker } from "./MonthlyProjection";
 import { DiaryMemoParser } from "./DiaryMemoParser";
 
 export type DailyWriteMode = "active_editor" | "vault_process";
@@ -19,6 +20,8 @@ export interface DailyWritePrepareInput {
 
 export interface PreparedDailyWrite {
 	readonly sourcePath: string;
+	readonly scopeRevision?: number;
+	readonly verifyDiskOwnership: boolean;
 	validateTarget?: DailyWritePrepareInput["validateTarget"];
 	requireDiskMatch?: boolean;
 	file: TFile;
@@ -40,6 +43,7 @@ export interface DailyWriteResult {
 
 export interface DailyMemoWriteGatewayOptions {
 	cancellationSignal?: AbortSignal;
+	getScopeRevision?: () => number;
 	sliceBudgetMs?: number;
 	maxLinesPerSlice?: number;
 	yieldControl?: () => Promise<void>;
@@ -61,7 +65,7 @@ export class DailyMemoWriteGateway {
 
 	async prepare(input: DailyWritePrepareInput): Promise<PreparedDailyWrite> {
 		const sourcePath = normalizePath(input.file.path);
-		const target = { ...input, sourcePath };
+		const target = { ...input, sourcePath, scopeRevision: this.options.getScopeRevision?.() };
 		this.assertTarget(target);
 		const editor = this.getActiveEditor(input.file);
 		const mode: DailyWriteMode = editor === null ? "vault_process" : "active_editor";
@@ -70,6 +74,7 @@ export class DailyMemoWriteGateway {
 			throw new StaleDailyWriteError(input.file.path);
 		}
 		this.assertTarget(target);
+		if (hasKnomoMonthlyArchiveMarker(beforeContent)) throw new StaleDailyWriteError(input.file.path);
 		const before = await this.parse(sourcePath, input.logicalDate, beforeContent);
 		if (input.expectedRevision !== null && input.expectedRevision !== before.sourceRevision) {
 			throw new StaleDailyWriteError(input.file.path);
@@ -80,6 +85,8 @@ export class DailyMemoWriteGateway {
 		this.assertTarget(target);
 		return {
 			sourcePath,
+			scopeRevision: target.scopeRevision,
+			verifyDiskOwnership: input.expectedRevision !== null || input.requireDiskMatch === true,
 			validateTarget: input.validateTarget,
 			requireDiskMatch: input.requireDiskMatch,
 			file: input.file,
@@ -97,8 +104,12 @@ export class DailyMemoWriteGateway {
 	async commit(prepared: PreparedDailyWrite): Promise<DailyWriteResult> {
 		this.assertTarget(prepared);
 		if (prepared.mode === "active_editor") {
-			if (prepared.requireDiskMatch && await this.app.vault.read(prepared.file) !== prepared.beforeContent) {
-				throw new StaleDailyWriteError(prepared.file.path);
+			// 新建入口已核对目标归属；已有记录和 Trash 在编辑器提交前再次确认磁盘。
+			if (prepared.verifyDiskOwnership) {
+				const disk = await this.app.vault.read(prepared.file);
+				if (hasKnomoMonthlyArchiveMarker(disk) || (prepared.requireDiskMatch && disk !== prepared.beforeContent)) {
+					throw new StaleDailyWriteError(prepared.file.path);
+				}
 			}
 			const editor = prepared.editor;
 			if (editor === null || this.getActiveEditor(prepared.file) !== editor) {
@@ -143,10 +154,10 @@ export class DailyMemoWriteGateway {
 		return afterContent;
 	}
 
-	private assertTarget(target: Pick<PreparedDailyWrite, "file" | "sourcePath" | "logicalDate" | "validateTarget">): void {
+	private assertTarget(target: Pick<PreparedDailyWrite, "file" | "sourcePath" | "logicalDate" | "validateTarget" | "scopeRevision">): void {
 		this.assertActive();
 		// TFile 会随重命名改变 path；同文和同路径均不能替代准备时选定的文件对象。
-		if (normalizePath(target.file.path) !== target.sourcePath
+		if (this.options.getScopeRevision?.() !== target.scopeRevision || normalizePath(target.file.path) !== target.sourcePath
 			|| this.app.vault.getAbstractFileByPath(target.sourcePath) !== target.file) {
 			throw new StaleDailyWriteError(target.sourcePath);
 		}

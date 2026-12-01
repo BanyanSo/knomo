@@ -38,6 +38,7 @@ test("active Daily writes through one editor transaction", async () => {
 		workspace: { getActiveViewOfType: () => view },
 		vault: {
 			getAbstractFileByPath: () => file,
+			read: async () => "## Memos\n- 09:00 before\n",
 			cachedRead: async () => "stale vault bytes",
 			process: async () => {
 				processCalls += 1;
@@ -103,7 +104,7 @@ test("expected revision and late editor changes reject stale Daily writes", asyn
 	const view = { file, editor } as unknown as MarkdownView;
 	const app = {
 		workspace: { getActiveViewOfType: () => view },
-		vault: { getAbstractFileByPath: () => file, cachedRead: async () => "", process: async () => "" },
+		vault: { getAbstractFileByPath: () => file, read: async () => "", cachedRead: async () => "", process: async () => "" },
 	} as unknown as App;
 	const gateway = makeGateway(app);
 

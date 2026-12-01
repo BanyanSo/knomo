@@ -81,7 +81,7 @@ export interface MemoCatalogStore {
 	getMeta<T>(key: string): Promise<T | null>;
 	setMeta<T>(key: string, value: T, signal?: AbortSignal): Promise<void>;
 	deleteMeta(key: string, signal?: AbortSignal): Promise<void>;
-	clear(preserveMetaKeys?: readonly string[]): Promise<void>;
+	clear(preserveMetaKeys?: readonly string[], signal?: AbortSignal, isCurrent?: () => boolean): Promise<void>;
 }
 
 export function toCatalogFileHeader(file: CatalogFileHeader): CatalogFileHeader {
@@ -410,7 +410,9 @@ export class InMemoryMemoCatalogStore implements MemoCatalogStore {
 		this.metadata.delete(key);
 	}
 
-	async clear(preserveMetaKeys: readonly string[] = []): Promise<void> {
+	async clear(preserveMetaKeys: readonly string[] = [], signal?: AbortSignal, isCurrent = () => true): Promise<void> {
+		signal?.throwIfAborted();
+		if (!isCurrent()) throw new Error("Catalog rebuild expired.");
 		this.snapshotGeneration++;
 		this.fileChanges.clear();
 		const preservedMeta = new Map<string, unknown>();
@@ -633,8 +635,8 @@ export class FallbackMemoCatalogStore implements MemoCatalogStore {
 	getMeta<T>(key: string): Promise<T | null> { return this.run((store) => store.getMeta<T>(key)); }
 	setMeta<T>(key: string, value: T, signal?: AbortSignal): Promise<void> { return this.run(store => store.setMeta(key, value, signal), signal); }
 	deleteMeta(key: string, signal?: AbortSignal): Promise<void> { return this.run(store => store.deleteMeta(key, signal), signal); }
-	clear(preserveMetaKeys?: readonly string[]): Promise<void> {
-		return this.run((store) => store.clear(preserveMetaKeys));
+	clear(preserveMetaKeys?: readonly string[], signal?: AbortSignal, isCurrent?: () => boolean): Promise<void> {
+		return this.run((store) => store.clear(preserveMetaKeys, signal, isCurrent));
 	}
 
 	private async run<T>(operation: (store: MemoCatalogStore) => Promise<T>, signal?: AbortSignal): Promise<T> {

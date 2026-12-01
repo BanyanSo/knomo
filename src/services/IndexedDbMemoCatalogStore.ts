@@ -953,16 +953,21 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 		await done;
 	}
 
-	async clear(preserveMetaKeys: readonly string[] = []): Promise<void> {
+	async clear(preserveMetaKeys: readonly string[] = [], signal?: AbortSignal, isCurrent = () => true): Promise<void> {
+		signal?.throwIfAborted();
+		if (!isCurrent()) throw new Error("Catalog rebuild expired.");
 		this.cancelQueries();
 		this.snapshotGeneration++;
 		this.fileChanges.clear();
 		await this.open();
+		signal?.throwIfAborted();
+		if (!isCurrent()) throw new Error("Catalog rebuild expired.");
 		const transaction = this.getDatabase().transaction(
 			[FILES_STORE, FILE_HEADERS_STORE, OBSERVATIONS_STORE, POSTINGS_STORE, TIME_BUOYS_STORE, AGGREGATES_STORE, META_STORE],
 			"readwrite",
 		);
-		const done = waitForTransaction(transaction);
+		const done = waitForTransaction(transaction, signal);
+		void done.catch(() => undefined);
 		const metaStore = transaction.objectStore(META_STORE);
 		const revisionRequest = requestResult(metaStore.get(CATALOG_REVISION_META)) as
 			Promise<CatalogMetaRecord<number> | undefined>;
@@ -970,6 +975,11 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 			requestResult(metaStore.get(key)) as Promise<CatalogMetaRecord<unknown> | undefined>);
 		const revisionRecord = await revisionRequest;
 		const preservedRecords = await Promise.all(preservedRequests);
+		if (signal?.aborted || !isCurrent()) {
+			try { transaction.abort(); } catch { /* 事务取消可能已由信号处理。 */ }
+			await done;
+			throw new Error("Catalog rebuild expired.");
+		}
 		for (const storeName of [FILES_STORE, FILE_HEADERS_STORE, OBSERVATIONS_STORE, POSTINGS_STORE, TIME_BUOYS_STORE, AGGREGATES_STORE, META_STORE]) {
 			transaction.objectStore(storeName).clear();
 		}

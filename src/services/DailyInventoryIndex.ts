@@ -1,5 +1,6 @@
 import { normalizePath } from "obsidian";
 
+import { DAILY_PATH_RULE_VERSION, getDailyPathRules, normalizeDailyFolder, normalizeDailyTemplatePath } from "../utils/dailyNotes";
 import type { CatalogInventoryEntry } from "../types/catalog";
 import type { DailyNotesConfig } from "./DailyNoteService";
 import { CooperativeYieldController } from "./CooperativeTask";
@@ -10,11 +11,21 @@ export class DailyInventoryIndex {
 	private byPath = new Map<string, CatalogInventoryEntry>();
 	private pathsByPeriod = new Map<string, Set<string>>();
 	private scopeKey: string | null = null;
+	private revision = 0;
+	private confirmed = false;
+
+	invalidate(): void {
+		this.confirmed = false;
+		this.revision++;
+	}
+
+	getRevision(): number { return this.revision; }
 
 	replace(entries: readonly CatalogInventoryEntry[], scopeKey: string): void {
 		this.clearEntries();
 		for (const entry of entries) this.upsertEntry(entry);
 		this.scopeKey = scopeKey;
+		this.confirmed = true;
 	}
 
 	async replaceCooperatively(
@@ -22,7 +33,8 @@ export class DailyInventoryIndex {
 		scopeKey: string,
 		runtime: CooperativeTaskRuntime,
 		signal?: AbortSignal,
-	): Promise<void> {
+		isCurrent: () => boolean = () => true,
+	): Promise<boolean> {
 		const next = new DailyInventoryIndex();
 		const yieldController = new CooperativeYieldController(runtime);
 		for (const entry of entries) {
@@ -30,9 +42,12 @@ export class DailyInventoryIndex {
 			if (yieldController.shouldYield()) await yieldController.yieldNow();
 		}
 		signal?.throwIfAborted();
+		if (!isCurrent()) return false;
 		this.byPath = next.byPath;
 		this.pathsByPeriod = next.pathsByPeriod;
 		this.scopeKey = scopeKey;
+		this.confirmed = true;
+		return true;
 	}
 
 	upsert(entry: CatalogInventoryEntry): void {
@@ -70,7 +85,7 @@ export class DailyInventoryIndex {
 	}
 
 	hasScope(scopeKey: string): boolean {
-		return this.scopeKey === scopeKey;
+		return this.confirmed && this.scopeKey === scopeKey;
 	}
 
 	private clearEntries(): void {
@@ -90,7 +105,9 @@ export class DailyInventoryIndex {
 
 export function buildDailyInventoryScopeKey(config: DailyNotesConfig): string {
 	return JSON.stringify({
-		folder: normalizePath(config.folder ?? ""),
-		format: config.format,
+		folder: normalizeDailyFolder(config.folder),
+		rules: getDailyPathRules(config.format),
+		template: normalizeDailyTemplatePath(config.template),
+		version: DAILY_PATH_RULE_VERSION,
 	});
 }

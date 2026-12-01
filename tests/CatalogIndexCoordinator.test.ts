@@ -1432,6 +1432,7 @@ test("首次清点作废后等待新范围，仍在 Vault 的旧 Daily 分区可
 		fixture.finishLayout();
 		await entered.promise;
 		folder = "Other";
+		fixture.addFolder("Other");
 		coordinator.invalidateDailyScope();
 		release.resolve();
 		await initializing;
@@ -2467,7 +2468,8 @@ async function createCoordinatorFixture(
 	entries: Array<{ path: string; content: string; mtime: number }>,
 	hideAfterFirstRead = false,
 ) {
-	const { TFile } = await import("obsidian");
+	const { TFile, TFolder } = await import("obsidian");
+	type TAbstractFile = import("obsidian").TAbstractFile;
 	const registeredVaultEvents: string[] = [];
 	const vaultListeners = new Map<string, Array<(...args: unknown[]) => void>>();
 	const cleanupCallbacks: Array<() => void> = [];
@@ -2485,6 +2487,24 @@ async function createCoordinatorFixture(
 		stat: { mtime: entry.mtime, size: Buffer.byteLength(entry.content) },
 	}));
 	const contentByPath = new Map(entries.map((entry) => [entry.path, Buffer.from(entry.content, "utf8")]));
+	const folders = new Map<string, InstanceType<typeof TFolder>>();
+	const ensureFolder = (path: string): InstanceType<typeof TFolder> => {
+		const known = folders.get(path);
+		if (known) return known;
+		const folder = Object.assign(new TFolder(), { path: path || "/", children: [] as TAbstractFile[] });
+		folders.set(path, folder);
+		return folder;
+	};
+	const syncFolders = () => {
+		const parent = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
+		for (const file of files) for (let path = parent(file.path); path !== ""; path = parent(path)) ensureFolder(path);
+		for (const folder of folders.values()) folder.children = [];
+		for (const [path, folder] of folders) if (path !== "") ensureFolder(parent(path)).children.push(folder);
+		for (const file of files) ensureFolder(parent(file.path)).children.push(file);
+	};
+	ensureFolder("");
+	ensureFolder("Journal");
+	syncFolders();
 	const app = {
 		vault: {
 			on: (name: string, callback: (...args: unknown[]) => void) => {
@@ -2494,11 +2514,13 @@ async function createCoordinatorFixture(
 				vaultListeners.set(name, listeners);
 				return {};
 			},
+			getRoot: () => ensureFolder(""),
 			getMarkdownFiles: () => {
+				syncFolders();
 				inventoryReads += 1;
 				return files;
 			},
-			getAbstractFileByPath: (path: string) => files.find((file) => file.path === path) ?? null,
+			getAbstractFileByPath: (path: string) => files.find((file) => file.path === path) ?? folders.get(path) ?? null,
 			readBinary: async (file: { path: string }) => {
 				reads += 1;
 				if (hideAfterFirstRead && reads === 1) {
@@ -2510,7 +2532,7 @@ async function createCoordinatorFixture(
 				const bytes = contentByPath.get(file.path) ?? Buffer.alloc(0);
 				return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
 			},
-			adapter: { getName: () => "test" },
+			adapter: { getName: () => "test", exists: async (path: string) => contentByPath.has(path) },
 			getName: () => "test-vault",
 			configDir: ".obsidian",
 		},
@@ -2563,6 +2585,8 @@ async function createCoordinatorFixture(
 			doc.visibilityState = state;
 			domListeners.get("visibilitychange")?.();
 		},
+		removeFolder: (path: string) => folders.delete(path),
+		addFolder: ensureFolder,
 		file: (path: string) => files.find((file) => file.path === path) ?? null,
 		emitVaultEvent: (name: string, ...args: unknown[]) => {
 			for (const listener of vaultListeners.get(name) ?? []) listener(...args);
@@ -2575,11 +2599,13 @@ async function createCoordinatorFixture(
 			}
 			file.stat = { ctime: mtime, mtime, size: Buffer.byteLength(content) };
 			contentByPath.set(path, Buffer.from(content, "utf8"));
+			syncFolders();
 		},
 		removeFile: (path: string) => {
 			const index = files.findIndex((file) => file.path === path);
 			if (index !== -1) files.splice(index, 1);
 			contentByPath.delete(path);
+			syncFolders();
 		},
 		renameFile: (oldPath: string, newPath: string, mtime: number) => {
 			const file = files.find((item) => item.path === oldPath);
@@ -2593,6 +2619,7 @@ async function createCoordinatorFixture(
 			file.stat = { ctime: mtime, mtime, size: content.byteLength };
 			contentByPath.delete(oldPath);
 			contentByPath.set(newPath, content);
+			syncFolders();
 		},
 		failRead: (path: string) => { failedReads.add(path); },
 		blockRead: (path: string) => {
@@ -2695,4 +2722,131 @@ test("旧解析版本重建任务与前缀锚点，未编辑 Daily 的后续 war
 		await thirdCoordinator.waitForIdle();
 		assert.equal(third.readCount(), 0);
 	} finally { third.unload(); }
+});
+
+test("暂不可用或布局就绪后部分可见的 Daily 保留旧分区，恢复为空目录才清理", { timeout: 5000 }, async t => {
+	await ensureObsidianStub();
+	const { CatalogIndexCoordinator } = await import("../src/services/CatalogIndexCoordinator");
+	const { DailyInventoryIndex, buildDailyInventoryScopeKey } = await import("../src/services/DailyInventoryIndex");
+	const { DiaryMemoParser } = await import("../src/services/DiaryMemoParser");
+	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
+	const { InMemoryMemoCatalogStore } = await import("../src/services/MemoCatalogStore");
+	const fixture = await createCoordinatorFixture([{ path: "Journal/Archive/2026-11-21.md", content: "- 09:00 kept", mtime: 1 }]);
+	const path = "Journal/Archive/2026-11-21.md";
+	const config = { folder: "Journal", format: "YYYY-MM-DD" };
+	const store = new InMemoryMemoCatalogStore();
+	const index = new DailyInventoryIndex();
+	const catalog = new MemoCatalogService(store);
+	const coordinator = new CatalogIndexCoordinator(fixture.app, catalog, new DiaryMemoParser(), async () => config, { dailyInventory: index });
+	try {
+		coordinator.start(fixture.owner); await coordinator.initialize(); await coordinator.waitForIdle();
+		const app: App = fixture.app;
+		const enumerate = t.mock.method(app.vault, "getMarkdownFiles", () => []);
+		await coordinator.refreshLocalCatalog();
+		assert.equal(index.hasScope(buildDailyInventoryScopeKey(config)), true);
+		assert.equal(index.get(path)?.unconfirmed, true);
+		assert.ok(await store.getFile(path));
+		assert.equal(coordinator.captureDefaultFeedInventory(), null);
+		await assert.rejects(coordinator.rebuildLocalCatalog());
+		assert.ok(await store.getFile(path));
+		enumerate.mock.restore();
+
+		fixture.removeFile(path);
+		const disk = t.mock.method(app.vault.adapter, "exists", async (candidate: string) => candidate === path);
+		await coordinator.refreshLocalCatalog();
+		assert.ok(await store.getFile(path));
+		assert.equal(index.hasScope(buildDailyInventoryScopeKey(config)), true);
+		assert.equal(index.get(path)?.unconfirmed, true);
+		disk.mock.restore();
+		fixture.removeFolder("Journal/Archive");
+		const root = app.vault.getAbstractFileByPath("Journal");
+		fixture.removeFolder("Journal");
+		fixture.emitVaultEvent("delete", root);
+		await coordinator.waitForIdle();
+		await assert.rejects(coordinator.refreshPaths([path]));
+		assert.ok(await store.getFile(path));
+		assert.deepEqual(index.listPeriod("2026-11").map(entry => entry.sourcePath), [path]);
+
+		const restored = fixture.addFolder("Journal");
+		fixture.emitVaultEvent("create", restored);
+		await coordinator.waitForIdle();
+		assert.equal(index.hasScope(buildDailyInventoryScopeKey(config)), true);
+		assert.deepEqual(await store.listFileHeaders(), []);
+		assert.deepEqual(index.listPeriods(), []);
+	} finally { fixture.unload(); }
+});
+
+test("父目录一次跨月改名后原路径退出，新路径和月份同时发布", { timeout: 5000 }, async () => {
+	await ensureObsidianStub();
+	const { CatalogIndexCoordinator } = await import("../src/services/CatalogIndexCoordinator");
+	const { DailyInventoryIndex } = await import("../src/services/DailyInventoryIndex");
+	const { DiaryMemoParser } = await import("../src/services/DiaryMemoParser");
+	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
+	const { InMemoryMemoCatalogStore } = await import("../src/services/MemoCatalogStore");
+	const oldFolder = "Journal/2026/10", newFolder = "Journal/2026/11";
+	const before = oldFolder + "/21.md", after = newFolder + "/21.md";
+	const fixture = await createCoordinatorFixture([{ path: before, content: "- 09:00 moved", mtime: 1 }]);
+	const store = new InMemoryMemoCatalogStore();
+	const index = new DailyInventoryIndex();
+	const changes: string[][] = [];
+	const coordinator = new CatalogIndexCoordinator(fixture.app, new MemoCatalogService(store), new DiaryMemoParser(),
+		async () => ({ folder: "Journal", format: "YYYY/MM/DD" }), {
+			dailyInventory: index,
+			onDailyPeriodsChanged: (periods, kind) => {
+				if (kind === "changed") {
+					assert.deepEqual(index.listPeriods(), ["2026-11"]);
+					changes.push([...periods].sort());
+				}
+			},
+		});
+	try {
+		coordinator.start(fixture.owner); await coordinator.initialize(); await coordinator.waitForIdle();
+		fixture.renameFile(before, after, 2);
+		fixture.removeFolder(oldFolder);
+		const app: App = fixture.app;
+		app.vault.getMarkdownFiles();
+		const scans = fixture.inventoryCount();
+		fixture.emitVaultEvent("rename", app.vault.getAbstractFileByPath(newFolder), oldFolder);
+		await coordinator.waitForIdle();
+		assert.equal(fixture.inventoryCount(), scans);
+		assert.deepEqual(changes, [["2026-10", "2026-11"]]);
+		assert.deepEqual((await store.listFileHeaders()).map(header => [header.sourcePath, header.logicalDate]), [[after, "2026-11-21"]]);
+	} finally { fixture.unload(); }
+});
+
+test("同月父目录改名时磁盘先可见，新路径确认前保留原分区和清单", { timeout: 5000 }, async t => {
+	await ensureObsidianStub();
+	const { CatalogIndexCoordinator } = await import("../src/services/CatalogIndexCoordinator");
+	const { DailyInventoryIndex } = await import("../src/services/DailyInventoryIndex");
+	const { DiaryMemoParser } = await import("../src/services/DiaryMemoParser");
+	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
+	const { InMemoryMemoCatalogStore } = await import("../src/services/MemoCatalogStore");
+	const oldFolder = "Journal/Before", newFolder = "Journal/After";
+	const before = oldFolder + "/2026-11-21.md", after = newFolder + "/2026-11-21.md";
+	const body = "- 09:00 only source";
+	const fixture = await createCoordinatorFixture([{ path: before, content: body, mtime: 1 }]);
+	const app: App = fixture.app;
+	const index = new DailyInventoryIndex();
+	const store = new InMemoryMemoCatalogStore();
+	const coordinator = new CatalogIndexCoordinator(app, new MemoCatalogService(store), new DiaryMemoParser(),
+		async () => ({ folder: "Journal", format: "YYYY-MM-DD" }), { dailyInventory: index });
+	try {
+		coordinator.start(fixture.owner); await coordinator.initialize(); await coordinator.waitForIdle();
+		fixture.removeFile(before);
+		fixture.removeFolder(oldFolder);
+		const destination = fixture.addFolder(newFolder);
+		app.vault.getMarkdownFiles();
+		const disk = t.mock.method(app.vault.adapter, "exists", async (path: string) => path === after);
+		fixture.emitVaultEvent("rename", destination, oldFolder);
+		await coordinator.waitForIdle();
+		assert.deepEqual(index.listPeriod("2026-11").map(entry => entry.sourcePath), [before]);
+		assert.ok(await store.getFile(before));
+		disk.mock.restore();
+
+		fixture.setFile(after, body, 2);
+		fixture.emitVaultEvent("create", fixture.file(after));
+		await coordinator.waitForIdle();
+		assert.deepEqual(index.listPeriod("2026-11").map(entry => entry.sourcePath), [after]);
+		assert.deepEqual((await store.listFileHeaders()).map(header => header.sourcePath), [after]);
+	} finally { fixture.unload(); }
 });

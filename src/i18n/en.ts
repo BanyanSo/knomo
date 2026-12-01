@@ -276,7 +276,6 @@ export const en: Record<TranslationKey, string> = {
 	"recordStats.activeHours": "Recording time distribution",
 	"recordStats.commonTags": "Common tags",
 	"recordStats.commonTags.empty": "No tags in this period",
-	"status.updating": "Updating",
 	"recordStats.error.title": "Record statistics failed to load",
 	"recordStats.error.desc": "Complete Memos data could not be read. Try loading it again.",
 	"recordStats.error.retry": "Reload",

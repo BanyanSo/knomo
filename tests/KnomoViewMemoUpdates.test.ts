@@ -1270,15 +1270,13 @@ async function prepareDeleteReviewView(view: TestView, search: string) {
 		catalogDesktopTotalCount: null as number | null, catalogDesktopCountController: null,
 		presentationVisibilityReady: true, containerEl: { doc: { visibilityState: "visible" }, isShown: () => true },
 		confirmedTodayTimeBuoys: [], shouldShowTodayTimeBuoys: () => false, syncRecordStatsSource: () => {},
-		libraryIndexRun: 0, libraryIndexRevision: -1, librarySummary: null, libraryTagFacets: null as Array<{ key: string }> | null,
-		libraryIndexError: false, libraryIndexRequest: null as Promise<void> | null, libraryIndexRequestedKey: null,
+		libraryIndexRun: 0, libraryIndexError: false, libraryIndexRequest: null as Promise<void> | null,
 		renderStats: () => {}, renderTags: () => {}, retainMemoCardPreviews: () => {}, syncSearchControls: () => {},
 		getCardFlowStateKey: () => "", getMobileSearchStateKey: () => "", renderCardFlowIfChanged: () => {},
 		renderMobileSearchResultsIfChanged: () => {}, cardFlowCoordinator: { generation: 1 }, scheduleSourceRefreshFeedback: () => {},
 		randomReunionController: { getSnapshot: () => ({ memos: null }), cancelPending() {}, applyMemoChanges() {} },
 	});
 	await production.reloadMemos.call(view, true);
-	await state.libraryIndexRequest;
 	return state;
 }
 
@@ -1404,23 +1402,64 @@ test("删除复审：Catalog 发布等待期间，另一分栏仍接纳可读的
 });
 
 test("删除复审：复用列表仍重试失败的侧栏聚合，无需重新读列表页", async () => {
-	const h = await fixture({ immediate: true, deletePresentation: true,
+	const h = await fixture({ immediate: true, deletePresentation: true, sidebarIndexes: true,
 		body: "## Memos\n- 09:00 target #removed\n- 10:00 keep #kept\n" });
 	const view = await prepareDeleteReviewView(h.view, "keep");
-	assert.ok(view.libraryTagFacets?.some(facet => facet.key === "removed"));
+	await view.refreshCatalogLibraryIndexes();
+	assert.ok(view.libraryIndexSnapshot?.value.facets.some(facet => facet.key === "removed"));
 	const indexes = h.read.getLibraryIndexes.bind(h.read), query = h.read.query.bind(h.read);
 	let indexReads = 0, listReads = 0;
 	h.read.getLibraryIndexes = () => ++indexReads === 1 ? Promise.reject(new Error("read failed")) : indexes();
 	h.read.query = (request, signal) => { if (request.limit === 50) listReads++; return query(request, signal); };
 	await h.command.delete(h.memos.find(memo => memo.contentSnapshot.startsWith("target"))!.catalog!);
-	await view.refresh();
+	await h.refreshOpenViews();
 	await view.libraryIndexRequest;
-	await view.refresh();
+	await h.refreshOpenViews();
 	await view.libraryIndexRequest;
 	assert.equal(indexReads, 2);
 	assert.equal(listReads, 1);
 	assert.equal(view.libraryIndexError, false);
-	assert.deepEqual(view.libraryTagFacets?.map(facet => facet.key), ["kept"]);
+	assert.deepEqual(view.libraryIndexSnapshot?.value.facets.map(facet => facet.key), ["kept"]);
+});
+
+test("保存独立于侧栏聚合，正文刷新提前返回的两个分栏共用读取并接纳后续提交", { timeout: 6000 }, async t => {
+	const h = await fixture({ body: "## Memos\n- 09:00 old #old\n", immediate: true, refreshViews: true, sidebarIndexes: true });
+	const { view: right } = await h.createView();
+	const views = [h.view, right];
+	let pageRefreshes = 0;
+	for (const view of views) view.refresh = async () => { pageRefreshes++; };
+	await Promise.all(views.map(view => view.refreshCatalogLibraryIndexes()));
+	const old = h.view.libraryIndexSnapshot;
+	assert.equal(old?.value.summary.memoCount, 1);
+	const store = h.catalog.getStore(), read = store.readAggregateSnapshot.bind(store);
+	const started = deferred<void>(), release = deferred<void>();
+	let reads = 0;
+	t.mock.method(store, "readAggregateSnapshot", async () => {
+		const firstRead = ++reads === 1;
+		const snapshot = await read();
+		if (firstRead) { started.resolve(); await release.promise; }
+		return snapshot;
+	});
+	try {
+		await h.command.create("first #one");
+		await started.promise;
+		await h.waitForViewRefresh();
+		assert.match(h.body(), /first #one/);
+		assert.deepEqual(h.view.memos.map(memo => memo.contentSnapshot).sort(), ["first #one", "old #old"]);
+		assert.equal(h.view.libraryIndexSnapshot, old);
+		await h.command.create("second #two");
+		await h.waitForViewRefresh();
+		assert.equal(pageRefreshes, 4);
+		assert.equal(reads, 1);
+		const pending = views.map(view => view.libraryIndexRequest);
+		release.resolve();
+		await Promise.all(pending);
+		assert.equal(reads, 2);
+		for (const view of views) {
+			assert.equal(view.libraryIndexSnapshot?.value.summary.memoCount, 3);
+			assert.deepEqual(view.libraryIndexSnapshot?.value.facets.map(facet => facet.key).sort(), ["old", "one", "two"]);
+		}
+	} finally { release.resolve(); }
 });
 
 test("Things 任务提交在 Daily、Catalog 和真实分页计数接续中保留摘要，连续修改也可收尾", async t => {
@@ -2774,7 +2813,7 @@ test("拾星重读期间保留卡片节点，取消当前卡片后接续相邻�
 	} finally { dom.dispose(); }
 });
 
-async function fixture(options: { body?: string; otherBody?: string; immediate?: boolean; catalogGate?: Promise<void>; deletePresentation?: boolean;
+async function fixture(options: { body?: string; otherBody?: string; immediate?: boolean; catalogGate?: Promise<void>; deletePresentation?: boolean; sidebarIndexes?: boolean;
 	refreshViews?: boolean; rejectStalePublication?: boolean; onConfirmed?: () => void } = {}) {
 	await ensureObsidianStub();
 	const { InMemoryVault } = await import("./helpers/InMemoryVault");
@@ -2825,7 +2864,9 @@ async function fixture(options: { body?: string; otherBody?: string; immediate?:
 	};
 	await externalReplace(vault.read(PATH)!);
 	if (options.otherBody !== undefined) await seed(await parser.parse({ sourcePath: otherPath, logicalDate: "2026-08-21", bytes: Buffer.from(options.otherBody) }), otherPath, "2026-08-21");
-	const read = new CatalogReadService({ catalog });
+	const read = new CatalogReadService({ catalog, captureDefaultFeedInventory: options.sidebarIndexes
+		? () => ({ coverage: "full", fromDate: null, isCurrent: () => true, isOutsideRecent: () => false }) : undefined });
+	if (options.sidebarIndexes) read.setLibraryIndexScope("Daily");
 	const loadMemos = async () => (await read.query({ sourcePaths: options.otherBody === undefined ? [PATH] : [PATH, otherPath], limit: 20 })).items.map(toCatalogMemoView)
 		.sort((left, right) => right.dailyRef.path.localeCompare(left.dailyRef.path)
 			|| left.catalog!.observationHandle.startLine - right.catalog!.observationHandle.startLine);
@@ -2859,6 +2900,7 @@ async function fixture(options: { body?: string; otherBody?: string; immediate?:
 			reloadMemos: async () => { view.memos = await loadMemos(); return true; },
 			settingsService: { getSettings: () => ({ timeBuoyEnabled: false }) }, renderedTimeBuoyEnabled: false,
 			waitForAllMemosLoading: async () => {}, renderCardFlow: () => {}, renderUiState: () => {} });
+		if (options.sidebarIndexes) Object.assign(view, { libraryIndexScope: "Daily", libraryIndexRun: 0 });
 		views.push(view);
 		return { view, random, shuffle, buoy };
 	};
@@ -2917,7 +2959,7 @@ async function fixture(options: { body?: string; otherBody?: string; immediate?:
 		beforeCatalogPublished: (action: () => Promise<void>) => { beforePublished = action; },
 		afterCatalogPublished: (action: () => Promise<void>) => { afterPublished = action; },
 		setDiscoveryGate: (gate: Promise<MemoViewItem[]> | null) => { discoveryGate = gate; },
-		waitForViewRefresh: () => viewRefresh,
+		waitForViewRefresh: () => viewRefresh, refreshOpenViews: () => plugin.runRefreshOpenViews(),
 		edit: (memo: MemoViewItem, content: string) => command.edit(memo.catalog!, content) };
 }
 
@@ -2951,6 +2993,9 @@ interface TestView {
 	editingMemo: MemoViewItem | null;
 	trashViewClosed: boolean;
 	refresh: () => Promise<void>;
+	refreshCatalogLibraryIndexes: () => Promise<void>;
+	libraryIndexRequest: Promise<void> | null;
+	libraryIndexSnapshot: { value: NonNullable<import("../src/types/catalogView").CatalogLibraryIndexesResult["value"]> } | null;
 	reloadMemos: () => Promise<boolean>;
 	catalogTodayTimeBuoys: import("../src/ui/TimeBuoyViewController").TimeBuoyViewSnapshot | null;
 	finishComposerSave: (result: Promise<MemoSaveResult>, previousMemo: MemoViewItem) => Promise<void>;

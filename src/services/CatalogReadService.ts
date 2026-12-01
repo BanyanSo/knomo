@@ -48,7 +48,7 @@ import {
 } from "./MemoCapabilityModel";
 import type { CatalogChangeCursor, MemoCatalogService } from "./MemoCatalogService";
 import { buildCatalogObservation } from "./MemoCatalogService";
-import { CATALOG_OBSERVATION_READ_BATCH_LIMIT, CatalogQueryCancelledError, createCatalogCountAbortError } from "./MemoCatalogStore";
+import { CATALOG_OBSERVATION_READ_BATCH_LIMIT, CatalogQueryCancelledError, createCatalogCountAbortError, type MemoCatalogStore } from "./MemoCatalogStore";
 import { getCatalogQueryKey, narrowCatalogQuery } from "./SearchMatching";
 import type { DailyRecordStats, PreparedRecordStats } from "./RecordStatsService";
 import { observationHandleKey } from "./DailyMemoPresentationChange";
@@ -115,6 +115,11 @@ export class CatalogReadService {
 	private randomReunionCandidatePoolLoad: RandomReunionPoolTask | null = null;
 	private readonly countCache = new Map<string, CatalogMemoCountResult>();
 	private readonly countTasks = new Map<string, CountTask>();
+	private libraryIndexScope: string | null = null;
+	private libraryIndexScopeRevision = 0;
+	private libraryIndexTask: { store: MemoCatalogStore; generation: string; isCurrent: () => boolean;
+		readers: Array<() => boolean>; promise: Promise<CatalogLibraryIndexesResult | null> } | null = null;
+	private libraryIndexCache: { scope: string; store: MemoCatalogStore; generation: string; result: CatalogLibraryIndexesResult } | null = null;
 
 	constructor(private readonly options: CatalogReadServiceOptions) {
 		this.relations = new MemoRelationService(options.catalog, { ...options.relations,
@@ -365,15 +370,78 @@ export class CatalogReadService {
 		});
 	}
 
-	async getLibraryIndexes(): Promise<CatalogLibraryIndexesResult> {
-		const snapshot = await this.options.catalog.readAggregateSnapshot();
-		const complete = !snapshot.invalidated && isCompleteCoverage(snapshot.coverage)
-			&& snapshot.lifecycle.state === "ready";
-		return {
-			value: complete ? { summary: buildLibrarySummary(snapshot.aggregates), facets: buildTagFacets(snapshot.aggregates) } : null,
-			complete, catalogRevision: snapshot.catalogRevision, coverage: snapshot.coverage,
-			lifecycle: snapshot.lifecycle, invalidated: snapshot.invalidated,
-		};
+	getLibraryIndexScope(): string | null { return this.libraryIndexScope; }
+
+	setLibraryIndexScope(scope: string | null): void {
+		if (scope === this.libraryIndexScope) return;
+		this.libraryIndexScope = scope;
+		this.libraryIndexScopeRevision++;
+		this.libraryIndexTask = null;
+		if (scope !== null && this.libraryIndexCache?.scope !== scope) this.libraryIndexCache = null;
+	}
+
+	async getLibraryIndexStatus(): Promise<Pick<CatalogLibraryIndexesResult, "complete" | "invalidated">> {
+		const store = this.options.catalog.getStore();
+		const snapshot = await store.readObservationSnapshot([]);
+		const invalidated = snapshot.invalidated || store !== this.options.catalog.getStore()
+			|| snapshot.storeGeneration !== store.getRuntimeGeneration();
+		return { complete: !invalidated && snapshot.lifecycle.state === "ready" && isCompleteCoverage(snapshot.coverage), invalidated };
+	}
+
+	getLibraryIndexes(canRead: () => boolean = () => true): Promise<CatalogLibraryIndexesResult | null> {
+		const scope = this.libraryIndexScope;
+		if (scope === null || !canRead()) return Promise.resolve(null);
+		const scopeRevision = this.libraryIndexScopeRevision;
+		const store = this.options.catalog.getStore(), generation = store.getRuntimeGeneration();
+		const task = this.libraryIndexTask;
+		if (task?.store === store && task.generation === generation) {
+			if (task.isCurrent()) {
+				task.readers.push(canRead);
+				return task.promise;
+			}
+			// 新加入的视图也要查验最新清单，但同一存储代次仍一次只读一份聚合。
+			return task.promise.then(() => scopeRevision === this.libraryIndexScopeRevision ? this.getLibraryIndexes(canRead) : null);
+		}
+		const proof = this.captureDefaultFeedSnapshot();
+		if (proof?.coverage !== "full" || store.getLifecycle().state !== "ready") return Promise.resolve(null);
+		const isCurrent = () => scopeRevision === this.libraryIndexScopeRevision && proof.isCurrent()
+			&& store.getLifecycle().state === "ready";
+		const readers = [canRead];
+		const promise = this.readLibraryIndexes(scope, store, generation, isCurrent, () => readers.some(canRead => canRead())).finally(() => {
+			if (this.libraryIndexTask?.promise === promise) this.libraryIndexTask = null;
+		});
+		this.libraryIndexTask = { store, generation, isCurrent, readers, promise };
+		return promise;
+	}
+
+	private async readLibraryIndexes(scope: string, store: MemoCatalogStore, generation: string,
+		isCurrent: () => boolean, hasVisibleReader: () => boolean): Promise<CatalogLibraryIndexesResult | null> {
+		try {
+			// 覆盖和版本来自同一轻量快照，未就绪时无需遍历聚合分区。
+			const metadata = await store.readObservationSnapshot([]);
+			if (!isCurrent() || metadata.invalidated || metadata.lifecycle.state !== "ready" || !isCompleteCoverage(metadata.coverage)) return null;
+			const cached = this.libraryIndexCache;
+			if (cached?.scope === scope && cached.store === store && cached.generation === generation
+				&& cached.result.catalogRevision === metadata.catalogRevision) return cached.result;
+			// 轻量检查期间分栏可能隐藏，只有仍可见的请求需要启动全量聚合。
+			if (!hasVisibleReader()) return null;
+			const snapshot = await store.readAggregateSnapshot();
+			if (!isCurrent() || snapshot.invalidated || snapshot.lifecycle.state !== "ready" || !isCompleteCoverage(snapshot.coverage)
+				|| snapshot.catalogRevision !== metadata.catalogRevision) return null;
+			const current = await store.readObservationSnapshot([]);
+			if (!isCurrent() || current.invalidated || current.lifecycle.state !== "ready" || !isCompleteCoverage(current.coverage)
+				|| current.catalogRevision !== snapshot.catalogRevision) return null;
+			const result: CatalogLibraryIndexesResult = {
+				value: { summary: buildLibrarySummary(snapshot.aggregates), facets: buildTagFacets(snapshot.aggregates) },
+				complete: true, invalidated: false, catalogRevision: snapshot.catalogRevision,
+				coverage: current.coverage, lifecycle: current.lifecycle,
+			};
+			this.libraryIndexCache = { scope, store, generation, result };
+			return result;
+		} catch (error) {
+			if (!isCurrent()) return null;
+			throw error;
+		}
 	}
 
 	async getCoverageForRange(fromDate: string, toDate: string): Promise<boolean> {

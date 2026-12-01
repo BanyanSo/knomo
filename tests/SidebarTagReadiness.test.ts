@@ -36,6 +36,7 @@ async function fixture(layout: "mobile" | "desktop-narrow" | "desktop-wide") {
 	const expanded = new Set(["project"]);
 	const sidebar = new DesktopSidebarStateController(); sidebar.setCollapsed(true);
 	const coverage = { kind: "complete" as const, coveredFromDate: "2026-09-01", pendingFileCount: 0, coveredFileCount: 1, totalFileCount: 1 };
+	let paneWidth = 500;
 	let reads = 0;
 	let releaseFacets!: (result: CatalogLibraryIndexesResult) => void;
 	let rejectFacets!: (error: Error) => void;
@@ -46,23 +47,28 @@ async function fixture(layout: "mobile" | "desktop-narrow" | "desktop-wide") {
 	const view = Object.create(KnomoView.prototype) as {
 		toggleSidebar(): void; ensureSidebarIndexes(): Promise<void>; renderTags(): void; renderPublishedSidebarTags(): void;
 		libraryIndexRequest: Promise<void> | null; trashViewClosed: boolean;
+		refreshCatalogLibraryIndexes(): Promise<void>; updateSidebarDailyScope(scope: string | null): void;
+		updateCatalogProgress(coverage: CatalogLibraryIndexesResult["coverage"]): void;
+		updateCurrentLayout(): void;
 	};
 	Object.assign(view, {
-		containerEl: { win: dom.window, isShown: () => true }, memoSourceGeneration: 0,
+		containerEl: { win: dom.window, ownerDocument: dom.window.document, isShown: () => true,
+			getBoundingClientRect: () => ({ width: paneWidth }) }, memoSourceGeneration: 0,
 		getDailyNotesStatus: () => ({ enabled: true }),
 		catalogStatus: { content: "ready", catalog: "complete", projection: "ready" },
 		currentLayout: layout, viewStateController: state, desktopSidebarStateController: sidebar, expandedTagGroups: expanded,
 		statsEls: [stats],
 		rootEl: tags.parentElement, allTagsEl: tags, trashViewClosed: false, popupState: { scopeMenuOpen: false },
-		catalogCoverage: coverage, catalogRevision: 1, libraryIndexRevision: 1, libraryIndexRun: 0,
-		libraryIndexCoverageKey: JSON.stringify(["complete", null, "2026-09-01", 0, 1, 1]),
-		libraryTagFacets: [{ key: "project/child", label: "Project/Child", count: 2 }],
-		librarySummary: { memoCount: 2, tagCount: 1, imageCount: 0, wordCount: 2 },
-		libraryIndexesUpdating: false, libraryIndexRequest: null, libraryIndexRequestedKey: null,
+		catalogCoverage: coverage, libraryIndexScope: "Daily", libraryIndexRun: 0,
+		libraryIndexSnapshot: { scope: "Daily", revision: 1, value: {
+			facets: [{ key: "project/child", label: "Project/Child", count: 2 }],
+			summary: { memoCount: 2, tagCount: 1, imageCount: 0, wordCount: 2 },
+		} },
+		libraryIndexRequest: null, libraryIndexPending: false, syncRecordStatsSource: () => false,
 		vaultTagIndex: { getSnapshot: () => snapshot, ensureReady: () => snapshot.status === "ready" ? Promise.resolve() : tagPromise },
 		trashMemoController: { ensureLoaded: async () => {} },
 		getCatalogReadService: () => ({ getLibraryIndexes: () => { reads++; return facetsPromise; } }),
-		syncRootState: () => {}, persistSidebarPreferences: async () => {}, renderStats: () => {},
+		syncRootState: () => {}, persistSidebarPreferences: async () => {},
 		getRootInnerWidth: () => 500, closeTimeBuoyPicker: () => {}, closeCardMenu: () => {},
 	});
 	const result: CatalogLibraryIndexesResult = {
@@ -70,14 +76,18 @@ async function fixture(layout: "mobile" | "desktop-narrow" | "desktop-wide") {
 		complete: true, invalidated: false, coverage, catalogRevision: 1,
 		lifecycle: { state: "ready", persistent: true, writable: true, reason: null },
 	};
+	const setIndexes = (value: CatalogLibraryIndexesResult["value"]) => Object.assign(view, {
+		libraryIndexSnapshot: value === null ? null : { scope: "Daily", revision: 2, value },
+	});
 	const renderStats = () => (KnomoView.prototype as unknown as { renderStats(): void }).renderStats.call(view);
-	return { view, state, expanded, tags, stats, renderStats, snapshot, result, rejectFacets, reads: () => reads, releaseTags, releaseFacets: () => releaseFacets(result), close: () => dom.window.close() };
+	const resize = (width: number) => { paneWidth = width; view.updateCurrentLayout(); };
+	return { view, setIndexes, state, expanded, tags, stats, renderStats, resize, snapshot, result, rejectFacets, reads: () => reads, releaseTags, releaseFacets: () => releaseFacets(result), close: () => dom.window.close() };
 }
 
 test("首次标签聚合失败退出加载并可通过局部重试恢复", async () => {
 	const h = await fixture("desktop-wide");
 	try {
-		Object.assign(h.view, { libraryTagFacets: null, libraryIndexRevision: -1 });
+		h.setIndexes(null);
 		h.view.toggleSidebar();
 		assert.equal(h.tags.getAttribute("aria-busy"), "true");
 		h.rejectFacets(new Error("read failed"));
@@ -132,7 +142,7 @@ for (const layout of ["mobile", "desktop-narrow", "desktop-wide"] as const) {
 			assert.equal(h.tags.querySelector("[data-tag-toggle='project']")?.getAttribute("aria-expanded"), "true");
 			assert.equal(h.reads(), 0);
 			h.view.toggleSidebar();
-			Object.assign(h.view, { libraryTagFacets: [{ key: "project/child", label: "Project/Child", count: 7 }] });
+			h.setIndexes({ ...h.result.value!, facets: [{ key: "project/child", label: "Project/Child", count: 7 }] });
 			h.snapshot.displayByKey.set("project/child", "PROJECT/CHILD");
 			h.view.toggleSidebar();
 			assert.equal(h.tags.querySelector("[data-tag-key='project/child'] .knomo-tag-name")?.textContent, "CHILD");
@@ -146,7 +156,7 @@ for (const layout of ["mobile", "desktop-narrow", "desktop-wide"] as const) {
 	test(`${layout}: opening loads missing facets independently and merges reads while tags build`, async () => {
 		const h = await fixture(layout);
 		try {
-			Object.assign(h.view, { libraryTagFacets: null, libraryIndexRevision: -1 }); h.snapshot.status = "building";
+			h.setIndexes(null); h.snapshot.status = "building";
 			h.view.toggleSidebar();
 			assert.equal(h.tags.getAttribute("aria-busy"), "true");
 			assert.equal(h.tags.querySelector(".knomo-sidebar-updating"), null, "已有标签后台更新不显示内部阶段");
@@ -169,20 +179,28 @@ for (const layout of ["mobile", "desktop-narrow", "desktop-wide"] as const) {
 		} finally { h.close(); }
 	});
 
-	test(`${layout}: opening refreshes invalid facets while keeping existing data`, async () => {
-		for (const invalidation of [{ libraryIndexRevision: -1 }, { libraryIndexCoverageKey: "obsolete" }]) {
-			const h = await fixture(layout);
-			try {
-				Object.assign(h.view, invalidation);
-				h.view.toggleSidebar();
-				assert.equal(h.reads(), 1);
-				assert.equal(h.tags.querySelectorAll("[data-tag-key='project/child']").length, 1);
-				h.releaseFacets(); await h.view.libraryIndexRequest;
-				assert.equal(h.tags.querySelector("[data-tag-key='project/child']")?.parentElement?.querySelector(".knomo-tag-count")?.textContent, "3");
-				await h.view.ensureSidebarIndexes();
-				assert.equal(h.reads(), 1);
-			} finally { h.close(); }
-		}
+	test(`${layout}: partial and complete progress leave old statistics and tags untouched`, async () => {
+		const h = await fixture(layout);
+		try {
+			h.view.toggleSidebar();
+			const first = h.tags.firstElementChild;
+			const metrics = Array.from(h.stats.querySelectorAll(".knomo-stat"));
+			const before = h.stats.textContent;
+			const refresh = h.view.refreshCatalogLibraryIndexes();
+			h.view.updateCatalogProgress({ ...h.result.coverage, kind: "partial", pendingFileCount: 1 });
+			h.view.updateCatalogProgress(h.result.coverage);
+			assert.equal(h.tags.firstElementChild, first);
+			assert.equal(h.stats.textContent, before);
+			assert.equal(h.stats.querySelector(".knomo-sidebar-updating"), null);
+			assert.equal(h.tags.getAttribute("aria-busy"), null);
+			assert.equal(h.stats.getAttribute("aria-busy"), null);
+			h.releaseFacets(); await refresh;
+			await h.view.refreshCatalogLibraryIndexes();
+			assert.equal(h.tags.querySelector(".knomo-tag-count")?.textContent, "3");
+			assert.equal(h.stats.querySelector(".knomo-stat-value")?.textContent, "3");
+			assert.equal(h.tags.querySelector("[data-tag-key='project/child']")?.getAttribute("aria-pressed"), "true");
+			metrics.forEach((metric, index) => assert.equal(h.stats.querySelectorAll(".knomo-stat")[index], metric));
+		} finally { h.close(); }
 	});
 
 	test(`${layout}: unchanged refresh preserves tag nodes and reacts to selection, counts and loading`, async () => {
@@ -198,11 +216,10 @@ for (const layout of ["mobile", "desktop-narrow", "desktop-wide"] as const) {
 			h.expanded.delete("project");
 			h.view.renderTags();
 			assert.equal(h.tags.querySelector("[data-tag-toggle='project']")?.getAttribute("aria-expanded"), "false");
-			Object.assign(h.view, { libraryTagFacets: [{ key: "project/child", label: "Project/Child", count: 9 }], libraryIndexesUpdating: true });
+			h.setIndexes({ ...h.result.value!, facets: [{ key: "project/child", label: "Project/Child", count: 9 }] });
 			h.view.renderTags();
 			assert.equal(h.tags.querySelector(".knomo-tag-count")?.textContent, "9");
-			assert.equal(h.tags.getAttribute("aria-busy"), "true");
-			Object.assign(h.view, { libraryIndexesUpdating: false });
+			assert.equal(h.tags.getAttribute("aria-busy"), null);
 			h.view.renderTags();
 			assert.equal(h.tags.hasAttribute("aria-busy"), false);
 		} finally { h.close(); }
@@ -211,21 +228,88 @@ for (const layout of ["mobile", "desktop-narrow", "desktop-wide"] as const) {
 	test(`${layout}: statistics update values and loading without replacing metric nodes`, async () => {
 		const h = await fixture(layout);
 		try {
+			h.view.toggleSidebar();
 			h.renderStats();
 			const metrics = Array.from(h.stats.querySelectorAll(".knomo-stat"));
 			h.renderStats();
 			metrics.forEach((metric, index) => assert.equal(h.stats.querySelectorAll(".knomo-stat")[index], metric));
-			Object.assign(h.view, { librarySummary: { memoCount: 5, tagCount: 2, imageCount: 4, wordCount: 10 }, libraryIndexesUpdating: true });
+			h.setIndexes({ ...h.result.value!, summary: { memoCount: 5, tagCount: 2, imageCount: 4, wordCount: 10 } });
 			h.renderStats();
 			assert.deepEqual(Array.from(h.stats.querySelectorAll(".knomo-stat-value"), node => node.textContent), ["5", "2", "4"]);
-			assert.equal(h.stats.getAttribute("aria-busy"), "true");
-			Object.assign(h.view, { libraryIndexesUpdating: false });
+			assert.equal(h.stats.querySelector(".knomo-sidebar-updating"), null);
+			assert.equal(h.stats.getAttribute("aria-busy"), null);
 			h.renderStats();
 			assert.equal(h.stats.hasAttribute("aria-busy"), false);
 			metrics.forEach((metric, index) => assert.equal(h.stats.querySelectorAll(".knomo-stat")[index], metric));
 		} finally { h.close(); }
 	});
 }
+
+test("移动抽屉关闭时预取不改 DOM，展开只补画一份可用快照", async () => {
+	const h = await fixture("mobile");
+	try {
+		h.view.toggleSidebar();
+		const metrics = h.stats.firstElementChild, tags = h.tags.firstElementChild;
+		h.view.toggleSidebar();
+		const pending = h.view.refreshCatalogLibraryIndexes();
+		h.releaseFacets();
+		await pending;
+		assert.equal(h.stats.querySelector(".knomo-stat-value")?.textContent, "2");
+		assert.equal(h.tags.firstElementChild, tags);
+		h.view.toggleSidebar();
+		const published = h.tags.firstElementChild;
+		await h.view.ensureSidebarIndexes();
+		assert.notEqual(published, tags);
+		assert.equal(h.tags.firstElementChild, published);
+		assert.equal(h.stats.firstElementChild, metrics);
+		assert.equal(h.stats.querySelector(".knomo-stat-value")?.textContent, "3");
+		assert.equal(h.reads(), 1);
+	} finally { h.close(); }
+});
+
+test("窄分栏拉宽时用已有快照同时补画统计和标签", async t => {
+	for (const opened of [false, true]) await t.test(opened ? "抽屉留有旧值" : "抽屉从未打开", async () => {
+		const h = await fixture("desktop-narrow");
+		try {
+			if (opened) {
+				h.view.toggleSidebar();
+				h.view.toggleSidebar();
+			}
+			const initialMetric = h.stats.firstElementChild, initialTags = h.tags.firstElementChild;
+			const pending = h.view.refreshCatalogLibraryIndexes();
+			h.releaseFacets();
+			await pending;
+			assert.equal(h.stats.querySelector(".knomo-stat-value")?.textContent, opened ? "2" : undefined);
+			assert.equal(h.tags.firstElementChild, initialTags);
+			h.resize(900);
+			const metrics = h.stats.firstElementChild, tags = h.tags.firstElementChild;
+			assert.equal(h.stats.querySelector(".knomo-stat-value")?.textContent, "3");
+			assert.equal(h.tags.querySelector(".knomo-tag-count")?.textContent, "3");
+			assert.equal(h.tags.querySelector("[data-tag-key='project/child']")?.getAttribute("aria-pressed"), "true");
+			if (opened) assert.equal(metrics, initialMetric);
+			h.resize(1000);
+			assert.equal(h.stats.firstElementChild, metrics);
+			assert.equal(h.tags.firstElementChild, tags);
+			assert.equal(h.reads(), 1, "拉宽直接复用已发布的快照");
+		} finally { h.close(); }
+	});
+});
+
+test("Daily 范围暂时未知时显示静态占位，重新确认同范围时恢复旧快照", async () => {
+	const h = await fixture("desktop-wide");
+	try {
+		h.view.toggleSidebar();
+		h.view.updateSidebarDailyScope(null);
+		assert.equal(h.stats.querySelector(".knomo-stat-value")?.textContent, "—");
+		assert.equal(h.stats.getAttribute("aria-busy"), null);
+		assert.equal(h.tags.querySelector("[data-tag-key]"), null);
+		await h.view.refreshCatalogLibraryIndexes();
+		assert.equal(h.reads(), 0);
+		h.view.updateSidebarDailyScope("Daily");
+		assert.equal(h.stats.querySelector(".knomo-stat-value")?.textContent, "2");
+		assert.equal(h.tags.querySelector("[data-tag-key='project/child']")?.getAttribute("aria-pressed"), "true");
+	} finally { h.close(); }
+});
 
 for (const layout of ["mobile", "desktop-narrow", "desktop-wide"] as const) {
 	for (const action of ["close", "destroy"] as const) {

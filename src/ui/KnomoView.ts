@@ -66,7 +66,7 @@ import type {
 	CatalogFeatureCursor,
 	CatalogFeatureFilter,
 	CatalogFeatureQuery,
-	CatalogLibrarySummary,
+	CatalogLibraryIndexesResult,
 	CatalogMemoCountResult,
 	CatalogMemoPage,
 	CatalogReadState,
@@ -118,6 +118,7 @@ import {
 	normalizeImagePath,
 } from "./KnomoCardImages";
 import type { CardFlowRenderMode } from "./KnomoCardFlow";
+import type { TagSummary } from "../utils/tagTree";
 import { KnomoCardFlowCoordinator } from "./KnomoCardFlowCoordinator";
 import { getMemoDisplayContent } from "./KnomoCardMetadata";
 import { renderComposerReferencePreview, renderKnomoComposer } from "./KnomoComposer";
@@ -397,7 +398,8 @@ export class KnomoView extends ItemView {
 	private statsEls: HTMLElement[] = [];
 	private allTagsEl: HTMLElement | null = null;
 	private renderedTagRevision = -1;
-	private sidebarTagRender: { container: HTMLElement; key: string; firstChild: ChildNode | null } | null = null;
+	private sidebarTagRender: { container: HTMLElement; key: string; contentKey?: string; firstChild: ChildNode | null } | null = null;
+	private sidebarTagContent: { facets: CatalogTagFacet[]; revision: number; tags: TagSummary[]; key: string } | null = null;
 	private cardFlowEl: HTMLElement | null = null;
 	private relationCards: MemoRelationCards | null = null;
 	private relationQueryRefreshTimer: number | null = null;
@@ -491,15 +493,11 @@ export class KnomoView extends ItemView {
 	private mobileFavoriteProgress?: FavoriteQueryProgress;
 	private mobileFavoriteHasMore = false;
 	private initialCatalogQueryPending = false;
-	private libraryIndexRevision = -1;
-	private libraryIndexCoverageKey: string | null = null;
+	private libraryIndexScope: string | null;
 	private libraryIndexRun = 0;
 	private libraryIndexRequest: Promise<void> | null = null;
-	private libraryIndexRequestedKey: string | null = null;
-	private libraryIndexesInvalidatedByCoverage = false;
-	private librarySummary: CatalogLibrarySummary | null = null;
-	private libraryTagFacets: CatalogTagFacet[] | null = null;
-	private libraryIndexesUpdating = false;
+	private libraryIndexPending = false;
+	private libraryIndexSnapshot: { scope: string; revision: number; value: NonNullable<CatalogLibraryIndexesResult["value"]> } | null = null;
 	private libraryIndexError = false;
 	private loadingIndicators?: Map<string, DelayedLoadingIndicator>;
 	private pendingCardFlowKey: string | null = null;
@@ -797,6 +795,7 @@ export class KnomoView extends ItemView {
 		private readonly anchorWrites?: Pick<MarkdownMutationService, "isAnchorWritePending" | "deferAnchorModify">,
 	) {
 		super(leaf);
+		this.libraryIndexScope = catalogReadService.getLibraryIndexScope();
 		this.favoriteSort = this.settingsService.getSettings().favoriteSort ?? "note";
 		this.getDailyNotesStatus = getDailyNotesStatus;
 		this.getTodayDailyNotePath = getTodayDailyNotePath;
@@ -1424,7 +1423,7 @@ export class KnomoView extends ItemView {
 			this.syncPresentationVisibility();
 			if (!this.trashViewClosed && !this.isPresentationHidden() && this.containerEl.isShown()) {
 				this.handleLocalDateChange();
-				if (this.libraryTagFacets === null) this.renderTags();
+				if (this.getPublishedLibraryIndexes() === null) this.renderTags();
 				if (this.mobileSearchController.isOpen) this.mobileSearchController.renderResults("content-change", true, true);
 			} else {
 				this.clearLoadingIndicators();
@@ -1484,6 +1483,7 @@ export class KnomoView extends ItemView {
 		this.registerDomEvent(this.containerEl.win, "orientationchange", () => this.closeTimeBuoyPicker(false));
 		this.registerMobileBackHandler();
 		this.startLayoutObserver();
+		this.ensureLibraryIndexesRequested();
 		this.registerConfirmedDailyFileEvents();
 		this.registerEvent(this.app.workspace.on("layout-change", () => {
 			if (this.trashViewClosed) return;
@@ -1555,7 +1555,7 @@ export class KnomoView extends ItemView {
 		this.pendingAttachmentMetadataRefresh = undefined;
 		this.disposeTagIndexWarmup();
 		this.libraryIndexRun += 1;
-		this.libraryIndexRequestedKey = null;
+		this.libraryIndexPending = false;
 		this.settleQuickCommandReady?.(false);
 		this.cancelPendingQuickCommand();
 		this.suspendedCreate = null;
@@ -2479,6 +2479,8 @@ export class KnomoView extends ItemView {
 		if (hidden === this.presentationHidden) return;
 		this.presentationHidden = hidden;
 		if (hidden) {
+			this.libraryIndexRun += 1;
+			if (this.libraryIndexRequest) this.libraryIndexPending = true;
 			if (this.activeNav === "shuffleDay") {
 				const { status, selectedDate } = this.shuffleDayController.getSnapshot();
 				if (selectedDate === null && (status === "idle" || status === "loading" || status === "waiting-for-catalog")) {
@@ -2515,6 +2517,9 @@ export class KnomoView extends ItemView {
 			this.syncBackgroundQueuePause();
 			return;
 		}
+		this.renderStats();
+		this.renderTags();
+		this.ensureLibraryIndexesRequested();
 		this.syncBeaconMotion(this.cardFlowEl?.querySelector<HTMLElement>("[data-beacon-top]:not([inert])") ?? undefined);
 		this.resumePresentationAfterRefresh = true;
 		const beacon = this.beaconService?.getSnapshot();
@@ -2557,7 +2562,6 @@ export class KnomoView extends ItemView {
 						this.resumeDeferredCardFlowRender();
 						this.relationsPage?.setPresentationPaused(false);
 						this.relationCards?.setPresentationPaused(false);
-						if (this.libraryIndexRequestedKey != null) void this.refreshCatalogLibraryIndexes();
 					}
 					finally { this.syncBackgroundQueuePause(); }
 				}
@@ -2671,7 +2675,6 @@ export class KnomoView extends ItemView {
 		if (!canContinue()) return false;
 		const reused = !forceRebuild && this.deleteListResult !== undefined && await this.isDeleteListResultCurrent();
 		if (!canContinue()) return false;
-		if (reused) this.refreshMissingLibraryIndexes();
 		const loaded = reused || await this.reloadMemos(false, forceRebuild, true, recent);
 		if (!canContinue()) return false;
 		if (this.settingsService.getSettings().timeBuoyEnabled && !this.shouldShowTodayTimeBuoys()) {
@@ -2827,13 +2830,6 @@ export class KnomoView extends ItemView {
 		this.catalogDesktopQueryFingerprint = null;
 		this.hasCommittedCatalogDesktopQuery = false;
 		this.memoLoadingFingerprint = null;
-		this.libraryIndexRun += 1;
-		this.libraryIndexRequestedKey = null;
-		this.librarySummary = null;
-		this.libraryTagFacets = null;
-		this.libraryIndexesUpdating = false;
-		this.libraryIndexError = false;
-		this.libraryIndexRevision = -1;
 		this.filteredMemosCache = null;
 		this.tagSuggest?.close();
 		this.tagSuggest = null;
@@ -2932,10 +2928,9 @@ export class KnomoView extends ItemView {
 		this.renderScopeState();
 		this.syncRootState();
 		this.recoverMobileViewFocus();
-		void this.refreshCatalogLibraryIndexes();
+		this.renderStats();
+		this.renderTags();
 		if (Platform.isMobile) {
-			this.renderStats();
-			this.renderTags();
 			this.renderTrashCount();
 			void this.loadInitialMobileMemos();
 		} else {
@@ -3756,14 +3751,6 @@ export class KnomoView extends ItemView {
 		if (load.status.relations?.complete === false) this.catalogDesktopCountPresentation = null;
 		this.catalogRevision = load.catalogRevision;
 		this.syncRecordStatsSource();
-		this.refreshMissingLibraryIndexes();
-	}
-
-	private refreshMissingLibraryIndexes(): void {
-		if (this.libraryIndexRevision !== this.catalogRevision || this.libraryIndexCoverageKey !== catalogCoverageKey(this.catalogCoverage)
-			|| this.librarySummary === null || this.libraryTagFacets === null) {
-			void this.refreshCatalogLibraryIndexes();
-		}
 	}
 
 	private getImmediateCatalogTotalCount(load: CatalogMemoLoad): number | null {
@@ -3897,6 +3884,7 @@ export class KnomoView extends ItemView {
 		}
 		const previousAttention = scan ? JSON.stringify(getCatalogReadStatusHeaders({ status: this.catalogStatus, coverage: this.catalogCoverage })) : "";
 		const wasBlocked = scan && hasCatalogReadBlocker(this.catalogStatus, this.catalogCoverage);
+		const wasComplete = this.catalogCoverage != null && isCompleteCatalogCoverage(this.catalogCoverage);
 		if (scan) this.catalogStatus = { ...this.catalogStatus, scan };
 		const previousCoverageKey = catalogCoverageKey(this.catalogCoverage);
 		this.catalogCoverage = { ...coverage };
@@ -3926,7 +3914,8 @@ export class KnomoView extends ItemView {
 				});
 			}
 		}
-		if (!isCompleteCatalogCoverage(coverage)) {
+		const complete = isCompleteCatalogCoverage(coverage);
+		if (!complete) {
 			this.cancelCatalogDesktopCount();
 			const hadDesktopTotalCount = typeof this.catalogDesktopTotalCount === "number";
 			const previousDesktopCount = this.catalogDesktopTotalCount;
@@ -3934,30 +3923,13 @@ export class KnomoView extends ItemView {
 			this.catalogDesktopCountRun += 1;
 			if (hadDesktopTotalCount && ["all", "things", "review"].includes(this.activeNav)
 				&& this.getCatalogPresentationTotalCount() !== previousDesktopCount) this.renderCardFlow();
-			const shouldRender = !this.libraryIndexesInvalidatedByCoverage || !this.libraryIndexesUpdating;
-			if (!this.libraryIndexesInvalidatedByCoverage) {
-				this.libraryIndexesInvalidatedByCoverage = true;
-				this.libraryIndexRun += 1;
-			}
-			this.libraryIndexRevision = -1;
-			this.libraryIndexesUpdating = true;
-			if (shouldRender) {
-				this.renderStats();
-				this.renderTags();
-			}
-			return;
+			if (wasComplete && this.libraryIndexRequest) this.libraryIndexRun += 1;
 		}
-		if (!this.libraryIndexesInvalidatedByCoverage) {
-			if (previousCoverageKey !== catalogCoverageKey(coverage)) void this.refreshCatalogLibraryIndexes();
-			return;
+		if (this.getPublishedLibraryIndexes() === null && (attentionChanged || wasComplete !== complete
+			|| (scan && wasBlocked !== hasCatalogReadBlocker(this.catalogStatus, coverage)))) {
+			this.renderStats();
+			this.renderTags();
 		}
-		this.libraryIndexesInvalidatedByCoverage = false;
-		this.libraryIndexRun += 1;
-		this.libraryIndexRevision = -1;
-		this.libraryIndexesUpdating = true;
-		this.renderStats();
-		this.renderTags();
-		void this.refreshCatalogLibraryIndexes();
 	}
 
 	private queueRecentCatalogPreview(retry = false): void {
@@ -4732,7 +4704,7 @@ export class KnomoView extends ItemView {
 			this.scheduleTagIndexWarmup();
 			if (this.app.workspace.getActiveViewOfType(KnomoView) === this) this.recoverMobileViewFocus();
 			this.handleLocalDateChange();
-			if (this.libraryTagFacets === null) this.renderTags();
+			if (this.getPublishedLibraryIndexes() === null) this.renderTags();
 			if (this.mobileSearchController.isOpen) this.mobileSearchController.renderResults("content-change", true, true);
 		};
 		win.addEventListener("resize", measure);
@@ -4805,6 +4777,10 @@ export class KnomoView extends ItemView {
 		this.closeTimeBuoyPicker(false);
 		this.closeCardMenu();
 		this.syncRootState();
+		if (this.currentLayout === "desktop-wide") {
+			this.renderStats();
+			this.renderTags();
+		}
 		if (searchFocused && active) {
 			const input = this.currentLayout === "desktop-wide" ? this.desktopSearchInputEl : this.compactInlineSearchInputEl;
 			// 保留尚未经过查询 debounce 的输入，不触发新的 Catalog 查询。
@@ -4822,7 +4798,9 @@ export class KnomoView extends ItemView {
 	}
 
 	private renderStats(): void {
-		const stats = this.librarySummary;
+		if (!this.statsEls?.length || !this.isSidebarPresentationVisible()) return;
+		const stats = this.getPublishedLibraryIndexes()?.summary ?? null;
+		const waiting = stats === null && !this.libraryIndexError && this.getSidebarCatalogBlocker() === null;
 		const metrics: [string, string][] = [
 			[stats === null ? "—" : String(stats.memoCount), t("stats.notes")],
 			[stats === null ? "—" : String(stats.tagCount), t("stats.tags")],
@@ -4830,54 +4808,73 @@ export class KnomoView extends ItemView {
 				stats !== null && stats.imageCount > 0 ? t("stats.images") : t("stats.words")],
 		];
 		for (const statsEl of this.statsEls) {
-			statsEl.toggleClass("is-loading", stats === null);
-			statsEl.removeClass("is-updating");
-			statsEl.toggleClass("knomo-sidebar-stats-updating", stats !== null && this.libraryIndexesUpdating);
-			if (stats === null || this.libraryIndexesUpdating) statsEl.setAttr("aria-busy", "true");
-			else statsEl.removeAttribute("aria-busy");
-			renderSidebarStats(statsEl, metrics, stats !== null && this.libraryIndexesUpdating);
+			statsEl.toggleClass("is-loading", waiting);
+			if (waiting && !statsEl.hasAttribute("aria-busy")) statsEl.setAttr("aria-busy", "true");
+			else if (!waiting) statsEl.removeAttribute("aria-busy");
+			renderSidebarStats(statsEl, metrics);
 		}
+	}
+
+	private isSidebarPresentationVisible(): boolean {
+		return !this.trashViewClosed && !this.isSidebarViewHidden() && (!this.isDrawerLayout() || this.mobileDrawerOpen);
+	}
+
+	private isSidebarViewHidden(): boolean {
+		if (this.presentationVisibilityReady) return this.isPresentationHidden();
+		const container = this.containerEl;
+		return container?.doc !== undefined && (container.doc.visibilityState === "hidden" || !container.isShown());
+	}
+
+	private getSidebarCatalogBlocker() {
+		if (this.libraryIndexScope == null || !this.getDailyNotesStatus().enabled) {
+			return [{ type: "summary" as const, text: t("service.dailyNotesDisabled") }];
+		}
+		const coverage = this.catalogCoverage;
+		const status = coverage != null && this.catalogReadService
+			? this.catalogReadService.getDefaultFeedWaitStatus(coverage) : this.catalogStatus;
+		return hasCatalogReadBlocker(status, coverage) ? getCatalogReadStatusHeaders({ status, coverage }) : null;
 	}
 
 	private renderPublishedSidebarTags(): void {
 		// 等待回调与订阅帧可能先后到达，同一快照只补绘一次。
-		if (this.rootEl === null || this.trashViewClosed
+		if (this.rootEl === null || !this.isSidebarPresentationVisible()
 			|| (this.isDrawerLayout() ? !this.mobileDrawerOpen : this.desktopSidebarStateController.getSnapshot().collapsed)
 			|| this.renderedTagRevision === this.vaultTagIndex.getSnapshot().revision) return;
 		this.renderTags();
 	}
 
 	private renderTags(): void {
-		if (Platform.isMobile && !this.mobileDrawerOpen) {
-			this.clearLoadingIndicators("tags");
-			return;
-		}
+		if (!this.allTagsEl || !this.isSidebarPresentationVisible()) return;
 		if (!Platform.isMobile && this.vaultTagIndex.getSnapshot().status === "idle") {
 			void this.vaultTagIndex.ensureReady().catch((error: unknown) => {
 				if (!this.trashViewClosed) console.error("[Knomo] Sidebar tag index could not be loaded", error);
 			});
 		}
-		if (this.allTagsEl === null) return;
 		const snapshot = this.vaultTagIndex.getSnapshot();
 		this.renderedTagRevision = snapshot.revision;
-		const blocked = !this.getDailyNotesStatus().enabled || hasCatalogReadBlocker(this.catalogStatus, this.catalogCoverage);
-		const visible = this.libraryTagFacets === null && !this.libraryIndexError && !blocked
-			? this.revealLoadingAfterDelay("tags", `tags:${this.memoSourceGeneration}`, () => this.renderTags()) : false;
-		if (this.libraryTagFacets !== null || this.libraryIndexError || blocked) this.clearLoadingIndicators("tags");
-		const key = JSON.stringify([this.libraryTagFacets, snapshot.revision, this.activeTagKey,
-			[...this.expandedTagGroups], this.libraryIndexesUpdating, this.libraryIndexError, blocked, visible,
-			blocked ? this.catalogStatus : null, getKnomoLocale()]);
+		const facets = this.getPublishedLibraryIndexes()?.facets;
+		const blocker = facets === undefined ? this.getSidebarCatalogBlocker() : null;
+		const waiting = facets === undefined && !this.libraryIndexError && blocker === null;
+		const visible = waiting && this.revealLoadingAfterDelay("tags", `tags:${this.libraryIndexRun}`, () => this.renderTags());
+		if (!waiting) this.clearLoadingIndicators("tags");
+		if (facets !== undefined && (this.sidebarTagContent?.facets !== facets || this.sidebarTagContent.revision !== snapshot.revision)) {
+			const tags = collectTagsFromCounts(
+				new Map(facets.map(facet => [facet.key, facet.count])), snapshot.displayByKey,
+				new Map(facets.map(facet => [facet.key, facet.label])),
+			);
+			this.sidebarTagContent = { facets, revision: snapshot.revision, tags, key: JSON.stringify(tags) };
+		}
+		const content = facets === undefined ? null : this.sidebarTagContent;
+		const key = JSON.stringify([this.activeTagKey, [...this.expandedTagGroups], this.libraryIndexError, blocker, visible, getKnomoLocale()]);
 		const previous = this.sidebarTagRender;
-		if (previous?.container === this.allTagsEl && previous.key === key
+		if (previous?.container === this.allTagsEl && previous.key === key && previous.contentKey === content?.key
 			&& previous.firstChild === this.allTagsEl.firstChild) return;
-		if (this.libraryTagFacets === null) {
-			if (this.libraryIndexError || blocked) this.allTagsEl.removeAttribute("aria-busy");
+		if (content == null) {
+			if (!waiting) this.allTagsEl.removeAttribute("aria-busy");
 			else this.allTagsEl.setAttr("aria-busy", "true");
-			this.allTagsEl?.empty();
-			if (blocked) {
-				if (!this.getDailyNotesStatus().enabled) this.allTagsEl.createDiv({ cls: "knomo-muted-text", text: t("service.dailyNotesDisabled") });
-				else renderKnomoCardFlowHeaders(this.allTagsEl, getCatalogReadStatusHeaders({ status: this.catalogStatus, coverage: this.catalogCoverage }));
-			} else if (this.libraryIndexError) this.renderTagIndexFailure();
+			this.allTagsEl.empty();
+			if (blocker !== null) renderKnomoCardFlowHeaders(this.allTagsEl, blocker);
+			else if (this.libraryIndexError) this.renderTagIndexFailure();
 			else if (visible) {
 				const skeleton = this.allTagsEl.createDiv({ cls: "knomo-tag-loading", attr: { role: "status", "aria-live": "polite", "aria-label": t("loading.label") } });
 				for (let index = 0; index < 3; index++) skeleton.createDiv({ cls: "knomo-loading-line is-short", attr: { "aria-hidden": "true" } });
@@ -4885,14 +4882,8 @@ export class KnomoView extends ItemView {
 			this.sidebarTagRender = { container: this.allTagsEl, key, firstChild: this.allTagsEl.firstChild };
 			return;
 		}
-		if (this.libraryIndexesUpdating) this.allTagsEl?.setAttr("aria-busy", "true");
-		else this.allTagsEl?.removeAttribute("aria-busy");
-		const displayTags = new Map(snapshot.displayByKey);
-		const allTags = collectTagsFromCounts(
-			new Map(this.libraryTagFacets.map((facet) => [facet.key, facet.count])),
-			displayTags,
-			new Map(this.libraryTagFacets.map((facet) => [facet.key, facet.label])),
-		);
+		this.allTagsEl.removeAttribute("aria-busy");
+		const allTags = content.tags;
 		if (this.activeTagKey !== null) {
 			const activeTag = allTags.find((tag) => tag.key === this.activeTagKey);
 			if (activeTag !== undefined) {
@@ -4905,7 +4896,7 @@ export class KnomoView extends ItemView {
 			emptyText: t("tags.empty"),
 		});
 		if (this.libraryIndexError) this.renderTagIndexFailure();
-		this.sidebarTagRender = { container: this.allTagsEl, key, firstChild: this.allTagsEl.firstChild };
+		this.sidebarTagRender = { container: this.allTagsEl, key, contentKey: content.key, firstChild: this.allTagsEl.firstChild };
 	}
 
 	private renderTagIndexFailure(): void {
@@ -7529,6 +7520,7 @@ export class KnomoView extends ItemView {
 		this.syncManualRefreshButtonState();
 		try {
 			if (this.activeNav === "trash") {
+				void this.refreshCatalogLibraryIndexes();
 				await this.trashMemoController.loadTrashMemos(true);
 				if (this.trashViewClosed) return;
 				if (this.trashMemoController.getSnapshot().trashError === null) {
@@ -7587,67 +7579,71 @@ export class KnomoView extends ItemView {
 		this.renderFilteredListState(true, this.getCardFlowChangeIntent(previousViewStateKey));
 	}
 
-	private getLibraryIndexContextKey(): string {
-		return JSON.stringify([this.libraryIndexRun, this.catalogRevision, catalogCoverageKey(this.catalogCoverage)]);
+	updateSidebarDailyScope(scope: string | null): void {
+		if (scope === this.libraryIndexScope) return;
+		this.libraryIndexScope = scope;
+		this.libraryIndexRun += 1;
+		this.libraryIndexRequest = null;
+		this.libraryIndexPending = scope !== null;
+		this.libraryIndexError = false;
+		if (scope !== null && this.libraryIndexSnapshot?.scope !== scope) {
+			this.libraryIndexSnapshot = null;
+			this.sidebarTagContent = null;
+		}
+		this.renderStats();
+		this.renderTags();
 	}
 
-	private refreshCatalogLibraryIndexes(): Promise<void> {
-		if (this.trashViewClosed) return Promise.resolve();
-		this.libraryIndexRequestedKey = this.getLibraryIndexContextKey();
-		if (this.isPresentationHidden()) return Promise.resolve();
+	private getPublishedLibraryIndexes(): NonNullable<CatalogLibraryIndexesResult["value"]> | null {
+		const snapshot = this.libraryIndexSnapshot;
+		return snapshot && snapshot.scope === this.libraryIndexScope ? snapshot.value : null;
+	}
+
+	private ensureLibraryIndexesRequested(): void {
+		if (this.libraryIndexPending || (!this.libraryIndexRequest && (this.getPublishedLibraryIndexes() === null || this.libraryIndexError))) {
+			void this.refreshCatalogLibraryIndexes();
+		}
+	}
+
+	refreshCatalogLibraryIndexes(): Promise<void> {
+		if (this.trashViewClosed || this.libraryIndexScope == null) return Promise.resolve();
+		this.libraryIndexPending = true;
+		if (this.isSidebarViewHidden()) return Promise.resolve();
 		if (this.libraryIndexRequest != null) return this.libraryIndexRequest;
-		const operation = this.refreshCatalogLibraryIndexesUntilCurrent().finally(() => {
+		const operation = this.refreshCatalogLibraryIndexesUntilCurrent(this.libraryIndexScope).finally(() => {
 			if (this.libraryIndexRequest !== operation) return;
 			this.libraryIndexRequest = null;
-			if (this.libraryIndexRequestedKey != null && !this.trashViewClosed && !this.isPresentationHidden()) return this.refreshCatalogLibraryIndexes();
+			if (this.libraryIndexPending && !this.isSidebarViewHidden()) return this.refreshCatalogLibraryIndexes();
 		});
 		this.libraryIndexRequest = operation;
 		return operation;
 	}
 
-	private async refreshCatalogLibraryIndexesUntilCurrent(): Promise<void> {
-		while (this.libraryIndexRequestedKey != null && !this.trashViewClosed) {
-			if (this.isPresentationHidden()) return;
-			const key = this.libraryIndexRequestedKey;
-			this.libraryIndexRequestedKey = null;
-			this.libraryIndexError = false;
-			if (this.librarySummary === null || this.libraryTagFacets === null) {
-				this.renderStats();
-				this.renderTags();
-			}
-			let committed = false;
+	private async refreshCatalogLibraryIndexesUntilCurrent(scope: string): Promise<void> {
+		while (this.libraryIndexPending && !this.trashViewClosed && !this.isSidebarViewHidden()) {
+			const run = this.libraryIndexRun;
+			const canRead = () => run === this.libraryIndexRun && !this.trashViewClosed && !this.isSidebarViewHidden();
+			this.libraryIndexPending = false;
+			let result: CatalogLibraryIndexesResult | null = null;
+			let failed = false;
 			try {
-				const result = await this.getCatalogReadService().getLibraryIndexes();
-				if (!this.trashViewClosed && key === this.getLibraryIndexContextKey()) {
-					if (result.complete && !result.invalidated && result.value !== null
-						&& result.catalogRevision === this.catalogRevision
-						&& catalogCoverageKey(result.coverage) === catalogCoverageKey(this.catalogCoverage)) {
-						this.librarySummary = result.value.summary;
-						this.libraryTagFacets = result.value.facets;
-						this.libraryIndexRevision = result.catalogRevision;
-						this.libraryIndexCoverageKey = catalogCoverageKey(result.coverage);
-						committed = true;
-					} else {
-						this.libraryIndexRevision = -1;
-						this.libraryIndexError = ["degraded", "retrying", "read-only"].includes(result.lifecycle.state);
-					}
-				}
+				result = await this.getCatalogReadService().getLibraryIndexes(canRead);
 			} catch {
-				if (key === this.getLibraryIndexContextKey() && !this.trashViewClosed) {
-					this.libraryIndexRevision = -1;
-					this.libraryIndexError = true;
-				}
-			} finally {
-				if (key === this.getLibraryIndexContextKey() && !this.trashViewClosed) {
-					if (committed || this.libraryIndexError || (this.catalogCoverage !== null && isCompleteCatalogCoverage(this.catalogCoverage))) {
-						this.libraryIndexesUpdating = false;
-					}
-					this.renderStats();
-					this.renderTags();
-				}
+				failed = true;
 			}
-			// 同上下文来访者共享刚完成的请求；只补一次最新上下文的需求。
-			if (this.libraryIndexRequestedKey === key) this.libraryIndexRequestedKey = null;
+			// 交给当前批次的收尾重新读取，旧回调不得消费范围或可见性变化后的需求。
+			if (run !== this.libraryIndexRun || this.trashViewClosed) return;
+			if (this.isSidebarViewHidden()) { this.libraryIndexPending = true; return; }
+			if (result?.complete && !result.invalidated && result.value && isCompleteCatalogCoverage(result.coverage)) {
+				if (result.value === this.libraryIndexSnapshot?.value && !this.libraryIndexError) continue;
+				this.libraryIndexSnapshot = { scope, revision: result.catalogRevision, value: result.value };
+				this.libraryIndexError = false;
+			} else if (failed && !this.libraryIndexPending) {
+				this.libraryIndexError = true;
+			} else if (this.getPublishedLibraryIndexes() !== null) continue;
+			this.renderStats();
+			this.renderTags();
+			// 同一次读取期间的通知合并为一次查验，列表版本可能尚未更新。
 		}
 	}
 
@@ -9525,12 +9521,9 @@ export class KnomoView extends ItemView {
 	private async ensureSidebarIndexes(): Promise<void> {
 		if (this.trashViewClosed) return;
 		// 打开动作负责首次绘制，不依赖已就绪索引再次发布通知。
+		this.renderStats();
 		this.renderTags();
-		if (this.libraryTagFacets === null || this.librarySummary === null
-			|| this.libraryIndexRevision !== this.catalogRevision
-			|| this.libraryIndexCoverageKey !== catalogCoverageKey(this.catalogCoverage)) {
-			void this.refreshCatalogLibraryIndexes();
-		}
+		this.ensureLibraryIndexesRequested();
 		// 桌面侧栏在普通首屏常驻，数量保持未知，直到共享回收站状态就绪。
 		if (Platform.isMobile) void this.trashMemoController.ensureLoaded();
 		try {

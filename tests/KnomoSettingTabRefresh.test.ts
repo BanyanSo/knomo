@@ -171,7 +171,7 @@ test("重建与 Monthly 重试结果在需要处理区域消失及重绘后仍�
 		Object.assign(tab, { containerEl: root, settingsSession: 0, selectedTab: "record", getAttentionKinds: () => [],
 			renderRecordSettings: () => {}, renderArchiveSettings: () => {}, renderAboutSettings: () => {},
 			memoCommandService: { rebuildLocalCatalog: async () => {} },
-			catalogReadService: { getLibraryIndexes: async () => ({ complete: action !== "rebuild-incomplete", invalidated: false }) },
+			catalogReadService: { getLibraryIndexStatus: async () => ({ complete: action !== "rebuild-incomplete", invalidated: false }) },
 			monthlyProjectionCoordinator: { run: async () => ({ failed: action === "monthly-failed" ? 1 : 0 }), getProjectionState: () => "ready" },
 			refreshOpenKnomoViews: async () => { throw new Error("view render unavailable"); },
 		});

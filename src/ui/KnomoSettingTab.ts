@@ -1113,7 +1113,7 @@ export class KnomoSettingTab extends PluginSettingTab {
 		try {
 			this.showAttentionResult(t("settings.rebuild.catalogStatus"), false, session, false);
 			await this.memoCommandService.rebuildLocalCatalog();
-			const status = await this.catalogReadService.getLibraryIndexes();
+			const status = await this.catalogReadService.getLibraryIndexStatus();
 			this.showAttentionResult(t(status.complete && !status.invalidated ? "settings.rebuild.catalogComplete" : "settings.rebuild.incomplete"),
 				!status.complete || status.invalidated, session);
 			try { await this.refreshOpenKnomoViews(); }

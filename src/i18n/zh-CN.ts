@@ -274,7 +274,6 @@ export const zhCN = {
 	"recordStats.activeHours": "记录时间分布",
 	"recordStats.commonTags": "常用标签",
 	"recordStats.commonTags.empty": "这一范围内还没有标签",
-	"status.updating": "更新中",
 	"recordStats.error.title": "记录统计加载失败",
 	"recordStats.error.desc": "无法读取完整的 Memos 数据，请重新加载。",
 	"recordStats.error.retry": "重新加载",

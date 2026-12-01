@@ -559,12 +559,19 @@ export default class KnomoPlugin extends Plugin {
 
 		let observedDailyScope = getDailyScope();
 		let confirmedDailyScope = observedDailyScope;
+		this.catalogReadService.setLibraryIndexScope(observedDailyScope);
 		this.register(dailyNotesProvider.onChanged(() => {
 			const scope = getDailyScope();
 			if (scope === observedDailyScope) return;
 			observedDailyScope = scope;
 			this.catalogIndexCoordinator!.invalidateDailyScope();
 			invalidateCatalogInventory();
+			this.catalogReadService?.setLibraryIndexScope(scope);
+			for (const leaf of this.app.workspace.getLeavesOfType(KNOMO_VIEW_TYPE)) {
+				if (!(leaf.view instanceof KnomoView)) continue;
+				try { leaf.view.updateSidebarDailyScope(scope); }
+				catch (error) { leaf.view.reportViewRefreshFailure(error, "sidebar-scope"); }
+			}
 		}));
 		this.app.workspace.onLayoutReady(() => {
 			if (lowPriorityWorkQueue.signal.aborted) return;
@@ -840,9 +847,11 @@ export default class KnomoPlugin extends Plugin {
 
 	private async runRefreshOpenViews(forceRebuild = false): Promise<void> {
 		const refreshes = this.app.workspace.getLeavesOfType(KNOMO_VIEW_TYPE).map(async (leaf) => {
-			if (leaf.view instanceof KnomoView) {
-				try { await leaf.view.refresh(forceRebuild); }
-				catch (error) { leaf.view.reportViewRefreshFailure(error); }
+			const view = leaf.view;
+			if (view instanceof KnomoView) {
+				void view.refreshCatalogLibraryIndexes().catch(error => view.reportViewRefreshFailure(error, "sidebar-refresh"));
+				try { await view.refresh(forceRebuild); }
+				catch (error) { view.reportViewRefreshFailure(error); }
 			}
 		});
 		await Promise.all(refreshes);

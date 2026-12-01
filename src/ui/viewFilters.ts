@@ -54,7 +54,7 @@ export interface RegularFilterCopy {
 
 export function collectTagsFromCounts(
 	counts: ReadonlyMap<string, number>,
-	displayTags: Map<string, string>,
+	displayTags: ReadonlyMap<string, string>,
 	fallbackNames: ReadonlyMap<string, string> = new Map(),
 ): TagSummary[] {
 	const keys = collectTagKeys(counts, fallbackNames);
@@ -378,7 +378,7 @@ export function getSearchDateLabel(filter: SearchDateFilter): string {
 	return t("date.lastMonth");
 }
 
-function getTagDisplayName(key: string, fallbackName: string, displayTags: Map<string, string>): string {
+function getTagDisplayName(key: string, fallbackName: string, displayTags: ReadonlyMap<string, string>): string {
 	const displayName = displayTags.get(key);
 	if (displayName !== undefined) {
 		return displayName;

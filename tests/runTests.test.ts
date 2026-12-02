@@ -39,6 +39,17 @@ test("Node 与浏览器集合互斥，全量按顺序覆盖两者，显式文件
 		assert.deepEqual(getTestRuns(sources, ["--suite=browser"]), [browser]);
 		assert.deepEqual(getTestRuns(sources, ["--suite=all"]), [node, browser]);
 		assert.deepEqual(getTestRuns(sources, ["--files", ...sources]), [{ sourceFileNames: sources, browser: false }]);
+		const targeted = ["--suite=browser", "--test-reporter=dot", "--files", "tests/Future.test.ts"];
+		const selection = getRunTestSelection(sources, targeted);
+		assert.deepEqual(selection, { sourceFileNames: ["Future.test.ts"], extraNodeTestArgs: ["--test-reporter=dot"] });
+		assert.deepEqual(getTestRuns(selection.sourceFileNames, targeted), [browser]);
+		assert.throws(() => getTestRuns(sources, targeted), /Not Chromium test files: Plain\.test\.ts/u);
+		fs.copyFileSync(path.join("tests", "Future.test.ts"), path.join("tests", "AlsoBrowser.test.ts"));
+		const multiple = [...targeted, "AlsoBrowser.test.ts"];
+		const multipleSelection = getRunTestSelection([...sources, "AlsoBrowser.test.ts"], multiple);
+		assert.deepEqual(getTestRuns(multipleSelection.sourceFileNames, multiple), [{
+			sourceFileNames: ["AlsoBrowser.test.ts", "Future.test.ts"], browser: true,
+		}]);
 	} finally { process.chdir(previousCwd); fs.rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -65,7 +76,7 @@ test("全量只执行各文件一次，Node 失败停止，浏览器失败传回
 				"require('node:test')('phase fixture', () => {",
 				"require('node:fs').appendFileSync('phase-log.txt', '" + name + "\\n');",
 				"assert.equal(Boolean(process.env.KNOMO_LAYOUT_PLAYWRIGHT), " + browser + ");",
-				"assert.equal(process.env.KNOMO_TEST_SCALE, 'stress');",
+				"assert.equal(process.env.KNOMO_TEST_SCALE, process.env.KNOMO_EXPECT_SCALE || 'stress');",
 				"assert.notEqual(process.env.KNOMO_FAIL_PHASE, '" + name + "');",
 				"});",
 			].join("\n"));
@@ -81,6 +92,14 @@ test("全量只执行各文件一次，Node 失败停止，浏览器失败传回
 			assert.equal(result.status, failure ? 1 : 0, result.stderr || result.stdout);
 			assert.deepEqual(fs.readFileSync(trace, "utf8").trim().split("\n"), expected);
 		}
+		fs.writeFileSync(path.join(root, "phase-log.txt"), "");
+		const env: NodeJS.ProcessEnv = { ...process.env, KNOMO_LAYOUT_PLAYWRIGHT: playwright };
+		delete env.NODE_TEST_CONTEXT;
+		const result = spawnSync(process.execPath, [
+			path.join(compiled, "scripts/run-tests.js"), "--suite=browser", "--test-reporter=spec", "--files", "Browser.test.ts",
+		], { cwd: root, encoding: "utf8", env: { ...env, KNOMO_EXPECT_SCALE: "normal" } });
+		assert.equal(result.status, 0, result.stderr || result.stdout);
+		assert.equal(fs.readFileSync(path.join(root, "phase-log.txt"), "utf8"), "Browser\n");
 	} finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -92,8 +111,8 @@ test("node 集合显式关闭浏览器，局部测试仍保留调用者的环境
 });
 
 test("all 和 browser 缺少浏览器依赖时返回失败并说明安装方法", () => {
-	for (const suite of ["all", "browser"]) {
-		const result = spawnSync(process.execPath, [runnerPath, `--suite=${suite}`], {
+	for (const args of [["--suite=all"], ["--suite=browser"], ["--suite=browser", "--files", "NavigationFocus.browser.test.ts"]]) {
+		const result = spawnSync(process.execPath, [runnerPath, ...args], {
 			encoding: "utf8", env: { ...process.env, KNOMO_LAYOUT_PLAYWRIGHT: path.join(os.tmpdir(), "knomo-no-playwright-installed.cjs") },
 		});
 		assert.equal(result.status, 1, result.stderr);

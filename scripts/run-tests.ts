@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { prepareObsidianStub } from "../tests/helpers/obsidianStub";
 
 const TESTS_DIR = "tests";
@@ -46,7 +47,7 @@ export function getRunTestSelection(sourceFileNames: readonly string[], args: re
 	if (suiteArgs.length > 1 || !["product", "tooling", "stress", "node", "browser", "all"].includes(suite)) {
 		throw new Error("Pass one --suite=product, --suite=tooling, --suite=stress, --suite=node, --suite=browser or --suite=all.");
 	}
-	if (markerIndex !== -1 && suiteArgs.length > 0) {
+	if (markerIndex !== -1 && suiteArgs.length > 0 && suite !== "browser") {
 		throw new Error("Use either --suite or --files, not both.");
 	}
 	if (markerIndex === -1) {
@@ -76,7 +77,7 @@ export function getRunTestSelection(sourceFileNames: readonly string[], args: re
 
 	return {
 		sourceFileNames: [...new Set(requestedSourceFileNames)].sort(),
-		extraNodeTestArgs: args.slice(0, markerIndex),
+		extraNodeTestArgs: runnerArgs.filter((arg) => !arg.startsWith("--suite=")),
 	};
 }
 
@@ -94,6 +95,10 @@ export function getTestRuns(sourceFileNames: readonly string[], args: readonly s
 
 	const browserSources = getBrowserTestSources(sourceFileNames);
 	const browserSet = new Set(browserSources);
+	if (browser && args.includes(TEST_FILES_MARKER)) {
+		const otherFiles = sourceFileNames.filter(file => !browserSet.has(file));
+		if (otherFiles.length > 0) throw new Error(`Not Chromium test files: ${otherFiles.join(", ")}`);
+	}
 	const runs = [];
 	if (all || node) runs.push({ sourceFileNames: sourceFileNames.filter(file => !browserSet.has(file)), browser: false });
 	if (all || browser) runs.push({ sourceFileNames: browserSources, browser: true });
@@ -121,6 +126,7 @@ export async function prepareTestEnvironment(args: readonly string[], environmen
 }
 
 export async function runTests(args: readonly string[] = []): Promise<number> {
+	const timing = process.env.KNOMO_TEST_TIMING === "1";
 	let selection: RunTestSelection;
 	let runs: ReturnType<typeof getTestRuns>;
 	try {
@@ -149,8 +155,14 @@ export async function runTests(args: readonly string[] = []): Promise<number> {
 	}
 
 	let environment: NodeJS.ProcessEnv;
+	const preflightStarted = performance.now();
 	try { environment = await prepareTestEnvironment(args); }
 	catch (error) { console.error(error instanceof Error ? error.message : String(error)); return 1; }
+	finally {
+		if (timing && compiledRuns.some(run => run.browser)) {
+			console.error(`[timing] Chromium preflight: ${(performance.now() - preflightStarted).toFixed(0)} ms`);
+		}
+	}
 	if (args.includes("--suite=node")) {
 		console.warn("Node suite: run npm run test:browser or npm run test:all for real browser coverage.");
 	} else if (!environment.KNOMO_LAYOUT_PLAYWRIGHT && getBrowserTestSources(selection.sourceFileNames).length > 0) {
@@ -158,16 +170,22 @@ export async function runTests(args: readonly string[] = []): Promise<number> {
 	}
 	await prepareObsidianStub();
 	const scale = ["--suite=stress", "--suite=node", "--suite=all"].some(arg => args.includes(arg)) ? "stress" : "normal";
+	const reporterArgs = selection.extraNodeTestArgs.some(arg => /^--test-reporter(?:=|$)/u.test(arg))
+		? []
+		: [`--test-reporter=${pathToFileURL(path.resolve("scripts/test-timing.cjs"))}`];
+	const nodeArgs = timing ? [...selection.extraNodeTestArgs, ...reporterArgs] : selection.extraNodeTestArgs;
 	for (const run of compiledRuns) {
 		const env: NodeJS.ProcessEnv = { ...environment, KNOMO_TEST_PREPARED: "1", KNOMO_TEST_SCALE: scale };
 		if (args.includes("--suite=all")) {
 			console.log(run.browser ? "\n==> Browser tests" : "\n==> Node tests");
 			if (!run.browser) delete env.KNOMO_LAYOUT_PLAYWRIGHT;
 		}
-		const result = spawnSync(process.execPath, getNodeTestArgs(run.files, selection.extraNodeTestArgs, run.browser ? 1 : 2), {
+		const started = performance.now();
+		const result = spawnSync(process.execPath, getNodeTestArgs(run.files, nodeArgs, run.browser ? 1 : 2), {
 			stdio: "inherit",
 			env,
 		});
+		if (timing) console.error(`[timing] ${run.browser ? "Chromium" : "Node"}: ${(performance.now() - started).toFixed(0)} ms`);
 
 		if (result.error !== undefined) {
 			console.error(result.error.message);

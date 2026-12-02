@@ -789,7 +789,9 @@ npm run test:file -- tests/<Name>.test.ts
 
 执行 `npm ci` 后，首次使用运行 `npm run test:browser:install` 安装固定 Playwright 对应的 Chromium；Linux CI 使用 `npx playwright install --with-deps chromium`。默认 Chromium 无需配置环境变量；仍可用 `KNOMO_LAYOUT_PLAYWRIGHT` 和 `KNOMO_LAYOUT_BROWSER` 指定其他已安装的模块／浏览器通道，缺失时强制检查会失败。测试目录不变，新文件默认进入产品集合，`test:file` 可选择任一集合的文件。浏览器及合成 trace 测试不替代 Obsidian 宿主或真实设备验收。
 
-persistence、migration、identity、数据安全及跨服务语义修改须先补有效回归，再运行 `npm run test:quiet` 和 `npm run typecheck`。需要验证构建产物时运行 `npm run build`。仅因新增修改、失败或未解决风险扩大或重复检查；未执行的检查单独说明。
+只验证受影响的浏览器文件时，运行 `npm run test:browser -- --files tests/MobilePopupLayout.test.ts`，也可以一次传入多个文件。`test:file` 默认不会启用 Chromium。设置 `KNOMO_TEST_TIMING=1` 可输出编译、浏览器启动检查及各测试阶段的耗时。使用默认测试报告器时还会列出最慢的文件。
+
+改变架构、持久化、迁移、Vault 删除、并发或跨服务协作语义时，先补有效的定向回归，最终候选运行 `npm run test:all` 和 `npm run typecheck`。需要验证构建产物时运行 `npm run build`。仅因新增修改、失败或未解决风险扩大或重复检查；未执行的检查单独说明。
 
 `npm run build` 将发布用的 `main.js`、`manifest.json` 和压缩后的 `styles.css` 输出到 `dist/`。本地安装或发布请使用该目录下的三个文件；根目录的 `styles.css` 保留为可读源码。
 

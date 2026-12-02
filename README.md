@@ -787,7 +787,9 @@ npm run test:file -- tests/<Name>.test.ts
 
 After `npm ci`, install the pinned Playwright Chromium once with `npm run test:browser:install` (Linux CI: `npx playwright install --with-deps chromium`). No environment variables are needed for Chromium. Optional `KNOMO_LAYOUT_PLAYWRIGHT` and `KNOMO_LAYOUT_BROWSER` overrides still select another installed module/channel; missing browsers fail the required checks. Tests remain in the same directory, new files default to the product set, and `test:file` can select files from either set. Browser and synthetic trace tests do not replace Obsidian host or real-device acceptance.
 
-Persistence, migration, identity, data-safety and cross-service semantic changes require focused regression coverage followed by `npm run test:quiet` and `npm run typecheck`. Run `npm run build` when build artifacts need verification. Expand or repeat checks only for new changes, failures or unresolved risks; report unrun checks separately.
+To run only the affected browser files, use `npm run test:browser -- --files tests/MobilePopupLayout.test.ts`. You can pass several files at once. The `test:file` command leaves Chromium disabled by default. Set `KNOMO_TEST_TIMING=1` to print compile, browser preflight and test phase timings. The default reporting mode also lists the slowest files.
+
+For changes to architecture, persistence, migration, Vault deletion, concurrency or cross-service behavior, add focused regression coverage and run `npm run test:all` and `npm run typecheck` on the final candidate. Run `npm run build` when build artifacts need verification. Expand or repeat checks only for new changes, failures or unresolved risks, and report unrun checks separately.
 
 `npm run build` writes the release assets `main.js`, `manifest.json`, and minified `styles.css` to `dist/`. Use these three files for local installation or publication; the root `styles.css` remains readable source.
 

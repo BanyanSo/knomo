@@ -8,7 +8,7 @@ import { DiaryMemoParser } from "./DiaryMemoParser";
 export type DailyWriteMode = "active_editor" | "vault_process";
 
 export interface DailyWritePrepareInput {
-	// Trash 在编辑器路径中也必须确认磁盘基线；普通命令保持原行为。
+	// Trash 在准备阶段也需要确认磁盘基线，之后才允许保存快照。
 	requireDiskMatch?: boolean;
 	file: TFile;
 	logicalDate: string;
@@ -21,9 +21,8 @@ export interface DailyWritePrepareInput {
 export interface PreparedDailyWrite {
 	readonly sourcePath: string;
 	readonly scopeRevision?: number;
-	readonly verifyDiskOwnership: boolean;
+	readonly verifyDiskBaseline: boolean;
 	validateTarget?: DailyWritePrepareInput["validateTarget"];
-	requireDiskMatch?: boolean;
 	file: TFile;
 	logicalDate: string;
 	mode: DailyWriteMode;
@@ -86,9 +85,8 @@ export class DailyMemoWriteGateway {
 		return {
 			sourcePath,
 			scopeRevision: target.scopeRevision,
-			verifyDiskOwnership: input.expectedRevision !== null || input.requireDiskMatch === true,
+			verifyDiskBaseline: input.expectedRevision !== null || input.requireDiskMatch === true,
 			validateTarget: input.validateTarget,
-			requireDiskMatch: input.requireDiskMatch,
 			file: input.file,
 			logicalDate: input.logicalDate,
 			mode,
@@ -104,10 +102,10 @@ export class DailyMemoWriteGateway {
 	async commit(prepared: PreparedDailyWrite): Promise<DailyWriteResult> {
 		this.assertTarget(prepared);
 		if (prepared.mode === "active_editor") {
-			// 新建入口已核对目标归属；已有记录和 Trash 在编辑器提交前再次确认磁盘。
-			if (prepared.verifyDiskOwnership) {
+			// 已有记录复用提交前的磁盘读取，避免旧编辑器缓冲区覆盖同步进来的内容。
+			if (prepared.verifyDiskBaseline) {
 				const disk = await this.app.vault.read(prepared.file);
-				if (hasKnomoMonthlyArchiveMarker(disk) || (prepared.requireDiskMatch && disk !== prepared.beforeContent)) {
+				if (disk !== prepared.beforeContent) {
 					throw new StaleDailyWriteError(prepared.file.path);
 				}
 			}

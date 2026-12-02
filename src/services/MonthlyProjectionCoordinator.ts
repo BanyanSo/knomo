@@ -62,6 +62,12 @@ interface MonthlyProjectionCheckpoint {
 	metadata: Record<string, MonthlyProjectionMetadata>;
 }
 
+interface IncompletePeriod {
+	version: number;
+	generation: number;
+	retryAt?: number;
+}
+
 // 职责：合并月份失效并更新可重建的 Monthly view；失败不得进入 Daily、Catalog 或 identity 链路。
 export class MonthlyProjectionCoordinator {
 	private readonly debounceMs: number;
@@ -73,7 +79,7 @@ export class MonthlyProjectionCoordinator {
 	private readonly invalidationVersions = new Map<string, number>();
 	private readonly periodPriorities = new Map<string, number>();
 	private readonly failedPeriods = new Set<string>();
-	private readonly incompleteVersions = new Map<string, number>();
+	private readonly incompletePeriods = new Map<string, IncompletePeriod>();
 	private readonly lastProjectedAt = new Map<string, number>();
 	private readonly metadata = new Map<string, MonthlyProjectionMetadata>();
 	private readonly pathQueues = new Map<string, Promise<void>>();
@@ -164,7 +170,7 @@ export class MonthlyProjectionCoordinator {
 		const checkpointWrite = !checkpointMatches || needsCurrent || hasLiveInvalidations
 			? this.persistCheckpoint() : Promise.resolve();
 		this.notifyStateChanged();
-		if (this.hasRunnablePending()) this.scheduleRun(this.getNextDelay());
+		this.schedulePendingRun();
 		await Promise.all([checkpointWrite, discovery]);
 	}
 
@@ -174,6 +180,13 @@ export class MonthlyProjectionCoordinator {
 
 	async handleConfigurationChanged(): Promise<void> {
 		const generation = ++this.configurationGeneration;
+		let hadReadRetry = false;
+		for (const period of this.incompletePeriods.values()) {
+			if (period.retryAt === undefined) continue;
+			period.retryAt = undefined;
+			hadReadRetry = true;
+		}
+		if (hadReadRetry) this.clearRunTimer();
 		const previous = this.configuration;
 		const next = await this.options.inputBuilder.getConfigurationSnapshot();
 		if (generation !== this.configurationGeneration || this.isStopped()) return;
@@ -191,9 +204,9 @@ export class MonthlyProjectionCoordinator {
 				if (this.pendingPeriods.size === 0) this.markPending(this.getCurrentPeriod(), MONTHLY_URGENT_PRIORITY);
 				await this.persistCheckpoint();
 				this.notifyStateChanged();
-				this.scheduleRun(this.getNextDelay());
+				this.schedulePendingRun();
 				if (this.discoveryPending) await this.discoverHistoricalPeriods(true, true);
-			}
+			} else if (hadReadRetry) this.schedulePendingRun();
 			return;
 		}
 		this.configuration = next;
@@ -208,6 +221,7 @@ export class MonthlyProjectionCoordinator {
 		await this.persistCheckpoint();
 		await this.reconcileMissedChanges();
 		await this.discoverHistoricalPeriods(false);
+		if (hadReadRetry) this.schedulePendingRun();
 	}
 
 	async resumeConfirmedInventory(scope = this.configuration?.dailyScopeKey): Promise<void> {
@@ -244,7 +258,7 @@ export class MonthlyProjectionCoordinator {
 			await this.invalidateChangedPeriods(periods);
 			return;
 		}
-		const incomplete = periods.filter(period => this.incompleteVersions.has(period));
+		const incomplete = periods.filter(period => this.incompletePeriods.has(period));
 		if (change === "source-readable" && incomplete.length === 0) return;
 		await this.runBackground(async () => {
 			if (incomplete.length > 0) await this.invalidateChangedPeriods(incomplete);
@@ -291,14 +305,14 @@ export class MonthlyProjectionCoordinator {
 		const validPeriods = [...new Set(periods)].filter(period => /^\d{4}-(?:0[1-9]|1[0-2])$/u.test(period)).sort();
 		if (validPeriods.length === 0) return;
 		for (const period of validPeriods) this.markPending(period, priority);
-		let delay = this.retryDelayMs;
+		let checkpointFailed = true;
 		try {
 			await this.persistCheckpoint();
-			delay = this.getNextDelay();
+			checkpointFailed = false;
 		} finally {
 			// 保存失败也保留内存中的待办，按错误重试间隔重新调度。
 			this.notifyStateChanged();
-			this.scheduleRun(delay);
+			this.schedulePendingRun(checkpointFailed);
 		}
 	}
 
@@ -321,9 +335,7 @@ export class MonthlyProjectionCoordinator {
 		}
 		if (this.running !== null) return this.running;
 		this.running = this.runOnce(ignoreCooldown).then((result) => {
-			if (this.hasRunnablePending()) {
-				this.scheduleRun(result.failed > 0 ? this.retryDelayMs : this.getNextDelay());
-			}
+			this.schedulePendingRun(result.failed > 0);
 			return result;
 		}).finally(() => {
 			this.running = null;
@@ -354,21 +366,26 @@ export class MonthlyProjectionCoordinator {
 		let failed = 0;
 		for (const period of this.getPendingPeriodsInPriorityOrder()) {
 			const invalidationVersion = this.invalidationVersions.get(period) ?? 0;
-			if (!ignoreCooldown && this.incompleteVersions.get(period) === invalidationVersion) continue;
+			const incomplete = this.incompletePeriods.get(period);
+			if (!ignoreCooldown && incomplete
+				&& (incomplete.generation !== this.configurationGeneration || incomplete.retryAt === undefined || this.now() < incomplete.retryAt)) continue;
 			const priority = this.periodPriorities.get(period) ?? MONTHLY_NORMAL_PRIORITY;
 			const lastProjected = this.lastProjectedAt.get(period);
 			if (!ignoreCooldown && lastProjected !== undefined && this.now() - lastProjected < this.cooldownMs) continue;
+			const retryAtBeforeRun = incomplete?.retryAt;
+			const generation = this.configurationGeneration;
+			const inventoryRevision = this.options.inputBuilder.getInventoryRevision();
+			if (incomplete) incomplete.retryAt = undefined;
 			try {
-				const generation = this.configurationGeneration;
-				const inventoryRevision = this.options.inputBuilder.getInventoryRevision();
 				const outcome = await this.runLowPriorityTask(period, () => this.project(period, invalidationVersion));
 				if (this.isStopped() || !this.isProjectionAllowed() || this.configurationGeneration !== generation
 					|| this.options.inputBuilder.getInventoryRevision() !== inventoryRevision
 					|| (this.invalidationVersions.get(period) ?? 0) !== invalidationVersion) continue;
-				if (outcome === "incomplete") {
-					if ((this.invalidationVersions.get(period) ?? 0) === invalidationVersion) {
-						this.incompleteVersions.set(period, invalidationVersion);
-					}
+				if (outcome !== "complete") {
+					// 只有本版本第一次遇到正文读取异常时才安排一次补试。
+					const retryAt = outcome === "source-read-failed" && incomplete?.version !== invalidationVersion
+						? this.now() + this.retryDelayMs : undefined;
+					this.incompletePeriods.set(period, { version: invalidationVersion, generation, retryAt });
 					this.failedPeriods.delete(period);
 					await this.persistCheckpoint();
 					continue;
@@ -389,7 +406,7 @@ export class MonthlyProjectionCoordinator {
 					throw error;
 				}
 				this.failedPeriods.delete(period);
-				this.incompleteVersions.delete(period);
+				this.incompletePeriods.delete(period);
 				this.lastProjectedAt.set(period, this.now());
 				projected += 1;
 			} catch (error) {
@@ -402,13 +419,18 @@ export class MonthlyProjectionCoordinator {
 				this.failedPeriods.add(period);
 				failed += 1;
 			} finally {
+				// 其他月份使共享清单失效时，同月同版本的补试尚未得到有效结果。
+				if (incomplete && this.incompletePeriods.get(period) === incomplete && generation === this.configurationGeneration
+					&& inventoryRevision !== this.options.inputBuilder.getInventoryRevision()) {
+					incomplete.retryAt = retryAtBeforeRun;
+				}
 				await this.yieldControl();
 			}
 		}
 		return { projected, failed };
 	}
 
-	private async project(period: string, invalidationVersion: number): Promise<"complete" | "incomplete"> {
+	private async project(period: string, invalidationVersion: number): Promise<"complete" | "source-unavailable" | "source-read-failed"> {
 		const generation = this.configurationGeneration;
 		const inventoryRevision = this.options.inputBuilder.getInventoryRevision();
 		let sourcesCurrent = () => true;
@@ -419,7 +441,7 @@ export class MonthlyProjectionCoordinator {
 			if ((this.invalidationVersions.get(period) ?? 0) !== invalidationVersion) throw new MonthlyProjectionStaleError();
 		};
 		const targetPath = this.options.inputBuilder.getTargetPath(period);
-		let outcome: "complete" | "incomplete" = "complete";
+		let outcome: "complete" | "source-unavailable" | "source-read-failed" = "complete";
 		await this.enqueuePath(targetPath, async () => {
 			assertCurrent();
 			const existing = this.app.vault.getAbstractFileByPath(targetPath);
@@ -446,7 +468,7 @@ export class MonthlyProjectionCoordinator {
 			const built = await this.options.inputBuilder.build(period, runtime);
 			assertTarget();
 			if (built.status === "incomplete") {
-				outcome = "incomplete";
+				outcome = built.reason;
 				return;
 			}
 			sourcesCurrent = built.isCurrent;
@@ -596,7 +618,7 @@ export class MonthlyProjectionCoordinator {
 	}
 
 	private markPending(period: string, priority: number): void {
-		this.incompleteVersions.delete(period);
+		this.incompletePeriods.delete(period);
 		this.pendingPeriods.add(period);
 		this.periodPriorities.set(period, Math.min(priority, this.periodPriorities.get(period) ?? priority));
 		this.invalidationVersions.set(period, (this.invalidationVersions.get(period) ?? 0) + 1);
@@ -748,7 +770,7 @@ export class MonthlyProjectionCoordinator {
 			this.pendingPeriods.add(item.period);
 			this.periodPriorities.set(item.period, Math.min(this.periodPriorities.get(item.period) ?? item.priority, item.priority));
 			this.invalidationVersions.set(item.period, Math.max(this.invalidationVersions.get(item.period) ?? 0, item.invalidationVersion));
-			this.incompleteVersions.delete(item.period);
+			this.incompletePeriods.delete(item.period);
 		}
 		for (const [period, value] of Object.entries(checkpoint.metadata)) {
 			this.metadata.set(period, value);
@@ -798,11 +820,6 @@ export class MonthlyProjectionCoordinator {
 		});
 	}
 
-	private hasRunnablePending(): boolean {
-		return [...this.pendingPeriods].some((period) =>
-			this.incompleteVersions.get(period) !== (this.invalidationVersions.get(period) ?? 0));
-	}
-
 	private runLowPriorityTask<T>(period: string, action: () => Promise<T>, periodPriority = this.periodPriorities.get(period)): Promise<T> {
 		const priority = periodPriority === MONTHLY_URGENT_PRIORITY
 			? MONTHLY_CHANGED_WORK_PRIORITY
@@ -840,7 +857,7 @@ export class MonthlyProjectionCoordinator {
 	private scheduleRun(delay = this.debounceMs): void {
 		if (this.isStopped() || this.configuration === null || !this.isProjectionAllowed()) return;
 		const win = this.app.workspace.containerEl.win;
-		if (this.timer !== null) win.clearTimeout(this.timer);
+		this.clearRunTimer();
 		this.timer = win.setTimeout(() => {
 			this.timer = null;
 			void this.runBackground(() => this.run());
@@ -892,14 +909,29 @@ export class MonthlyProjectionCoordinator {
 		return this.options.isProjectionAllowed?.() ?? true;
 	}
 
-	private getNextDelay(): number {
-		let delay = this.debounceMs;
+	private schedulePendingRun(afterFailure = false): void {
+		const now = this.now();
+		let regularDelay = this.debounceMs;
+		let regularPending = false;
+		let readRetryDelay = Number.POSITIVE_INFINITY;
 		for (const period of this.pendingPeriods) {
 			const lastProjected = this.lastProjectedAt.get(period);
-			if (lastProjected === undefined) continue;
-			delay = Math.max(delay, this.cooldownMs - Math.max(0, this.now() - lastProjected));
+			const cooldown = lastProjected === undefined ? 0 : this.cooldownMs - Math.max(0, now - lastProjected);
+			const incomplete = this.incompletePeriods.get(period);
+			if (!incomplete) {
+				regularPending = true;
+				regularDelay = Math.max(regularDelay, cooldown);
+			} else if (incomplete.generation === this.configurationGeneration && incomplete.retryAt !== undefined) {
+				readRetryDelay = Math.min(readRetryDelay, Math.max(0, cooldown, incomplete.retryAt - now));
+			}
 		}
-		return delay;
+		if (regularPending) readRetryDelay = Math.min(readRetryDelay, afterFailure ? this.retryDelayMs : regularDelay);
+		if (Number.isFinite(readRetryDelay)) this.scheduleRun(readRetryDelay);
+	}
+
+	private clearRunTimer(): void {
+		if (this.timer !== null) this.app.workspace.containerEl.win.clearTimeout(this.timer);
+		this.timer = null;
 	}
 
 	private notifyStateChanged(): void {
@@ -913,8 +945,7 @@ export class MonthlyProjectionCoordinator {
 
 	private stop(): void {
 		this.stopped = true;
-		if (this.timer !== null) this.app.workspace.containerEl.win.clearTimeout(this.timer);
-		this.timer = null;
+		this.clearRunTimer();
 		this.pathQueues.clear();
 	}
 }

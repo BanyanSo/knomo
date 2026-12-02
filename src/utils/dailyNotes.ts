@@ -118,7 +118,7 @@ const MONTH_NAMES = new Map<string, number>([
 	["十二月", 12],
 ]);
 
-export const DAILY_PATH_RULE_VERSION = 4;
+export const DAILY_PATH_RULE_VERSION = 5;
 
 export function normalizeDailyFolder(folder: string | null): string {
 	return normalizePath(folder ?? "").replace(/^\/+|\/+$/g, "");
@@ -172,8 +172,6 @@ export function parseDailyNoteDateFromPath(path: string, config: DailyNotesPathC
 	const fields = new Map<string, number>();
 	for (const [index, token] of pattern.tokens.entries()) {
 		const weekdayName = token === "dd" || token === "ddd" || token === "dddd";
-		// 星期名称和 d 参与本地周历定位。其他格式保留原有的日历日期回退行为。
-		if (!pattern.localWeekComplete && (weekdayName || token === "dayOfWeek")) continue;
 		const raw = match[index + 1];
 		const name = token === "year2" || token === "year4" ? "year"
 			: token === "weekYear2" || token === "weekYear4" ? "weekYear"
@@ -183,6 +181,8 @@ export function parseDailyNoteDateFromPath(path: string, config: DailyNotesPathC
 		const value = token === "monthName" ? parseMonthName(raw)
 			: weekdayName ? localeData.weekdaysParse(raw, token, true)
 			: token === "year2" || token === "weekYear2" || token === "localWeekYear2" ? obsidianMoment.parseTwoDigitYear(raw) : Number(raw);
+		// 日期完整时保留旧语言文件名的兼容性；本地周历仍需要能识别的星期。
+		if (weekdayName && typeof value !== "number" && !pattern.localWeekComplete) continue;
 		if (typeof value !== "number" || (fields.has(name) && fields.get(name) !== value)) return null;
 		fields.set(name, value);
 	}
@@ -203,8 +203,9 @@ export function parseDailyNoteDateFromPath(path: string, config: DailyNotesPathC
 		|| (day !== undefined && date.getDate() !== day)) return null;
 	const localDay = +calendarDate(date.getFullYear(), date.getMonth(), date.getDate());
 	if (ordinal !== undefined && (ordinal < 1 || +calendarDate(date.getFullYear(), 0, ordinal) !== localDay)) return null;
+	if (weekday !== undefined && (date.getDay() || 7) !== weekday) return null;
 	if (weekYear !== undefined && week !== undefined && weekday !== undefined
-		&& (week < 1 || weekday < 1 || weekday > 7 || +isoWeekDate(weekYear, week, weekday) !== localDay
+		&& (week < 1 || +isoWeekDate(weekYear, week, weekday) !== localDay
 			|| isoWeekDate(weekYear, week, 4).getFullYear() !== weekYear)) return null;
 	const dayOfWeek = fields.get("dayOfWeek");
 	if (dayOfWeek !== undefined && date.getDay() !== dayOfWeek) return null;

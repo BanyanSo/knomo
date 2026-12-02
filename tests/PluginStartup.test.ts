@@ -1175,4 +1175,91 @@ test("生产入口保留未确认的目录变动和单条缺口，Catalog 清理
 	await monthly.run(true);
 	assert.ok((await store.listFileHeaders()).some(header => header.sourcePath === newPath));
 	assert.match(vault.read(archive("2026-10")!)!, /from archived Daily/u);
+
+	const octoberArchive = vault.read(archive("2026-10")!);
+	const november = await app.vault.create("Daily/2026/11/01.md", "- 09:00 November before\n");
+	emit("create", november);
+	await catalog.waitForIdle();
+	await monthly.rebuildPeriod("2026-11");
+	assert.match(vault.read(archive("2026-11")!)!, /November before/u);
+	const finishCheck = deferred();
+	let probeFails = false;
+	const probing = t.mock.method(app.vault.adapter, "exists", async (path: string) => {
+		if (path !== newPath) return vault.paths().includes(path);
+		await finishCheck.promise;
+		if (probeFails) throw new Error("disk probe failed");
+		return true;
+	});
+	try {
+		vault.remove(newPath);
+		emit("delete", moved);
+		vault.replace(november.path, "- 09:00 healthy month\n");
+		emit("modify", november);
+		await monthly.rebuildPeriod("2026-10");
+		await monthly.run(true);
+		assert.equal(vault.read(archive("2026-10")!), octoberArchive);
+		assert.match(vault.read(archive("2026-11")!)!, /healthy month/u);
+		assert.ok((await store.listFileHeaders()).some(header => header.sourcePath === newPath));
+		assert.deepEqual(probing.mock.calls.map(call => call.arguments[0]), [newPath]);
+		finishCheck.resolve();
+		await catalog.waitForIdle();
+		await monthly.rebuildPeriod("2026-10");
+		assert.equal(vault.read(archive("2026-10")!), octoberArchive);
+		assert.ok((await store.listFileHeaders()).some(header => header.sourcePath === newPath));
+		probeFails = true;
+		emit("delete", moved);
+		await catalog.waitForIdle();
+		await monthly.rebuildPeriod("2026-10");
+		assert.equal(vault.read(archive("2026-10")!), octoberArchive);
+		assert.ok((await store.listFileHeaders()).some(header => header.sourcePath === newPath));
+		assert.deepEqual(probing.mock.calls.map(call => call.arguments[0]), [newPath, newPath]);
+	} finally {
+		finishCheck.resolve();
+		probing.mock.restore();
+	}
+
+	const restored = await app.vault.create(newPath, "- 10:00 restored from sync\n");
+	emit("create", restored);
+	await catalog.waitForIdle();
+	await monthly.run(true);
+	assert.match(vault.read(archive("2026-10")!)!, /10:00 restored from sync/u);
+	assert.ok((await store.listFileHeaders()).some(header => header.sourcePath === newPath));
+
+	const beforeQueuedDelete = vault.read(archive("2026-10")!);
+	const deleteEntered = deferred(), continueDelete = deferred();
+	let diskRestored = false;
+	const existsDuringDelete = t.mock.method(app.vault.adapter, "exists", async (path: string) =>
+		path === newPath ? diskRestored : vault.paths().includes(path));
+	const catalogStore = store.getStore();
+	const deletePartition = catalogStore.deleteFilePartition.bind(catalogStore);
+	const gatedDeletion = t.mock.method(catalogStore, "deleteFilePartition", async (...args: Parameters<typeof deletePartition>) => {
+		if (args[0] === newPath) {
+			deleteEntered.resolve();
+			await continueDelete.promise;
+		}
+		return deletePartition(...args);
+	});
+	try {
+		vault.remove(newPath);
+		emit("delete", restored);
+		await deleteEntered.promise;
+		diskRestored = true;
+		continueDelete.resolve();
+		await catalog.waitForIdle();
+		await monthly.run(true);
+		assert.equal(vault.read(archive("2026-10")!), beforeQueuedDelete);
+		assert.ok((await store.listFileHeaders()).some(header => header.sourcePath === newPath));
+		assert.deepEqual(existsDuringDelete.mock.calls.map(call => call.arguments[0]), [newPath, newPath]);
+	} finally {
+		continueDelete.resolve();
+		gatedDeletion.mock.restore();
+		existsDuringDelete.mock.restore();
+	}
+
+	vault.remove(newPath);
+	emit("delete", restored);
+	await catalog.waitForIdle();
+	await monthly.run(true);
+	assert.doesNotMatch(vault.read(archive("2026-10")!)!, /restored from sync/u);
+	assert.ok(!(await store.listFileHeaders()).some(header => header.sourcePath === newPath));
 });

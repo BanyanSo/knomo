@@ -32,6 +32,7 @@ export interface CompleteMonthlyProjectionBuildResult {
 
 export interface IncompleteMonthlyProjectionBuildResult {
 	status: "incomplete";
+	reason: "source-unavailable" | "source-read-failed";
 	period: string;
 	unavailableSourcePaths: string[];
 }
@@ -143,11 +144,14 @@ export class MonthlyProjectionInputBuilder {
 		const isCurrent = () => revision === this.dailyInventory.getRevision() && this.dailyInventory.hasScope(scopeKey)
 			&& sources.every(check => check());
 		const inventory = this.dailyInventory.listPeriod(period);
-		for (const { sourcePath, logicalDate, unconfirmed } of inventory) {
-			if (unconfirmed) return { status: "incomplete", period, unavailableSourcePaths: [sourcePath] };
+		const unconfirmed = inventory.find(entry => entry.unconfirmed);
+		if (unconfirmed !== undefined) {
+			return { status: "incomplete", reason: "source-unavailable", period, unavailableSourcePaths: [unconfirmed.sourcePath] };
+		}
+		for (const { sourcePath, logicalDate } of inventory) {
 			const file = this.app.vault.getAbstractFileByPath(sourcePath);
 			if (!(file instanceof TFile)) {
-				return { status: "incomplete", period, unavailableSourcePaths: [sourcePath] };
+				return { status: "incomplete", reason: "source-unavailable", period, unavailableSourcePaths: [sourcePath] };
 			}
 			const { mtime, size } = file.stat;
 			const current = () => file.path === sourcePath && this.app.vault.getAbstractFileByPath(sourcePath) === file
@@ -156,9 +160,12 @@ export class MonthlyProjectionInputBuilder {
 			try {
 				bytes = await this.app.vault.readBinary(file);
 			} catch {
-				return { status: "incomplete", period, unavailableSourcePaths: [sourcePath] };
+				const reason = current() && isCurrent() ? "source-read-failed" : "source-unavailable";
+				return { status: "incomplete", reason, period, unavailableSourcePaths: [sourcePath] };
 			}
-			if (!current() || bytes.byteLength !== size) return { status: "incomplete", period, unavailableSourcePaths: [sourcePath] };
+			if (!current() || bytes.byteLength !== size) {
+				return { status: "incomplete", reason: "source-unavailable", period, unavailableSourcePaths: [sourcePath] };
+			}
 			sources.push(current);
 			if (hasMonthlyArchiveMarkerInBytes(new Uint8Array(bytes))) continue;
 			const parsed = await this.parser.parse({

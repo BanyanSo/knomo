@@ -329,8 +329,10 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 		}
 	}
 
-	async deleteFilePartition(sourcePath: string, signal?: AbortSignal, canDelete?: () => boolean): Promise<number | null> {
+	async deleteFilePartition(sourcePath: string, signal?: AbortSignal, canDelete?: () => boolean, confirmAbsent?: () => Promise<boolean>): Promise<number | null> {
 		await this.open();
+		// 磁盘 I/O 放在事务外，事务内仍复核同步的范围和路径状态。
+		if (confirmAbsent && !await confirmAbsent()) return null;
 		signal?.throwIfAborted();
 		const generation = this.snapshotGeneration;
 		const transaction = this.getDatabase().transaction(

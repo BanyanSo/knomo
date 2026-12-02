@@ -171,3 +171,31 @@ test("rejects conflicting weekday tokens in a local week path", async (t) => {
 	assert.equal(parseDailyNoteDateFromPath("Daily/2026-W47-5-Sat-6.md", config), null);
 	assert.equal(parseDailyNoteDateFromPath("Daily/2026-W47-6-Sat-5.md", config), null);
 });
+
+test("checks known calendar weekdays while accepting older names from other locales", async (t) => {
+	t.after(await useRealObsidianMoment());
+	const { moment } = await import("obsidian");
+	const { parseDailyNoteDateFromPath } = await import("../src/utils/dailyNotes");
+	const date = [2026, 12, 2];
+	for (const [locale, token, correct, wrong, older] of [
+		["en", "dddd", "Wednesday", "Thursday", "Mittwoch"],
+		["de", "dddd", "Mittwoch", "Donnerstag", "Wednesday"],
+		["en", "ddd", "Wed", "Thu", "Mi"],
+		["en", "dd", "We", "Th", "Mi"],
+		["en", "d", "3", "4", null],
+		["en", "e", "3", "4", null],
+		["en", "E", "3", "4", null],
+	] as const) {
+		moment.locale(locale);
+		const config = { folder: "Daily", format: "YYYY-MM-DD " + token };
+		const parse = (value: string) => toDateParts(parseDailyNoteDateFromPath(`Daily/2026-12-02 ${value}.md`, config));
+		assert.deepEqual(parse(correct), date);
+		assert.equal(parse(wrong), null);
+		if (older !== null) assert.deepEqual(parse(older), date);
+	}
+	moment.locale("en");
+	assert.equal(parseDailyNoteDateFromPath("Daily/2026-12-02 3 Thursday.md", { folder: "Daily", format: "YYYY-MM-DD d dddd" }), null);
+	const isoSunday = { folder: "Daily", format: "YYYY-MM-DD E" };
+	assert.deepEqual(toDateParts(parseDailyNoteDateFromPath("Daily/2026-12-06 7.md", isoSunday)), [2026, 12, 6]);
+	assert.equal(parseDailyNoteDateFromPath("Daily/2026-12-06 0.md", isoSunday), null);
+});

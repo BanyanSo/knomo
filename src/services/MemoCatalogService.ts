@@ -68,8 +68,8 @@ export class MemoCatalogService {
 		return revision;
 	}
 
-	async deleteFile(sourcePath: string, signal?: AbortSignal, canDelete?: () => boolean): Promise<number | null> {
-		const revision = await this.store.deleteFilePartition(sourcePath, signal, canDelete);
+	async deleteFile(sourcePath: string, signal?: AbortSignal, canDelete?: () => boolean, confirmAbsent?: () => Promise<boolean>): Promise<number | null> {
+		const revision = await this.store.deleteFilePartition(sourcePath, signal, canDelete, confirmAbsent);
 		signal?.throwIfAborted();
 		if (revision !== null) this.changed(sourcePath);
 		return revision;

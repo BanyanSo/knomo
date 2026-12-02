@@ -507,7 +507,7 @@ test("Catalog 重读同字节的 Daily 后自动唤醒因源不可读暂停的 M
 		await runScheduledMonthly(h);
 		assert.equal(f.replica.read(MONTHLY_PATH), before);
 		assert.equal(f.coordinator.getProjectionState(), "stale");
-		assert.equal(h.timers.size, 0);
+		assert.equal(h.timers.size, 1, "仅为正文读错安排一次延迟补试");
 
 		unavailable = false;
 		notices.length = 0;
@@ -571,6 +571,190 @@ test("Monthly 接收 Catalog 通知时保存待办失败，延迟重试并在卸
 		assert.equal(h.timers.size, 1);
 		h.stop();
 		assert.equal(h.timers.size, 0);
+	} finally { h.stop(); }
+});
+
+for (const scenario of ["recovers", "stays-unreadable", "new-event", "configuration", "unload"] as const) {
+	test(`Monthly Daily 正文读错只补试一次：${scenario}`, async () => {
+		const august = "Daily/2026-08-01.md", july = "Daily/2026-07-01.md";
+		let now = 0;
+		const f = createFixture({ [august]: DAILY_A, [july]: DAILY_B }, () => true, { now: () => now, retryDelayMs: 100 });
+		const h = startRegisteredEvents(f);
+		const readBinary = f.replica.app.vault.readBinary;
+		let unreadable = false, augustReads = 0;
+		f.replica.app.vault.readBinary = async file => {
+			if (file.path === august) {
+				augustReads += 1;
+				if (unreadable) throw new Error("Daily temporarily unreadable");
+			}
+			return readBinary(file);
+		};
+		try {
+			await f.coordinator.initialize();
+			await f.coordinator.run(true);
+			h.timers.clear();
+			const before = f.replica.read(MONTHLY_PATH);
+			assert.ok(before);
+			augustReads = 0;
+			unreadable = true;
+			f.replica.replace(august, "- 09:00 August changed\n");
+			f.replica.replace(july, "- 09:00 July healthy\n");
+			await f.coordinator.invalidateChangedPeriods(["2026-08", "2026-07"]);
+			await runScheduledMonthly(h);
+			assert.equal(augustReads, 1);
+			assert.equal(f.replica.read(MONTHLY_PATH), before);
+			assert.match(f.replica.read("Memos/2026-07.md") ?? "", /July healthy/u);
+			assert.equal(h.timers.size, 1);
+			assert.deepEqual(await f.coordinator.run(), { projected: 0, failed: 0 });
+			assert.equal(augustReads, 1, "延迟到期前的普通调度不提前读取");
+			unreadable = scenario === "stays-unreadable";
+			if (scenario === "unload") {
+				h.stop();
+				assert.equal(h.timers.size, 0);
+				assert.equal(augustReads, 1);
+				return;
+			}
+			if (scenario === "configuration") {
+				f.settings.monthlyMemoFolder = "New Memos";
+				await f.coordinator.handleConfigurationChanged();
+				await f.coordinator.run(true);
+				assert.match(f.replica.read("New Memos/2026-08.md") ?? "", /August changed/u);
+				assert.equal(f.replica.read(MONTHLY_PATH), before);
+				assert.equal(augustReads, 2);
+				if (h.timers.size > 0) await runScheduledMonthly(h);
+				assert.equal(augustReads, 2, "旧配置的补试不再读正文");
+				return;
+			}
+			if (scenario === "new-event") await f.coordinator.handleCatalogPeriodsChanged(["2026-08"], "changed");
+			else now = 100;
+			await runScheduledMonthly(h);
+			assert.equal(augustReads, 2);
+			assert.equal(h.timers.size, 0);
+			if (unreadable) {
+				assert.equal(f.replica.read(MONTHLY_PATH), before);
+				assert.equal(f.coordinator.getProjectionState(), "stale");
+				assert.deepEqual(await f.coordinator.run(), { projected: 0, failed: 0 });
+				assert.equal(augustReads, 2);
+			} else {
+				assert.match(f.replica.read(MONTHLY_PATH) ?? "", /August changed/u);
+			}
+		} finally { h.stop(); }
+	});
+}
+
+test("清单暂时失效取消 Monthly 补试后，同月同版本仍能补试", async () => {
+	const august = "Daily/2026-08-01.md", july = "Daily/2026-07-01.md";
+	const dailyInventory = new DailyInventoryIndex();
+	const store = new InMemoryMemoCatalogStore();
+	let now = 0;
+	const f = createFixture({ [august]: DAILY_A, [july]: DAILY_B }, () => true,
+		{ dailyInventory, now: () => now, retryDelayMs: 100 });
+	const h = startRegisteredEvents(f);
+	const { catalog, stop } = startCatalogForMonthly(f, store, dailyInventory);
+	const readBinary = f.replica.app.vault.readBinary;
+	let reads = 0;
+	try {
+		await catalog.initialize();
+		await catalog.waitForIdle();
+		await f.coordinator.initialize();
+		await f.coordinator.run(true);
+		h.timers.clear();
+		const before = f.replica.read(MONTHLY_PATH);
+		f.replica.app.vault.readBinary = async file => {
+			if (file.path === august) {
+				reads++;
+				if (reads === 1) throw new Error("Daily temporarily unreadable");
+				if (reads === 2) {
+					const snapshot = dailyInventory.listPeriods().flatMap(period => dailyInventory.listPeriod(period));
+					const scope = (await f.inputBuilder.getConfigurationSnapshot()).dailyScopeKey;
+					dailyInventory.invalidate();
+					dailyInventory.replace(snapshot, scope);
+					await f.coordinator.invalidateChangedPeriods(["2026-07"]);
+				}
+			}
+			return readBinary(file);
+		};
+		f.replica.replace(august, "- 09:00 August recovered\n");
+		f.replica.replace(july, "- 09:00 July changed\n");
+		await f.coordinator.invalidateChangedPeriods(["2026-08"]);
+		await runScheduledMonthly(h);
+		now = 100;
+		await runScheduledMonthly(h);
+		assert.equal(f.replica.read(MONTHLY_PATH), before);
+		await runScheduledMonthly(h);
+		assert.equal(reads, 3);
+		assert.match(f.replica.read(MONTHLY_PATH) ?? "", /August recovered/u);
+		assert.match(f.replica.read("Memos/2026-07.md") ?? "", /July changed/u);
+		assert.equal(h.timers.size, 0);
+	} finally { stop(); h.stop(); }
+});
+
+test("启动核验和初次投影连续读错时，Monthly 无需文件事件即可补试", async () => {
+	const path = "Daily/2026-08-01.md";
+	const checkpointStore = new InMemoryMemoCatalogStore();
+	const initial = createFixture({ [path]: DAILY_A }, () => true, { checkpointStore });
+	await initial.coordinator.initialize();
+	await initial.coordinator.run(true);
+	const before = initial.replica.read(MONTHLY_PATH);
+	assert.ok(before);
+
+	let now = 0, reads = 0;
+	const f = createFixture({ ...initial.replica.snapshot(), [path]: "- 09:00 changed during downtime\n" },
+		() => true, { checkpointStore, now: () => now, retryDelayMs: 100 });
+	const h = startRegisteredEvents(f);
+	const readBinary = f.replica.app.vault.readBinary;
+	f.replica.app.vault.readBinary = async file => {
+		if (file.path === path && ++reads <= 2) throw new Error("Daily temporarily unreadable");
+		return readBinary(file);
+	};
+	try {
+		await f.coordinator.initialize();
+		assert.equal(reads, 1);
+		await runScheduledMonthly(h);
+		assert.equal(reads, 2);
+		assert.equal(f.replica.read(MONTHLY_PATH), before);
+		now = 100;
+		await runScheduledMonthly(h);
+		assert.equal(reads, 3);
+		assert.match(f.replica.read(MONTHLY_PATH) ?? "", /changed during downtime/u);
+		assert.equal(h.timers.size, 0);
+	} finally { h.stop(); }
+});
+
+test("含固定年月的 Monthly 路径接收修改与删除事件，并保留冲突副本和无标记文件", async () => {
+	const f = createFixture({ "Daily/2026-08-01.md": DAILY_A });
+	f.settings.monthlyMemoFolder = "Archive/2025-01/Knomo";
+	f.settings.monthlyMemoFileFormat = "2025-01 [Cafe\u0301]+ YYYY-MM.md";
+	const path = "Archive/2025-01/Knomo/2025-01 [Café]+ 2026-08.md";
+	const conflictPath = path.replace(".md", " (conflict).md");
+	const h = startRegisteredEvents(f);
+	try {
+		await f.coordinator.initialize();
+		await f.coordinator.run(true);
+		h.timers.clear();
+		const initial = f.replica.read(path);
+		assert.ok(initial);
+		const archive = f.replica.app.vault.getAbstractFileByPath(path);
+		const conflict = await f.replica.app.vault.create(conflictPath, initial + "\nconflict\n");
+		h.events.get("modify")?.(conflict);
+		await h.settle();
+		assert.equal(h.timers.size, 0);
+		f.replica.replace(path, initial + "\nedited archive\n");
+		h.events.get("modify")?.(archive);
+		await h.settle();
+		await runScheduledMonthly(h);
+		assert.equal(f.replica.read(path), initial);
+		f.replica.remove(path);
+		h.events.get("delete")?.(archive);
+		await h.settle();
+		await runScheduledMonthly(h);
+		assert.equal(f.replica.read(path), initial);
+		f.replica.replace(path, "personal file");
+		h.events.get("modify")?.(f.replica.app.vault.getAbstractFileByPath(path));
+		await h.settle();
+		await runScheduledMonthly(h);
+		assert.equal(f.replica.read(path), "personal file");
+		assert.equal(f.replica.read(conflictPath), initial + "\nconflict\n");
 	} finally { h.stop(); }
 });
 
@@ -1617,6 +1801,8 @@ function createFixture(
 		checkpointStore?: InMemoryMemoCatalogStore;
 		listCatalogPeriods?: () => Promise<string[]>;
 		dailyInventory?: DailyInventoryIndex;
+		now?: () => number;
+		retryDelayMs?: number;
 	} = {},
 ) {
 	const replica = new InMemoryVault(initialFiles);
@@ -1647,6 +1833,8 @@ function createFixture(
 		isProjectionAllowed,
 		debounceMs: 0,
 		cooldownMs: 0,
+		now: options.now,
+		retryDelayMs: options.retryDelayMs,
 		currentPeriod: options.currentPeriod ?? (() => "2026-08"),
 		sliceBudgetMs: options.sliceBudgetMs,
 		yieldControl: options.yieldControl ?? (() => Promise.resolve()),

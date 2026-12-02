@@ -193,6 +193,16 @@ test("Monthly 只维护 canonical 路径，忽略同目录或其他目录的 con
 	assert.equal(getMonthlyCanonicalPeriod(settings, "Knomo/Memos-2026-08 (conflict).md"), null);
 	assert.equal(getMonthlyCanonicalPeriod(settings, "Knomo/Memos-2026-08.md"), "2026-08");
 	assert.equal(getMonthlyCanonicalPeriod(settings, "Elsewhere/Memos-2026-08 (conflict).md"), null);
+	settings.monthlyMemoFolder = "Archive/2025-01/Knomo";
+	settings.monthlyMemoFileFormat = "YYYY-MM.md";
+	assert.equal(getMonthlyCanonicalPeriod(settings, "Archive/2025-01/Knomo/2026-09.md"), "2026-09");
+	settings.monthlyMemoFileFormat = "2025-01 [notes]+ YYYY-MM.md";
+	const canonical = "Archive/2025-01/Knomo/2025-01 [notes]+ 2026-09.md";
+	assert.equal(getMonthlyCanonicalPeriod(settings, canonical), "2026-09");
+	assert.equal(getMonthlyCanonicalPeriod(settings, canonical.replace(".md", " (conflict).md")), null);
+	assert.equal(getMonthlyCanonicalPeriod(settings, canonical.replace("[notes]+", "notes")), null);
+	settings.monthlyMemoFileFormat = "Cafe\u0301 YYYY-MM\u0301.md";
+	assert.equal(getMonthlyCanonicalPeriod(settings, "Archive/2025-01/Knomo/Café 2026-09\u0301.md"), "2026-09");
 });
 
 function makeSettings(locale = "en"): KnomoSettings & { locale: string } {

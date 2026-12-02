@@ -158,7 +158,7 @@ export function getMonthlyArchivePath(
 ): string {
 	assertMonthlyPeriod(period);
 	const folder = normalizeVaultPath(settings.monthlyMemoFolder);
-	const format = settings.monthlyMemoFileFormat.trim() || DEFAULT_MONTHLY_MEMO_FILE_FORMAT;
+	const format = getMonthlyFileFormat(settings);
 	return normalizePath(`${folder}/${format.replace(/YYYY-MM/g, period)}`);
 }
 
@@ -167,8 +167,17 @@ export function getMonthlyCanonicalPeriod(
 	path: string,
 ): string | null {
 	const normalizedPath = normalizePath(path);
-	const period = normalizedPath.match(/\d{4}-(?:0[1-9]|1[0-2])/)?.[0] ?? null;
-	return period !== null && getMonthlyArchivePath(settings, period) === normalizedPath ? period : null;
+	const format = getMonthlyFileFormat(settings);
+	const offset = format.indexOf("YYYY-MM");
+	if (offset === -1) return null;
+	// 先定位占位符，再按宿主路径的 NFC 规则计算前缀长度。
+	const start = normalizedPath.lastIndexOf("/") + 1 + format.slice(0, offset).normalize("NFC").length;
+	const period = normalizedPath.slice(start, start + 7);
+	return MONTHLY_PERIOD_PATTERN.test(period) && getMonthlyArchivePath(settings, period) === normalizedPath ? period : null;
+}
+
+function getMonthlyFileFormat(settings: Pick<KnomoSettings, "monthlyMemoFileFormat">): string {
+	return settings.monthlyMemoFileFormat.trim() || DEFAULT_MONTHLY_MEMO_FILE_FORMAT;
 }
 
 export function normalizeMonthlyLocaleKey(value: unknown): string {

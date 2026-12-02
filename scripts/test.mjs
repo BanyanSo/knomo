@@ -21,7 +21,9 @@ function runTests() {
 	}
 
 	const { outDir } = require(configPath).compilerOptions;
-	const output = path.resolve(root, cacheId ? `${outDir}-${cacheId}` : outDir);
+	const output = cacheId
+		? path.resolve(root, outDir, `cache-${cacheId}`)
+		: path.resolve(root, outDir);
 	mkdirSync(output, { recursive: true });
 
 	const status = runNode([

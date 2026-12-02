@@ -2798,6 +2798,122 @@ test("暂不可用或布局就绪后部分可见的 Daily 保留旧分区，恢�
 	} finally { fixture.unload(); }
 });
 
+for (const outcome of ["failure", "recreate", "scope-change"] as const) {
+	test(`单条 Daily 删除探测等候期间保留分区并忽略过期结果：${outcome}`, { timeout: 5000 }, async t => {
+		await ensureObsidianStub();
+		const { CatalogIndexCoordinator } = await import("../src/services/CatalogIndexCoordinator");
+		const { DailyInventoryIndex, buildDailyInventoryScopeKey } = await import("../src/services/DailyInventoryIndex");
+		const { DiaryMemoParser } = await import("../src/services/DiaryMemoParser");
+		const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
+		const { InMemoryMemoCatalogStore } = await import("../src/services/MemoCatalogStore");
+		const path = "Journal/2026-11-21.md";
+		const fixture = await createCoordinatorFixture([{ path, content: "- 09:00 old", mtime: 1 }]);
+		const store = new InMemoryMemoCatalogStore();
+		const index = new DailyInventoryIndex();
+		let config: { folder: string; format: string; template?: string } = { folder: "Journal", format: "YYYY-MM-DD" };
+		const coordinator = new CatalogIndexCoordinator(fixture.app, new MemoCatalogService(store), new DiaryMemoParser(),
+			async () => config, { dailyInventory: index, isDailyScopeCurrent: scope => buildDailyInventoryScopeKey(config) === scope });
+		const app: App = fixture.app;
+		const release = createDeferred<void>();
+		const exists = t.mock.method(app.vault.adapter, "exists", async () => {
+			await release.promise;
+			if (outcome === "failure") throw new Error("disk probe failed");
+			return false;
+		});
+		try {
+			coordinator.start(fixture.owner);
+			await coordinator.initialize();
+			await coordinator.waitForIdle();
+			assert.equal(exists.mock.callCount(), 0);
+			const file = fixture.file(path);
+			const refreshing = outcome === "failure" ? coordinator.refreshPaths([path]) : Promise.resolve();
+			fixture.removeFile(path);
+			fixture.emitVaultEvent("delete", file);
+			assert.equal(index.get(path)?.unconfirmed, true);
+			assert.ok(await store.getFile(path));
+			assert.deepEqual(exists.mock.calls.map(call => call.arguments[0]), [path]);
+			if (outcome === "scope-change") {
+				config = { ...config, template: "Journal/template.md" };
+				coordinator.invalidateDailyScope();
+			}
+			if (outcome !== "failure") {
+				fixture.setFile(path, "- 10:00 recreated", 2);
+				fixture.emitVaultEvent("create", fixture.file(path));
+				await coordinator.waitForIdle();
+			}
+			release.resolve();
+			await coordinator.waitForIdle();
+			assert.equal(await Promise.race([refreshing.then(() => true), waitTimer(100, false)]), true);
+			await Promise.resolve();
+			assert.ok(await store.getFile(path));
+			assert.equal(index.get(path)?.unconfirmed, outcome === "failure" ? true : undefined);
+			assert.deepEqual((await store.query({ limit: 10 })).items.map(item => item.content),
+				[outcome === "failure" ? "old" : "recreated"]);
+		} finally { release.resolve(); fixture.unload(); }
+	});
+}
+
+test("混合 Markdown 扩展名初次扫描、修改和重启后都能读全部笔记", { timeout: 5000 }, async t => {
+	await ensureObsidianStub();
+	const { CatalogIndexCoordinator } = await import("../src/services/CatalogIndexCoordinator");
+	const { CatalogReadService } = await import("../src/services/CatalogReadService");
+	const { DailyInventoryIndex } = await import("../src/services/DailyInventoryIndex");
+	const { DiaryMemoParser } = await import("../src/services/DiaryMemoParser");
+	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
+	const { IndexedDbMemoCatalogStore } = await import("../src/services/IndexedDbMemoCatalogStore");
+	const { IDBFactory, IDBKeyRange } = await import("fake-indexeddb");
+	const upperPath = "Journal/Archive/2026-11-21.MD";
+	const lowerPath = "Journal/2026-11-20.md";
+	const entries = [{ path: upperPath, content: "- 10:00 upper", mtime: 1 }, { path: lowerPath, content: "- 09:00 lower", mtime: 1 }];
+	const factory = new IDBFactory();
+	for (const scenario of ["listed-cold", "hidden-cold", "reopen"] as const) {
+		const reopening = scenario === "reopen";
+		const fixture = await createCoordinatorFixture(entries);
+		fixture.file(upperPath)!.extension = "MD";
+		const database = scenario === "listed-cold" ? "listed-extensions" : "mixed-extensions";
+		const store = new IndexedDbMemoCatalogStore(database, { factory, keyRange: IDBKeyRange });
+		const catalog = new MemoCatalogService(store);
+		const index = new DailyInventoryIndex();
+		const coordinator = new CatalogIndexCoordinator(fixture.app, catalog, new DiaryMemoParser(),
+			async () => ({ folder: "Journal", format: "YYYY-MM-DD" }), { dailyInventory: index });
+		const app: App = fixture.app;
+		const enumeration = app.vault.getMarkdownFiles.bind(app.vault);
+		let listed = scenario !== "hidden-cold";
+		const files = t.mock.method(app.vault, "getMarkdownFiles", () => enumeration().filter(file => listed || file.path !== upperPath));
+		const exists = t.mock.method(app.vault.adapter, "exists");
+		const read = new CatalogReadService({ catalog, getScanSnapshot: () => coordinator.getScanSnapshot(),
+			captureDefaultFeedInventory: () => coordinator.captureDefaultFeedInventory() });
+		try {
+			coordinator.start(fixture.owner);
+			await coordinator.initialize();
+			await coordinator.waitForIdle();
+			if (!listed) {
+				assert.equal(coordinator.hasInventoryFailure(), false);
+				assert.equal(index.get(upperPath)?.unconfirmed, true);
+				assert.equal(fixture.inventoryCount(), 1);
+				assert.ok(await store.getFile(lowerPath));
+				assert.equal(await store.getFile(upperPath), null);
+				listed = true;
+				fixture.emitVaultEvent("create", fixture.file(upperPath));
+				await coordinator.waitForIdle();
+			}
+			assert.equal(coordinator.captureDefaultFeedInventory()?.coverage, "full");
+			assert.deepEqual((await read.readDailyAggregateSnapshot()).aggregates.map(item => item.logicalDate), ["2026-11-21", "2026-11-20"]);
+			assert.equal(fixture.readCount(), reopening ? 0 : 2);
+			if (scenario === "hidden-cold") {
+				entries[0] = { ...entries[0]!, mtime: 2, content: "- 10:00 edited upper" };
+				fixture.setFile(upperPath, entries[0].content, entries[0].mtime);
+				fixture.emitVaultEvent("modify", fixture.file(upperPath));
+				await coordinator.waitForIdle();
+				assert.equal(fixture.readCount(), 3);
+				assert.equal((await store.getFileRevisionBatch(upperPath))?.observations[0]?.content, "edited upper");
+			}
+			assert.equal(coordinator.getScanSnapshot().state, "idle");
+			assert.equal(exists.mock.callCount(), 0);
+		} finally { files.mock.restore(); exists.mock.restore(); fixture.unload(); }
+	}
+});
+
 test("父目录一次跨月改名后原路径退出，新路径和月份同时发布", { timeout: 5000 }, async () => {
 	await ensureObsidianStub();
 	const { CatalogIndexCoordinator } = await import("../src/services/CatalogIndexCoordinator");

@@ -63,7 +63,7 @@ export interface MemoCatalogStore {
 	getCatalogRevision(): Promise<number>;
 	replaceFilePartition(partition: CatalogFilePartition, signal?: AbortSignal): Promise<number>;
 	replaceFilePartitions(partitions: readonly CatalogFilePartition[], signal?: AbortSignal): Promise<number>;
-	deleteFilePartition(sourcePath: string, signal?: AbortSignal, canDelete?: () => boolean): Promise<number | null>;
+	deleteFilePartition(sourcePath: string, signal?: AbortSignal, canDelete?: () => boolean, confirmAbsent?: () => Promise<boolean>): Promise<number | null>;
 	getFile(sourcePath: string): Promise<CatalogFileRecord | null>;
 	getFileRevisionBatch(sourcePath: string): Promise<CatalogFileRevisionBatch | null>;
 	getObservation(observationKey: string): Promise<CatalogObservation | null>;
@@ -148,7 +148,8 @@ export class InMemoryMemoCatalogStore implements MemoCatalogStore {
 		return this.catalogRevision;
 	}
 
-	async deleteFilePartition(sourcePath: string, signal?: AbortSignal, canDelete?: () => boolean): Promise<number | null> {
+	async deleteFilePartition(sourcePath: string, signal?: AbortSignal, canDelete?: () => boolean, confirmAbsent?: () => Promise<boolean>): Promise<number | null> {
+		if (confirmAbsent && !await confirmAbsent()) return null;
 		signal?.throwIfAborted();
 		if (canDelete?.() === false) return null;
 		if (!this.files.has(sourcePath)) {
@@ -540,8 +541,8 @@ export class FallbackMemoCatalogStore implements MemoCatalogStore {
 	replaceFilePartitions(partitions: readonly CatalogFilePartition[], signal?: AbortSignal): Promise<number> {
 		return this.run((store) => store.replaceFilePartitions(partitions, signal), signal);
 	}
-	deleteFilePartition(sourcePath: string, signal?: AbortSignal, canDelete?: () => boolean): Promise<number | null> {
-		return this.run((store) => store.deleteFilePartition(sourcePath, signal, canDelete), signal);
+	deleteFilePartition(sourcePath: string, signal?: AbortSignal, canDelete?: () => boolean, confirmAbsent?: () => Promise<boolean>): Promise<number | null> {
+		return this.run((store) => store.deleteFilePartition(sourcePath, signal, canDelete, confirmAbsent), signal);
 	}
 	getFile(sourcePath: string): Promise<CatalogFileRecord | null> {
 		return this.run((store) => store.getFile(sourcePath));

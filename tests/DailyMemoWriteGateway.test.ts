@@ -31,14 +31,16 @@ test("写前读取磁盘而非旧缓存，旧句柄和读取失败仍拒写", as
 
 test("active Daily writes through one editor transaction", async () => {
 	const file = makeFile("Daily/2026-08-09.md");
-	const editor = new MemoryEditor("## Memos\n- 09:00 before\n");
+	const before = "## Memos\n- 09:00 before\n";
+	const editor = new MemoryEditor(before);
 	let processCalls = 0;
+	let diskReads = 0;
 	const view = { file, editor } as unknown as MarkdownView;
 	const app = {
 		workspace: { getActiveViewOfType: () => view },
 		vault: {
 			getAbstractFileByPath: () => file,
-			read: async () => "## Memos\n- 09:00 before\n",
+			read: async () => { diskReads += 1; return before; },
 			cachedRead: async () => "stale vault bytes",
 			process: async () => {
 				processCalls += 1;
@@ -51,7 +53,7 @@ test("active Daily writes through one editor transaction", async () => {
 	const prepared = await gateway.prepare({
 		file,
 		logicalDate: "2026-08-09",
-		expectedRevision: null,
+		expectedRevision: createHash("sha256").update(before).digest("hex"),
 		update: (content) => content.replace("before", "after"),
 	});
 	const result = await gateway.commit(prepared);
@@ -60,6 +62,7 @@ test("active Daily writes through one editor transaction", async () => {
 	assert.equal(editor.getValue(), "## Memos\n- 09:00 after\n");
 	assert.equal(editor.transactionCount, 1);
 	assert.equal(processCalls, 0);
+	assert.equal(diskReads, 1);
 	assert.equal(result.after.observations[0]?.content, "after");
 });
 

@@ -307,6 +307,167 @@ test("后台刷新和移动搜索返回均保留全历史三页范围，不退�
 	});
 });
 
+test("日记自动保存期间保留首页三页、撤权旧卡并从新游标继续", async t => {
+	for (const scenario of ["older", "latest", "properties", "shrink"] as const) await t.test(scenario, async t => {
+		const h = await expandedWindowHarness();
+		const { view, read, store, requests } = h;
+		t.after(() => store.close());
+		const { TFile } = await import("obsidian");
+		const before = view.memos as MemoViewItem[];
+		const changed = before[scenario === "older" ? 120 : 0]!;
+		const unchanged = before[scenario === "older" ? 0 : 120]!;
+		const path = changed.dailyRef.path, source = h.contents.get(path)!;
+		const file = new TFile();
+		let body = source.content, version = 0, indexing = false;
+		let diskReads = 0;
+		const scan = () => ({ state: indexing ? "scanning" as const : "idle" as const, failedFileCount: 0 });
+		const complete = await store.getCoverage();
+		const partial = { ...complete, kind: "partial" as const, pendingFileCount: 1, coveredFileCount: 1 };
+		const oldCursor = view.catalogCursor;
+		const ready = read.getDefaultFeedWaitStatus(complete);
+		t.mock.method(read, "captureDefaultFeedSnapshot", () => {
+			if (indexing && scenario !== "older") return null;
+			const captured = version;
+			return { coverage: indexing ? "recent" : "full", fromDate: indexing ? before[0]!.createdAt.slice(0, 10) : null,
+				isCurrent: () => captured === version, isOutsideRecent: (candidate: string) => indexing && candidate === path,
+				matchesRevision: async (revision: number) => revision === await store.getCatalogRevision() };
+		});
+		t.mock.method(read, "getDefaultFeedWaitStatus", () => ({ ...ready, scan: scan() }));
+		const query = read.query.bind(read);
+		t.mock.method(read, "query", async (...args: Parameters<typeof read.query>) => {
+			requests.push(args[0]); const page = await query(...args);
+			return { ...page, status: { ...page.status, scan: scan() } };
+		});
+		const production = Object.getPrototypeOf(view);
+		Object.assign(view, {
+			queryCatalogFeature: production.queryCatalogFeature,
+			dailyReadingBodies: { getRevision: () => changed.catalog!.observationHandle.sourceRevision, noteRevision: async () => undefined },
+			app: { vault: { getAbstractFileByPath: () => file, read: async () => { diskReads++; return body; } } },
+			confirmedTodayTimeBuoys: [],
+			shuffleDayController: { getSnapshot: () => ({ memos: [] }), applyMemoChanges: () => {} },
+			trashMemoController: { getSnapshot: () => ({ trashMemos: [] }) },
+			mobileSearchController: { isOpen: false, getDisplayedMemos: () => [], applyMemoChanges: () => {} },
+			reportViewRefreshFailure: (error: unknown) => { throw error; },
+		});
+		const shown = () => view.retainReadonlyMemoPresentation({ type: "items", mode: "memo", memos: view.getFilteredMemos() }).memos as MemoViewItem[];
+		requests.length = 0;
+		const original = diskReads;
+		indexing = true;
+		await store.setCoverage(partial);
+		for (const update of ["first", "final"]) {
+			version++;
+			const memos = scenario === "shrink" ? "" : scenario === "properties" ? source.content
+				: source.content.replace(changed.contentSnapshot, `saved ${update} #keep`);
+			body = `---\nupdated: ${update}\n---\n` + memos;
+			await view.checkConfirmedDailyFile(path, false);
+			const renders = h.renders.length;
+			await view.refresh();
+			assert.deepEqual(shown().map(memo => memo.contentSnapshot), before.map(memo => memo.contentSnapshot));
+			assert.equal(h.renders.length, renders, "短暂等待不重绘卡片");
+			assert.equal(view.findMemoById(changed.id), null);
+			assert.equal(view.findMemoById(unchanged.id), unchanged);
+			assert.equal(view.catalogCursor, oldCursor);
+			assert.equal(view.catalogRecentPreview, false);
+			assert.equal(view.canLoadOlderMemoPeriods(), true);
+			assert.equal(view.initialCatalogQueryPending, false);
+			const attributes = new Map([["data-action", "load-more"]]);
+			const footer = { getAttribute: (key: string) => attributes.get(key), setAttribute: (key: string, value: string) => attributes.set(key, value),
+				remove: () => assert.fail("等待时保留原分页按钮") };
+			const flow = view.cardFlowEl;
+			view.cardFlowEl = { querySelector: () => footer };
+			view.cardFlowCoordinator.remainingCount = 0;
+			try { production.renderHistoryLoadMore.call(view); } finally { view.cardFlowEl = flow; }
+			assert.equal(attributes.get("aria-disabled"), "true");
+			const queried = requests.length;
+			assert.equal(await view.loadNextCatalogPage(), false);
+			assert.equal(requests.length, queried);
+		}
+		assert.ok(requests.every(request => request.cursor === null && request.fromDate !== undefined));
+		assert.equal(requests.length, scenario === "older" ? 2 : 0);
+		assert.equal(diskReads - original, 2, "每次保存只执行已有的正文核验读取");
+		await h.replace(path, body);
+		indexing = false; version++;
+		await store.setCoverage(complete);
+		requests.length = 0;
+		await view.refresh();
+		assert.equal(view.memos.length, scenario === "shrink" ? 100 : 150);
+		assert.equal(view.externallyInvalidatedDailyRevisions.size, 0);
+		assert.equal(requests.length, scenario === "shrink" ? 2 : 3);
+		assert.ok(requests.every(request => request.fromDate === undefined));
+		assert.notDeepEqual(view.catalogCursor, oldCursor);
+		if (scenario === "shrink") {
+			assert.equal(view.catalogCursor, null);
+			assert.equal(await view.loadNextCatalogPage(), false);
+			return;
+		}
+		assert.equal(await view.loadNextCatalogPage(), true);
+		const first = await query({ limit: 150 });
+		const last = await query({ limit: 50, cursor: first.nextCursor });
+		assert.equal(view.memos.length, 200);
+		assert.deepEqual(view.memos.map((memo: MemoViewItem) => memo.id), [...first.items, ...last.items].map(item => item.key));
+		if (scenario !== "properties") assert.ok(view.memos.some((memo: MemoViewItem) => memo.contentSnapshot === "saved final #keep"));
+	});
+});
+
+test("在途旧页遇到保存、显式重建或视图失效时不再追加", async t => {
+	for (const action of ["save", "rebuild", "filter", "hide", "daily-scope"] as const) await t.test(action, async t => {
+		const { view, read, store, requests } = await expandedWindowHarness();
+		t.after(() => store.close());
+		const before = view.memos;
+		const coverage = await store.getCoverage();
+		let scanning = false, hidden = false;
+		view.isPresentationHidden = () => hidden;
+		t.mock.method(read, "captureDefaultFeedSnapshot", () => {
+			const captured = scanning;
+			return { coverage: captured ? "recent" : "full", fromDate: captured ? before[0].createdAt.slice(0, 10) : null,
+				isCurrent: () => captured === scanning, isOutsideRecent: () => false,
+				matchesRevision: async (revision: number) => revision === await store.getCatalogRevision() };
+		});
+		const query = view.queryCatalogFeature;
+		let release!: () => void, started!: () => void;
+		const gate = new Promise<void>(resolve => { release = resolve; });
+		const entered = new Promise<void>(resolve => { started = resolve; });
+		view.queryCatalogFeature = async (...args: Parameters<typeof read.query>) => {
+			const page = await query(...args);
+			if (args[0].cursor && !scanning) { started(); await gate; return page; }
+			return { ...page, status: { ...page.status, scan: { state: "scanning", failedFileCount: 0 } } };
+		};
+		requests.length = 0;
+		const late = view.loadNextCatalogPage();
+		await entered;
+		if (action === "save" || action === "rebuild") {
+			scanning = true;
+			await store.setCoverage({ ...coverage, kind: action === "rebuild" ? "rebuilding" : "partial", pendingFileCount: 1 });
+		} else if (action === "filter") {
+			view.isDefaultListState = Object.getPrototypeOf(view).isDefaultListState;
+			view.viewStateController.scopeFilter = "with-link";
+			await view.reloadCurrentCatalogQuery();
+		} else if (action === "hide") {
+			hidden = true;
+		} else {
+			view.invalidateConfirmedDailyMemos();
+		}
+		release();
+		await late;
+		assert.equal(requests.filter(request => request.cursor != null).length, 1, "仅有已经发出的旧页请求");
+		if (action === "rebuild") {
+			assert.equal(view.catalogRecentPreview, true);
+			assert.equal(view.memos.length, 50);
+		} else if (action === "filter") {
+			assert.equal(view.memos.length, 0);
+		} else {
+			assert.equal(view.memos, before);
+			assert.equal(view.catalogRecentPreview, false);
+		}
+		if (action === "hide") {
+			hidden = false;
+			view.queryCatalogFeature = query;
+			await view.refresh();
+			assert.equal(view.memos.length, 150);
+		}
+	});
+});
+
 test("普通列表刷新同时补回多页今日浮标与普通记录，不先提交收缩的首批", async () => {
 	const h = await expandedWindowHarness(true);
 	assert.equal(h.view.catalogTodayTimeBuoys.today.length, 90);
@@ -373,9 +534,10 @@ test("往日漫游没有已选日期时，显式重试索引后可重新完成�
 	assert.equal(selections, 1);
 });
 
-test("实际刷新在旧 Daily 复核失败时接纳近期页，恢复后补回三页", async t => {
+for (const scanState of ["waiting-retry", "scanning"] as const) test(`实际刷新在旧 Daily 复核失败时接纳近期页，恢复后补回三页 (${scanState})`, async t => {
 	const h = await expandedWindowHarness();
 	const { view, store, requests } = h;
+	t.after(() => store.close());
 	const { TFile } = await import("obsidian");
 	const fullCoverage = await store.getCoverage();
 	let mode: "recent" | "full" = "recent";
@@ -384,11 +546,14 @@ test("实际刷新在旧 Daily 复核失败时接纳近期页，恢复后补回�
 	let source = old;
 	let readFails = true;
 	let knownOutside = true;
+	let diskRetry: Promise<void> | undefined;
+	let retryReads = 0;
 	Object.assign(view, {
 		dailyReadingBodies: { getRevision: (path: string) => path === source.dailyRef.path ? source.catalog?.observationHandle.sourceRevision : undefined },
 		app: { vault: {
 			getAbstractFileByPath: () => new TFile(),
 			read: async () => {
+				if (diskRetry) { retryReads++; await diskRetry; }
 				if (readFails) throw new Error("Daily 暂不可读");
 				return h.contents.get(source.dailyRef.path)!.content;
 			},
@@ -406,7 +571,7 @@ test("实际刷新在旧 Daily 复核失败时接纳近期页，恢复后补回�
 	t.mock.method(h.read, "query", async (...args: Parameters<typeof h.read.query>) => {
 		requests.push(args[0]);
 		const page = await read(...args);
-		return mode === "recent" ? { ...page, status: { ...page.status, scan: { state: "waiting-retry", failedFileCount: 1 } } } : page;
+		return mode === "recent" ? { ...page, status: { ...page.status, scan: { state: scanState, failedFileCount: Number(scanState === "waiting-retry") } } } : page;
 	});
 	assert.equal(view.memos.length, 150);
 	await store.setCoverage({ ...fullCoverage, kind: "partial", pendingFileCount: 1 });
@@ -427,14 +592,22 @@ test("实际刷新在旧 Daily 复核失败时接纳近期页，恢复后补回�
 	await view.checkConfirmedDailyFile(old.dailyRef.path, false);
 	await h.remove(removed);
 	requests.length = 0;
-	await view.refresh();
-	assert.equal(requests.length, 1);
-	assert.ok(requests[0]?.fromDate);
-	assert.equal(view.memos.length, 50);
-	assert.ok(!view.memos.some((memo: MemoViewItem) => memo.contentSnapshot === removed.contentSnapshot));
-	assert.equal(view.catalogStatus.scan.state, "waiting-retry");
-	assert.equal(view.catalogCursor, null);
-	assert.equal(view.confirmedDailyFileChecks.get(old.dailyRef.path)?.failed, true);
+	let releaseRetry!: () => void;
+	diskRetry = new Promise<void>(resolve => { releaseRetry = resolve; });
+	try {
+		await view.refresh();
+		assert.equal(requests.length, 1);
+		assert.ok(requests[0]?.fromDate);
+		assert.equal(view.memos.length, 50);
+		assert.ok(!view.memos.some((memo: MemoViewItem) => memo.contentSnapshot === removed.contentSnapshot));
+		assert.equal(view.catalogStatus.scan.state, scanState);
+		assert.equal(view.catalogCursor, null);
+		await view.refresh();
+		assert.equal(requests.length, 2, "后台重试未结束时仍可刷新近期页");
+		assert.equal(retryReads, 1, "后续刷新复用在途复核");
+	} finally { releaseRetry(); diskRetry = undefined; }
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(view.confirmedDailyFileChecks.get(old.dailyRef.path)?.state, "failed");
 	// 近期页替换旧窗口后，阅读位置缓存可以释放已离开视口的正文。
 	view.dailyReadingBodies.getRevision = () => undefined;
 	mode = "full";
@@ -596,12 +769,16 @@ async function expandedWindowHarness(pinned = false, referenced = false, filterC
 	await view.reloadMemos(true);
 	await waitForToday(view);
 	while (view.memos.length < 150 || (pinned && view.catalogTodayTimeBuoys.todayCursor)) await view.loadNextCatalogPage();
-	return { ...h, read, store, requests, contents, updateRefs, remove: async (memo: MemoViewItem) => {
-		const sourcePath = memo.dailyRef.path, source = contents.get(sourcePath)!;
-		source.content = source.content.split("\n").filter(line => !line.includes(memo.contentSnapshot)).join("\n");
+	const replace = async (sourcePath: string, content: string) => {
+		const source = contents.get(sourcePath)!;
+		source.content = content;
 		const parsed = await new DiaryMemoParser().parse({ sourcePath, logicalDate: source.date, bytes: new TextEncoder().encode(source.content) });
 		await catalog.replaceFile({ inventory: { sourcePath, logicalDate: source.date, mtime: 2, size: source.content.length },
 			sourceRevision: parsed.sourceRevision, observations: parsed.observations, parserVersion: 2, settingsFingerprint: "settings", auditedAt: 2 });
+	};
+	return { ...h, read, store, requests, contents, updateRefs, replace, remove: async (memo: MemoViewItem) => {
+		const path = memo.dailyRef.path;
+		await replace(path, contents.get(path)!.content.split("\n").filter(line => !line.includes(memo.contentSnapshot)).join("\n"));
 	} };
 }
 

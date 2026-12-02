@@ -2271,6 +2271,72 @@ test("普通列表等待 A 的索引交接时，B 连续编辑立即更新且 A 
 	} finally { dom.dispose(); }
 });
 
+test("首页等待索引时勾选另一篇 Daily 的任务，重绘后页尾仍保留暂停入口", async t => {
+	const otherBody = "## Memos\n- 12:00 - [ ] another task\n"
+		+ Array.from({ length: 50 }, (_, index) => `- 10:00 memo ${index}\n`).join("");
+	const h = await fixture({ immediate: true, otherBody });
+	const { view, read } = h;
+	const production = Object.getPrototypeOf(view);
+	const onDisk = deferred<void>(), publication = deferred<void>();
+	let indexing = false;
+	let listQueries = 0;
+	const query = read.query.bind(read);
+	t.mock.method(read, "captureDefaultFeedSnapshot", () => indexing ? null : {
+		coverage: "full", fromDate: null, isCurrent: () => !indexing, isOutsideRecent: () => false,
+		matchesRevision: async (revision: number) => revision === await h.catalog.getStore().getCatalogRevision(),
+	});
+	const waitStatus = read.getDefaultFeedWaitStatus.bind(read);
+	t.mock.method(read, "getDefaultFeedWaitStatus", (coverage: Parameters<typeof waitStatus>[0]) => ({
+		...waitStatus(coverage), scan: { state: "scanning", failedFileCount: 0 },
+	}));
+	t.mock.method(read, "query", (...args: Parameters<typeof query>) => { listQueries++; return query(...args); });
+	Object.assign(view, {
+		reloadMemos: production.reloadMemos, getCatalogReadService: () => read,
+		renderNextCardBatch: () => {},
+		getCardFlowStateKey: () => JSON.stringify(view.getFilteredMemos().map(memo => memo.id)),
+		getMobileSearchStateKey: () => "closed", renderMobileSearchResultsIfChanged: () => {},
+		retainMemoCardPreviews: () => {}, syncRecordStatsSource: () => {},
+	});
+	const dom = attachCardFlow(view);
+	Object.assign(view, { renderHistoryLoadMore: production.renderHistoryLoadMore, getInitialCardBatchSize: () => 60 });
+	Object.assign(Reflect.get(view, "cardFlowCoordinator"), { remainingCount: 0 });
+	const footer = () => dom.root.querySelector<HTMLButtonElement>("button.knomo-history-load-more");
+	let toggling: Promise<void> | undefined;
+	try {
+		assert.equal(await production.reloadMemos.call(view, true), true);
+		assert.equal(view.memos.length, 50);
+		assert.ok(footer());
+		const task = view.memos.find(memo => memo.contentSnapshot === "- [ ] another task")!;
+		indexing = true;
+		await view.refresh();
+		const before = footer();
+		assert.equal(before?.getAttribute("aria-disabled"), "true");
+		h.beforeCatalogPublished(() => { onDisk.resolve(); return publication.promise; });
+		toggling = view.handleCatalogTaskToggle(task, 0, true);
+		await waitForTaskConfirmation(onDisk.promise, toggling);
+		assert.match(h.vault.read(task.dailyRef.path)!, /\[x\] another task/);
+		assert.ok(view.getFilteredMemos().some(memo => memo.contentSnapshot === "- [x] another task"));
+		assert.equal(Reflect.get(view, "catalogCursor"), null);
+		assert.equal(before?.isConnected, false, "勾选后的真实重绘移除了旧按钮");
+		assert.equal(footer()?.textContent, before?.textContent);
+		assert.equal(footer()?.getAttribute("aria-disabled"), "true");
+		const beforeClick = listQueries;
+		assert.equal(await production.loadNextCatalogPage.call(view), false);
+		assert.equal(listQueries, beforeClick);
+		indexing = false;
+		publication.resolve();
+		await toggling;
+		await view.refresh();
+		assert.ok(footer());
+		assert.equal(footer()?.getAttribute("aria-disabled"), null);
+		assert.equal(await production.loadNextCatalogPage.call(view), true);
+		assert.equal(view.memos.length, 54);
+	} finally {
+		publication.resolve();
+		try { await toggling; } finally { dom.dispose(); }
+	}
+});
+
 test("删除后创建或移入同名 Daily 的事件更新交接版本，真实删除可接纳空结果", async t => {
 	for (const event of ["create", "rename", "folder", "deleted"] as const) {
 		const h = await fixture({ immediate: true });

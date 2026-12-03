@@ -6,7 +6,6 @@ node_modules/
 .tmp/
 /.knomo-tests/
 /.knomo-tests-*/
-main.js
 /dist/
 .npm-cache/
 .pnpm-store/
@@ -29,3 +28,5 @@ docs/
 /architecture/
 .agents/
 architecture/
+
+main.js

@@ -23,40 +23,6 @@ async function setup() {
 	return { view, state, setEnabled: (value: boolean) => { enabled = value; } };
 }
 
-test("桌面近月不足一页仍能展开更早历史，完整读完后才结束", async () => {
-	const { view } = await setup();
-	const { Platform } = await import("obsidian");
-	const previousMobile = Platform.isMobile;
-	Platform.isMobile = false;
-	try {
-		const recent = Array.from({ length: 17 }, (_, index) => ({ id: `recent-${index}` }));
-		const history = [...recent, { id: "july" }];
-		const requests: boolean[] = [];
-		Object.assign(view, {
-			memoSourceGeneration: 0, catalogDesktopQueryRun: 0, hasCommittedCatalogDesktopQuery: true,
-			catalogLoadingNextPage: false, cardFlowError: null,
-			prepareCatalogDesktopQuery: () => {}, getCardFlowStateKey: () => "", getMobileSearchStateKey: () => "",
-			isCatalogQueryCurrent: () => true,
-			loadCatalogMemos: async (loadAll: boolean) => {
-				requests.push(loadAll);
-				return { fullHistoryLoaded: loadAll, memos: loadAll ? history : recent, nextCursor: null, readState: "ready" };
-			},
-			applyCatalogMemoLoad: (load: { nextCursor: null }) => { view.catalogCursor = load.nextCursor; },
-			getImmediateCatalogTotalCount: () => 17, retainMemoCardPreviews: () => {},
-			renderUiState: () => {}, renderCardFlowIfChanged: () => {}, renderMobileSearchResultsIfChanged: () => {},
-			renderNextCardBatch: () => {},
-		});
-		assert.equal(await view.reloadMemos(false), true);
-		assert.equal(view.catalogCursor, null);
-		assert.equal(view.canLoadOlderMemoPeriods(), true);
-		assert.equal(await view.loadNextCatalogPage(), true);
-		assert.deepEqual(requests, [false, true]);
-		assert.equal(view.memos, history);
-		assert.equal(view.canLoadOlderMemoPeriods(), false);
-		assert.equal(await view.loadNextCatalogPage(), false);
-	} finally { Platform.isMobile = previousMobile; }
-});
-
 test("模式切换只取消呈现，不重置已加载结果和 cursor；筛选与默认空搜索独立", async () => {
 	const { view, state, setEnabled } = await setup();
 	const memos = [{ id: "page-2" }];
@@ -118,7 +84,7 @@ test("分页新增全部已置顶时仍保留下一页，异步返回按最新�
 	let resolve!: (page: unknown) => void;
 	const renderedModes: boolean[] = [];
 	Object.assign(view, { memos: [memo], catalogCursor: nextCursor, catalogLoadingNextPage: false,
-		catalogHistoryExpansionPending: false, catalogDesktopQueryRun: 1, catalogDesktopQueryFingerprint: "default",
+		hasCommittedCatalogDesktopQuery: true, catalogDesktopQueryRun: 1, catalogDesktopQueryFingerprint: "default",
 		getCatalogQueryFingerprint: () => "default", isCatalogQueryCurrent: () => true, buildCatalogActiveQuery: () => ({}),
 		queryCatalogFeature: () => new Promise((done) => { resolve = done; }), syncRecordStatsSource: () => {},
 		renderCardFlow: () => renderedModes.push(view.getRecentTimeFlowContext().enabled),
@@ -132,18 +98,6 @@ test("分页新增全部已置顶时仍保留下一页，异步返回按最新�
 	assert.equal(view.memos.length, 1);
 	assert.equal(view.catalogCursor, nextCursor);
 	assert.deepEqual(renderedModes, [false]);
-});
-
-test("近月展开全历史保留已有呈现，并继续渲染历史批次", async () => {
-	const { view } = await setup();
-	const calls: unknown[] = [];
-	Object.assign(view, {
-		catalogLoadingNextPage: false, catalogHistoryExpansionPending: true,
-		reloadMemos: async (...args: unknown[]) => { calls.push(args); return true; },
-		renderNextCardBatch: () => calls.push("append"),
-	});
-	assert.equal(await view.loadNextCatalogPage(), true);
-	assert.deepEqual(calls, [[true], "append"]);
 });
 
 test("真实 revision key 的普通与浮标两种到达顺序收敛，同文 occurrence 不丢失", async () => {

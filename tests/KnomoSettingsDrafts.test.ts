@@ -85,7 +85,7 @@ test("文件夹设置区分部分搬迁、原位置重试和无法确认保存",
 	const notices: string[] = Reflect.get(Notice, "messages");
 	const start = notices.length;
 	const tab = Object.create(KnomoSettingTab.prototype);
-	let unchanged = false, failure: Error | undefined;
+	let unchanged = false, existing = false, failure: Error | undefined;
 	Object.assign(tab, {
 		settingsService: {
 			planMonthlyMemoFolderMigration: async () => {
@@ -94,7 +94,11 @@ test("文件夹设置区分部分搬迁、原位置重试和无法确认保存",
 			},
 			migrateMonthlyMemoFolder: async () => {
 				if (failure) throw failure;
-				return unchanged ? { status: "unchanged" } : { status: "migrated", trashError: "raw Trash error", favoriteError: "raw Favorites error" };
+				return unchanged ? { status: "unchanged" } : {
+					status: "migrated", trashError: "raw Trash error",
+					favorite: { existing: existing ? true : undefined,
+						sourcePath: "Old/knomo-favorite.json", error: existing ? undefined : "raw Favorites error" },
+				};
 			},
 		},
 		refreshCurrentConfiguration: async () => {},
@@ -104,8 +108,8 @@ test("文件夹设置区分部分搬迁、原位置重试和无法确认保存",
 		assert.equal(await tab.saveMonthlyFolder("New", button), true);
 		assert.equal(notices.length - start, 1);
 		assert.deepEqual(notices.at(-1)?.split("\n"), [
-			t("settings.monthlyFolder.applied"), t("settings.monthlyFolder.trashFailed"),
-			t("settings.monthlyFolder.favoriteFailed", { change: t("settings.monthlyFolder.change"), apply: t("settings.monthlyFolder.apply") }),
+			t("settings.monthlyFolder.saved"), t("settings.monthlyFolder.trashFailed"), t("settings.monthlyFolder.favoriteIncomplete"),
+			t("settings.monthlyFolder.favoriteSource", { path: "Old/knomo-favorite.json" }),
 		]);
 		assert.equal(confirm.mock.calls[0]?.arguments[1].confirmLabel, t("settings.monthlyFolder.confirmButton"));
 		assert.match(confirm.mock.calls[0]?.arguments[1].message ?? "", /Old.*New/u);
@@ -113,8 +117,11 @@ test("文件夹设置区分部分搬迁、原位置重试和无法确认保存",
 		unchanged = true;
 		assert.equal(await tab.saveMonthlyFolder("New", button), true);
 		assert.equal(confirm.mock.callCount(), 1);
-		assert.equal(notices.at(-1), t("settings.monthlyFolder.favoriteChecked"));
+		assert.equal(notices.at(-1), t("settings.monthlyFolder.unchanged"));
 
+		unchanged = false; existing = true;
+		assert.equal(await tab.saveMonthlyFolder("New", button), true);
+		assert.ok(notices.at(-1)?.includes(t("settings.monthlyFolder.favoriteExisting")));
 		failure = new Error("raw settings save error");
 		assert.equal(await tab.saveMonthlyFolder("New", button), false);
 		assert.equal(notices.at(-1), t("settings.monthlyFolder.saveFailed"));

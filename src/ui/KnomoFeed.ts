@@ -1,6 +1,7 @@
 import { setIcon } from "obsidian";
 import { getKnomoLocale, t } from "../i18n";
 import type { CardFlowHeader } from "./KnomoCardFlowPresenter";
+import type { BeyondTodayGroup } from "./BeyondTodayPresentation";
 import type { ShuffleDayStats } from "../utils/shuffleDay";
 import { renderResultCountSummary, syncResultCountSummary, type ResultCountSummary } from "./ResultCountSummary";
 
@@ -102,6 +103,7 @@ export function syncKnomoCardFlowHeaders(container: HTMLElement, headers: CardFl
 	historyHeaders.set(container, { context, elements: new Map(keys.flatMap((key, index) => key === null ? [] : [[key, elements[index]]])), rendered: elements });
 	// 只定位新增或确实换序的头部；原位节点不能先移除再插回。
 	let next = container.firstElementChild;
+	if (next?.matches(".knomo-favorite-sort-summary")) next = next.nextElementSibling;
 	for (const element of elements) {
 		if (element !== next) container.insertBefore(element, next);
 		next = element.nextElementSibling;
@@ -210,6 +212,14 @@ export function renderKnomoEmptyState(container: HTMLElement, title = t("empty.g
 		emptyState.createDiv({ cls: "knomo-empty-description", text: description });
 	}
 	return emptyState;
+}
+
+export function renderBeyondTodayGroup(container: HTMLElement, group: BeyondTodayGroup): HTMLElement {
+	return container.createDiv({
+		cls: "knomo-recent-flow-decoration knomo-recent-flow-history knomo-beyond-today-group",
+		text: t(`beyondToday.${group.period}`, { year: group.year }),
+		attr: { role: "heading", "aria-level": "2" },
+	});
 }
 
 export function renderKnomoLoadingPlaceholder(container: HTMLElement, visible: boolean, announce = true): HTMLElement {

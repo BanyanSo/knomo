@@ -2,6 +2,7 @@ import { t } from "../i18n";
 import type { MemoViewItem as MemoRecord } from "../types/memoView";
 import { formatServiceError } from "../utils/serviceText";
 import { logContinuationFailure } from "../utils/continuationDiagnostics";
+import { CatalogHistoryBuildingError } from "../services/CatalogReadService";
 import {
 	buildShuffleDayStats,
 	getMemoLocalDateKey,
@@ -13,6 +14,7 @@ import {
 export type ShuffleDayStatus =
 	| "idle"
 	| "loading"
+	| "waiting-for-catalog"
 	| "ready"
 	| "empty-no-memos"
 	| "empty-not-enough-history"
@@ -52,6 +54,7 @@ export class ShuffleDayController {
 	private hasLoadedDate = false;
 	private runId = 0;
 	private request: AbortController | null = null;
+	private catalogChangedDuringSelection = false;
 
 	constructor(private readonly options: ShuffleDayControllerOptions) {}
 
@@ -79,10 +82,16 @@ export class ShuffleDayController {
 
 	cancelPending(): void {
 		this.cancelInFlightLoad();
-		if (this.status === "loading") {
+		if (this.status === "loading" || this.status === "waiting-for-catalog") {
 			this.status = this.selectedDate === null ? "idle" : this.hasLoadedDate ? this.memos.length > 0 ? "ready" : "empty-day-cleared" : "failed";
 			if (this.status === "failed") this.error = t("feedback.refreshFailed");
 		}
+	}
+
+	resumeWaitingSelection(): void {
+		if (!this.options.isShuffleDayActive()) return;
+		if (this.loading) this.catalogChangedDuringSelection = true;
+		else if (this.status === "waiting-for-catalog") void this.refresh();
 	}
 
 	dispose(): void {
@@ -198,6 +207,7 @@ export class ShuffleDayController {
 		this.request = request;
 		const previousStatus = this.status;
 		const hasCommittedSelection = this.selectedDate !== null && this.stats !== null && this.memos.length > 0;
+		this.catalogChangedDuringSelection = false;
 		this.loading = true;
 		this.status = "loading";
 		if (!hasCommittedSelection) {
@@ -235,6 +245,10 @@ export class ShuffleDayController {
 		} catch (error) {
 			if (runId !== this.runId) return;
 			if (!this.options.isShuffleDayActive()) { this.cancelPending(); return; }
+			if (!hasCommittedSelection && error instanceof CatalogHistoryBuildingError) {
+				this.status = "waiting-for-catalog";
+				return;
+			}
 			this.status = hasCommittedSelection ? previousStatus : "failed";
 			this.error = hasCommittedSelection ? t("feedback.refreshFailed") : formatServiceError(error, t("shuffleDay.failedDesc"));
 			logContinuationFailure("shuffle-day", "selection", error, runId);
@@ -244,6 +258,7 @@ export class ShuffleDayController {
 				this.loading = false;
 				if (this.options.isShuffleDayActive()) {
 					this.options.requestRender();
+					if (this.catalogChangedDuringSelection && this.status === "waiting-for-catalog") void this.refresh();
 				}
 			}
 		}

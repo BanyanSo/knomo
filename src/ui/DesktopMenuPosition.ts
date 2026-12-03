@@ -1,11 +1,11 @@
 // 以所属面板和窗口的交集限制菜单；测量布局尺寸，避免开合动画的缩放影响定位。
-export function positionDesktopMenu(menu: HTMLElement, anchor: HTMLElement, bounds: HTMLElement, align: "start" | "end"): boolean {
+export function positionDesktopMenu(menu: HTMLElement, anchor: HTMLElement, bounds: HTMLElement, align: "start" | "end", rightInset = 8): boolean {
 	const parent = menu.offsetParent;
 	const win = menu.ownerDocument.defaultView;
 	if (parent === null || win === null) return false;
 	const boundsRect = bounds.getBoundingClientRect();
 	const leftEdge = Math.max(0, boundsRect.left) + 8;
-	const rightEdge = Math.min(win.innerWidth, boundsRect.right) - 8;
+	const rightEdge = Math.min(win.innerWidth, boundsRect.right) - rightInset;
 	const topEdge = Math.max(0, boundsRect.top) + 8;
 	const bottomEdge = Math.min(win.innerHeight, boundsRect.bottom) - 8;
 	if (rightEdge <= leftEdge || bottomEdge <= topEdge) return false;

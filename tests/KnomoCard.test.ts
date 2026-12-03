@@ -76,6 +76,48 @@ test("真实卡片时间按钮保留 Daily 操作，近三天只显示墙上分�
 	}
 });
 
+test("拾星卡片保留 Daily 分钟或秒精度，只有记录时间可打开同一 Daily", async () => {
+	await ensureObsidianStub();
+	const { renderKnomoMemoCard } = await import("../src/ui/KnomoCard");
+	const { createFavoriteTimeContext, getFavoriteTimePresentation } = await import("../src/ui/FavoritePresentation");
+	const { translate } = await import("../src/i18n");
+	const context = { ...createFavoriteTimeContext(new Date(2026, 10, 30)), timeZone: "Asia/Shanghai" };
+	assert.equal(translate("zh-CN", "favorite.recordedDate", { date: "10-16" }), "记录于 10-16");
+	assert.equal(translate("zh-CN", "favorite.starredDate", { date: "02-03" }), "拾星于 02-03");
+	for (const [time, starredAt, shown, auxiliaryStarredDate, auxiliaryDailyDate] of [
+		["09:00", "2026-02-02T16:10:00.987Z", "2026-02-03 00:10:00", "02-03", "10-16"],
+		["09:00:08", "2026-12-31T16:10:00.001Z", "2027-01-01 00:10:00", "2027-01-01", "2026-10-16"],
+	]) {
+		const memo = createReferenceMemo("star-anchor");
+		memo.catalog = { ...memo.catalog!, observation: { ...memo.catalog!.observation, time },
+			favorite: { favoriteId: "favorite", starredAt } };
+		for (const sort of ["note", "starred"] as const) {
+			const root = new TestElement("div");
+			renderKnomoMemoCard(root.asHtml(), memo, {
+				generation: 1, renderIndex: 0, includeActions: true, randomCard: false, activeMenuMemoId: null,
+				favoriteTime: getFavoriteTimePresentation(memo, sort, context),
+				formatDisplayTime: value => value, getMarkdownPriority: () => "normal",
+				getMemoCardPreview: () => ({ text: "memo", images: [] }), queueMemoMarkdown: () => {},
+				renderMemoCardImages: () => {}, queueSourceReferenceMarkdown: () => {},
+			});
+			const button = root.findAll("[data-memo-time-open='daily']");
+			assert.equal(button.length, 1);
+			assert.equal(button[0].getAttr("data-memo-id"), memo.id);
+			assert.equal(button[0].getAttr("aria-label"), "Open daily note for 2026-10-16");
+			assert.equal(button[0].getText(), sort === "note" ? `2026-10-16 ${time}` : `Recorded ${auxiliaryDailyDate}`);
+			assert.equal(root.find(".knomo-card-favorite-primary")?.getText(), sort === "note" ? `2026-10-16 ${time}` : shown);
+			if (sort === "note") assert.equal(root.find(".knomo-card-favorite-secondary")?.getText(), `Starred ${auxiliaryStarredDate}`);
+			assert.ok(root.find("[data-memo-action='open-daily']"));
+		}
+	}
+	const dst = { ...context, timeZone: "America/New_York" };
+	const memo = createReferenceMemo();
+	for (const instant of ["2026-11-01T05:30:00.000Z", "2026-11-01T06:30:00.000Z"]) {
+		memo.catalog = { ...memo.catalog!, favorite: { favoriteId: "favorite", starredAt: instant } };
+		assert.equal(getFavoriteTimePresentation(memo, "starred", dst)?.primary, "2026-11-01 01:30:00");
+	}
+});
+
 test("View 真实追加序列跨批次只在卡片到达时输出 Header 与历史分界", async () => {
 	await ensureObsidianStub();
 	const { KnomoView } = await import("../src/ui/KnomoView");
@@ -137,6 +179,7 @@ test("View 完整同步删除与置顶组内最后卡片后移除空装饰，窗
 			return card;
 		};
 		Object.assign(view, { cardFlowEl: root.asHtml(), containerEl: { win: {} }, renderedCardMemos: new Map(),
+			viewStateController: { activeNav: "all" },
 			cardImageCache: new MemoCardImageCache(),
 			settingsService: { getSettings: () => ({ timeBuoyEnabled: false }) },
 			isDefaultListState: () => true,
@@ -664,6 +707,8 @@ class TestElement {
 	getAttr(key: string): string | null {
 		return this.attrs.get(key) ?? null;
 	}
+
+	getAttribute(key: string): string | null { return this.getAttr(key); }
 
 	addClass(cls: string): void {
 		this.classes.add(cls);

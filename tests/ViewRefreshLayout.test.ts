@@ -1,23 +1,74 @@
 import assert from "node:assert/strict";
-import test from "node:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import test, { after } from "node:test";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { build } from "esbuild";
-import type { Browser, Page } from "playwright";
+import type { Browser, BrowserContext } from "playwright";
 import type * as Fixture from "./helpers/viewRefreshBrowserFixture";
 
 declare global { interface Window { refreshFixture: typeof Fixture } }
 
-async function browserFixture(locale = "en") {
-	const bundle = await build({
+const timing = process.env.KNOMO_TEST_TIMING === "1";
+const elapsed = { bundle: 0, launch: 0, setup: 0, scenarios: 0, screenshot: 0 };
+const bundles = new Map<string, string>();
+let browser: Browser | undefined;
+async function measure<T>(phase: keyof typeof elapsed, run: () => Promise<T>): Promise<T> {
+	if (!timing) return run();
+	const start = performance.now();
+	try { return await run(); }
+	finally { elapsed[phase] += performance.now() - start; }
+}
+
+after(async () => {
+	try { await browser?.close(); }
+	finally {
+		if (timing) {
+			console.error("[timing] ViewRefreshLayout phases (ms):", JSON.stringify({
+				...elapsed, scenarios: elapsed.scenarios - elapsed.screenshot,
+			}));
+		}
+	}
+});
+
+async function fixtureBundle(locale: string) {
+	const cached = bundles.get(locale);
+	if (cached !== undefined) return cached;
+	const bundle = await measure("bundle", () => build({
 		stdin: { contents: `import { getLanguage } from "obsidian"; getLanguage.set(${JSON.stringify(locale)}); import("./tests/helpers/viewRefreshBrowserFixture").then(fixture => { window.refreshFixture = fixture; fixture.installDomHelpers(); });`, resolveDir: process.cwd() },
 		alias: { obsidian: path.resolve(__dirname, "../node_modules/obsidian/index.js") },
 		bundle: true, write: false, format: "iife", platform: "browser",
 		loader: { ".png": "dataurl", ".jpg": "dataurl", ".webp": "dataurl" },
-	});
-	const { chromium } = require(process.env.KNOMO_LAYOUT_PLAYWRIGHT!) as typeof import("playwright");
-	const browser: Browser = await chromium.launch({ headless: true, channel: process.env.KNOMO_LAYOUT_BROWSER || "chromium" });
-	const page: Page = await browser.newPage({ viewport: { width: 1100, height: 800 } });
+	}));
+	const script = bundle.outputFiles[0]!.text;
+	bundles.set(locale, script);
+	return script;
+}
+
+async function browserFixture(locale = "en") {
+	mkdirSync(".tmp", { recursive: true });
+	const bundle = await fixtureBundle(locale);
+	if (!browser) {
+		const { chromium } = require(process.env.KNOMO_LAYOUT_PLAYWRIGHT!) as typeof import("playwright");
+		browser = await measure("launch", () => chromium.launch({ headless: true, channel: process.env.KNOMO_LAYOUT_BROWSER || "chromium" }));
+	}
+	// 每次仍使用独立上下文，包括同一用例内的不同语言。
+	const activeBrowser = browser;
+	const context = await measure("setup", () => activeBrowser.newContext({ viewport: { width: 1100, height: 800 } }));
+	try {
+		const page = await measure("setup", () => setupPage(context, bundle));
+		const started = performance.now();
+		return { page, close: async () => {
+			if (timing) elapsed.scenarios += performance.now() - started;
+			await context.close();
+		} };
+	} catch (error) {
+		await context.close();
+		throw error;
+	}
+}
+
+async function setupPage(context: BrowserContext, bundle: string) {
+	const page = await context.newPage();
 	// 本地安全来源提供与宿主一致的 Web Crypto；请求由测试直接响应，不访问服务端。
 	await page.route("http://localhost/knomo-layout", route => route.fulfill({ contentType: "text/html", body: "" }));
 	await page.goto("http://localhost/knomo-layout");
@@ -30,9 +81,9 @@ async function browserFixture(locale = "en") {
 		main.knomo-plugin { display:block; width:700px; height:600px; }
 		#flow { height:600px; width:700px; }
 	` });
-	await page.addScriptTag({ content: bundle.outputFiles[0]!.text });
+	await page.addScriptTag({ content: bundle });
 	await page.waitForFunction(() => !!window.refreshFixture);
-	return { page, close: () => browser.close() };
+	return page;
 }
 
 test("深页 YAML 增行接续引用预览，刷新提示出现和收起时卡片窗格位移不超过 1px",
@@ -51,6 +102,20 @@ test("深页 YAML 增行接续引用预览，刷新提示出现和收起时卡�
 			}
 		} finally { await h.close(); }
 	});
+
+test("灯标先到时骨架留在下方，正文就绪后保留灯标菜单焦点", { skip: !process.env.KNOMO_LAYOUT_PLAYWRIGHT }, async () => {
+	const h = await browserFixture();
+	try {
+		for (const mobile of [false, true]) {
+			const result = await h.page.evaluate(mobile => window.refreshFixture.beaconWhileCatalogWaits(mobile), mobile);
+			assert.deepEqual(result, {
+				before: { skeleton: false, more: false }, paged: false,
+				waiting: { afterBeacon: true, live: "polite", focused: true, usable: true },
+				ready: { focused: true, count: 2, sameBeacon: true, skeleton: false },
+			});
+		}
+	} finally { await h.close(); }
+});
 
 test("灯标设置和移出保留阅读位置，浮标状态改变时接续图片与扫光", { skip: !process.env.KNOMO_LAYOUT_PLAYWRIGHT }, async () => {
 	const h = await browserFixture();
@@ -86,7 +151,7 @@ test("灯标设置和移出保留阅读位置，浮标状态改变时接续图�
 			assert.deepEqual(result.released, { wave: loaded && today, buoy: loaded ? today ? "today" : "past" : undefined, decoration: false }, evidence);
 			assert.equal(result.delayed.top, 0, evidence); assert.equal(result.delayed.new, 0, evidence);
 			assert.equal(result.delayed.status, undefined, evidence);
-			await h.page.screenshot({ path: `.tmp/beacon-${mobile ? "mobile-dark" : "desktop-light"}-${today ? "today" : "light"}-${loaded ? "loaded" : "outside"}.png` });
+			await measure("screenshot", () => h.page.screenshot({ path: `.tmp/beacon-${mobile ? "mobile-dark" : "desktop-light"}-${today ? "today" : "light"}-${loaded ? "loaded" : "outside"}.png` }));
 		}
 	} finally { await h.close(); }
 });
@@ -171,12 +236,12 @@ test("灯标扫光的关键帧、灯头坐标、浅深主题和减少动态降�
 				assert.equal(result.badgeColor, status === "past" ? dark ? "rgb(142, 153, 171)" : "rgb(114, 119, 128)"
 					: dark ? "rgb(68, 138, 255)" : "rgb(132, 104, 220)", evidence);
 			}
-			if (!status || status === "past") await h.page.locator("main").screenshot({ path: `.tmp/beacon-v12-${width}-${dark ? "dark" : "light"}-${status ?? "tower"}.png` });
+			if (!status || status === "past") await measure("screenshot", () => h.page.locator("main").screenshot({ path: `.tmp/beacon-v12-${width}-${dark ? "dark" : "light"}-${status ?? "tower"}.png` }));
 		}
 		const tall = await h.page.evaluate(() => window.refreshFixture.beaconStylePreview({ mobile: true, dark: false, tall: true }));
 		assert.ok(tall.keyframes[0].cardHeight > 350);
 		assert.ok(Math.abs(tall.keyframes[0].leftHeight - 0.88) < 0.012 && Math.abs(tall.keyframes[3].leftHeight - 0.15) < 0.012);
-		await h.page.locator("main").screenshot({ path: ".tmp/beacon-v12-320-light-tall.png" });
+		await measure("screenshot", () => h.page.locator("main").screenshot({ path: ".tmp/beacon-v12-320-light-tall.png" }));
 		await h.page.emulateMedia({ reducedMotion: "reduce" });
 		const reduced = await h.page.evaluate(() => window.refreshFixture.beaconStylePreview({ mobile: true, dark: true, status: "past" }));
 		assert.equal(reduced.keyframes.length, 0);
@@ -231,7 +296,7 @@ test("普通列表与移动搜索的摘要保持中英文自然数字间距与�
 				}
 				if (options.count !== null) assert.ok(result.samples.some(sample => sample.dots > 0 && sample.dots < 1 && sample.value > 0 && sample.value < 1), evidence);
 				assert.ok(result.maxNaturalLayoutError <= 1, evidence);
-				if (options.width === 320 && options.count === 12345) await h.page.screenshot({ path: `.tmp/result-summary-${locale}-${mobile ? "mobile" : "desktop"}.png` });
+				if (options.width === 320 && options.count === 12345) await measure("screenshot", () => h.page.screenshot({ path: `.tmp/result-summary-${locale}-${mobile ? "mobile" : "desktop"}.png` }));
 			}
 			await h.page.emulateMedia({ reducedMotion: "reduce" });
 			const reduced = await h.page.evaluate(() => window.refreshFixture.resultSummaryGeometry({ mobile: true, width: 320, fontSize: 24, position: 0, count: 12345 }));
@@ -307,7 +372,8 @@ test("拾星集重读时保持当前卡片与图片，移除当前卡后保留�
 		for (const mobile of [false, true]) {
 			const result = await h.page.evaluate(mobile => window.refreshFixture.favoriteRefreshGeometry(mobile), mobile);
 			const evidence = JSON.stringify({ mobile, ...result });
-			assert.ok(result.retained && result.paused && result.interactiveAgain && result.sameImage, evidence);
+			assert.ok(result.retained && result.actionsAvailable && result.neighborInteractive && result.sameImage, evidence);
+			assert.equal(result.countUnconfirmed, true, evidence);
 			assert.ok(result.start > 0, evidence);
 			assert.ok(Math.abs(result.waitingScroll - result.start) <= 1, evidence);
 			assert.equal(result.count, 23, evidence);
@@ -332,6 +398,22 @@ test("真实被引用关系重查分别保留数据深度、挂载数量和屏�
 		const fewer = await h.page.evaluate(() => window.refreshFixture.referrerRefreshGeometry({ mobile: false, position: 70, remaining: 80 }));
 		assert.equal(fewer.samples[1]!.data, 80); assert.equal(fewer.samples[1]!.mounted, 80);
 		assert.equal(fewer.next, false); assert.equal(fewer.nextCount, 80);
+	} finally { await h.close(); }
+});
+
+test("首页新增按分页边界接续，保留深处卡片和阅读偏移", { skip: !process.env.KNOMO_LAYOUT_PLAYWRIGHT }, async () => {
+	const h = await browserFixture();
+	try {
+		for (const readToEnd of [false, true]) {
+			const result = await h.page.evaluate(readToEnd => window.refreshFixture.defaultFeedPageBoundaryGeometry(readToEnd), readToEnd);
+			const evidence = JSON.stringify({ readToEnd, result });
+			assert.equal(result.before.count, readToEnd ? 200 : 150, evidence);
+			assert.ok(result.revoked && result.before.scroll > 0, evidence);
+			for (const sample of [result.waiting, result.final]) {
+				assert.equal(sample.count, readToEnd ? 201 : 150, evidence);
+				assert.ok(sample.sameCard && Math.abs(sample.offset - result.before.offset) <= 1, evidence);
+			}
+		}
 	} finally { await h.close(); }
 });
 

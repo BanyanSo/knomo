@@ -15,6 +15,8 @@ export function getMemoRenderRevision(memo: MemoRecord): string {
 		memo.status,
 		memo.dailyRef.path,
 		memo.deletedAt,
+		memo.catalog?.favorite?.favoriteId,
+		memo.catalog?.favorite?.starredAt,
 	]);
 }
 

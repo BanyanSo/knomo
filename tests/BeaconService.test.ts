@@ -291,6 +291,22 @@ for (const folder of [false, true]) test(`明确${folder ? "父目录" : "跨日
 	assert.ok(h.service.getSnapshot().previousSources?.some(source => source.sourcePath === PATH));
 });
 
+for (const replaced of [false, true]) test("父目录事件先于 Vault 路径登记时灯标只接受事件中的文件对象 " + replaced, async () => {
+	const target = "Archive/2026-11-16.md";
+	const movedFile = {};
+	let visibleFile: object | null = null;
+	const h = await fixture(BODY, undefined, path => path === target ? visibleFile : null);
+	await h.service.set(h.source.observations[1]!);
+	await h.write(BODY, target);
+	h.service.sourceChanged("Daily", "rename", "Archive", path => path === target ? movedFile : null);
+	await h.service.refresh();
+	assert.equal(parseBeaconReference(h.data.beacon)!.sourcePath, PATH);
+	visibleFile = replaced ? {} : movedFile;
+	await h.service.refresh();
+	assert.equal(parseBeaconReference(h.data.beacon)!.sourcePath, replaced ? PATH : target);
+	assert.equal(h.service.getSnapshot().state, replaced ? "unavailable" : "ready");
+});
+
 test("改名复核失败保留原配置和新路径过渡，重试不会认领旧路径", async () => {
 	const h = await pinned(), saved = structuredClone(h.data.beacon), next = "Daily/2026-11-17.md";
 	await h.write(BODY.replace(" ^selected", ""), next, "2026-11-17");
@@ -464,7 +480,8 @@ function change(before: BeaconSource, after: BeaconSource, deleted?: MemoObserva
 		inserted: null, changed: null }, observations: after.observations, blockAnchors: after.blockAnchors };
 }
 async function pinned(body = BODY) { const h = await fixture(body); await h.service.set(h.source.observations[1]!); return h; }
-async function fixture(body = BODY, initial: Record<string, unknown> = { settings: {}, unknown: { keep: true }, shuffleDayHistory: [] }) {
+async function fixture(body = BODY, initial: Record<string, unknown> = { settings: {}, unknown: { keep: true }, shuffleDayHistory: [] },
+	getFileIdentity?: (path: string) => object | null) {
 	await ensureObsidianStub();
 	const { toParsedCatalogMemoItem } = await import("../src/services/CatalogReadService");
 	const parser = new DiaryMemoParser(), files = new Map<string, { source: BeaconSource; content: string }>();
@@ -487,6 +504,7 @@ async function fixture(body = BODY, initial: Record<string, unknown> = { setting
 	const store = new PluginDataStore({ loadData: async () => { await h.beforeLoad?.(); if (h.failRead) throw new Error("read failed"); return structuredClone(h.data); },
 		saveData: async (data: Record<string, unknown>) => { await h.beforeSave?.(); if (h.failSave) throw new Error("save failed"); h.writes++; h.data = structuredClone(data); } } as Plugin);
 	const service = new BeaconService(store, {
+		getFileIdentity,
 		readSource: async path => { h.reads++; const source = files.get(path)?.source; await h.beforeRead?.(path); if (h.readError) throw h.readError; if (!source) throw new Error("source unavailable"); return source; },
 		isSourceCurrent: async source => {
 			await h.beforeValidate?.(source);

@@ -243,7 +243,7 @@ test("移动拾星搜索等待本次结果，按当前可见卡片显示来源�
 	let release!: (page: MobileSearchPage) => void;
 	const pending = new Promise<MobileSearchPage>(resolve => { release = resolve; });
 	let response = pending;
-	const service = { status: "ready", revision: 1, cardState: () => ({ favoriteId: "star" }) };
+	const service = { status: "ready", revision: 1, identity: 1, persistedCount: 2, cardState: () => ({ favoriteId: "star" }) };
 	const view = Object.assign(Object.create(KnomoView.prototype), {
 		viewStateController: { activeNav: "favorites" },
 		favoriteService: service,
@@ -282,6 +282,32 @@ test("移动拾星搜索等待本次结果，按当前可见卡片显示来源�
 		await h.controller.refreshAppliedResults();
 		assert.equal(h.root.find(".knomo-card"), null);
 		assert.equal(feedback(), `${t("favorite.missing.title")} ${t("favorite.missing.description")}`);
+
+		service.revision++;
+		response = Promise.resolve({ ...makeRemotePage([createReferenceMemo()]), favoriteProgress: { persisted: 1, located: 1, matched: 1, waiting: 0, missing: 0 } });
+		await h.controller.refreshAppliedResults();
+		const retained = h.root.find(".knomo-card");
+		assert.ok(retained);
+		response = Promise.resolve({ ...makeRemotePage([]), readState: "storage_unavailable",
+			favoriteProgress: { persisted: 1, located: 0, matched: 0, waiting: 0, missing: 0 } });
+		await h.controller.refreshAppliedResults();
+		assert.equal(h.root.find(".knomo-card"), retained);
+		assert.equal(h.controller.getDisplayedMemos().length, 1);
+		assert.equal(h.controller.hasCurrentFavoriteResults(), false);
+		assert.equal(h.controller.getDisplayedCount(), null);
+		assert.equal(h.root.find(".knomo-mobile-search-more"), null);
+		assert.equal(feedback(), t("feedback.refreshFailed"));
+		assert.equal(h.root.find(".knomo-search-result-feedback")?.find("button") ?? null, null);
+		assert.equal(Reflect.get(h.controller, "canApplySearchDateAction").call(h.controller), false);
+		service.identity++; service.revision++; service.status = "loading";
+		await h.controller.refreshAppliedResults();
+		assert.equal(h.root.find(".knomo-card"), null);
+		assert.equal(h.controller.getDisplayedCount(), null);
+
+		service.status = "ready"; service.revision++; service.persistedCount = 0;
+		response = Promise.resolve({ ...makeRemotePage([]), favoriteProgress: { persisted: 0, located: 0, matched: 0, waiting: 0, missing: 0 } });
+		await h.controller.refreshAppliedResults();
+		assert.equal(feedback(), `${t("favorite.empty.title")} ${t("favorite.empty.description")}`);
 	} finally { h.controller.removePage(); }
 });
 
@@ -352,7 +378,7 @@ test("移动拾星搜索确认零条后显示计数，并可把日期改为文�
 
 		progress.waiting = 0;
 		await h.controller.refreshAppliedResults();
-		assert.equal(h.root.find(".knomo-search-result-feedback")?.getText(), `${t("favorite.noMatch.title")} ${t("favorite.noMatch.description")}`);
+		assert.equal(h.root.find(".knomo-search-result-feedback")?.getText(), t("favorite.noMatch.title") + " " + t("favorite.noMatch.description"));
 		assert.equal(h.controller.getDisplayedCount(), 0);
 		assert.equal(h.root.find(".knomo-result-summary-value")?.getText(), "0");
 		const button = h.root.find("[data-search-date-action]");
@@ -364,6 +390,169 @@ test("移动拾星搜索确认零条后显示计数，并可把日期改为文�
 		assert.equal(h.controller.input?.value, `"${date}"`);
 		assert.deepEqual(requests.at(-1), { textTerms: [date] });
 		assert.equal(h.root.find(".knomo-card")?.getAttr("data-memo-id"), match.id);
+	} finally { h.controller.removePage(); }
+});
+
+test("移动拾星排序切换取消旧页、沿用生效的筛选并保留搜索草稿", async () => {
+	await ensureObsidianStub();
+	const { MobileSearchController } = await import("../src/ui/MobileSearchController");
+	let sort: "note" | "starred" = "note";
+	let finishOld!: (page: MobileSearchPage) => void;
+	const old = new Promise<MobileSearchPage>(resolve => { finishOld = resolve; });
+	const requests: Parameters<LoadRemoteResults>[] = [];
+	const star = makeMemo("starred", "memo");
+	const progress = { persisted: 1, located: 1, matched: 1, waiting: 0, missing: 0 };
+	const h = createControllerHarness(MobileSearchController, [], undefined, async (...args) => {
+		requests.push(args);
+		return sort === "note" ? old : { ...makeRemotePage([star]), favoriteProgress: progress };
+	}, {
+		getScopedContext: () => ({ activeNav: "favorites", activeTag: null, activeTagKey: null }),
+		getFavoriteQueryState: () => ({ revision: 1, status: "ready" }),
+		getFavoriteSort: () => sort,
+	});
+	try {
+		h.controller.searchQuery = "memo";
+		h.controller.openPage({ focusInput: false });
+		await settle();
+		h.controller.input!.value = "unsubmitted draft";
+		const session = Reflect.get(h.controller, "session");
+		session.updateDraft("unsubmitted draft");
+		sort = "starred";
+		h.controller.favoriteSortChanged();
+		await settle();
+		assert.equal(requests[0][2].aborted, true);
+		assert.equal(requests[1][1], null);
+		assert.deepEqual(requests[1][0].textTerms, ["memo"]);
+		assert.equal(h.controller.input?.value, "unsubmitted draft");
+		assert.deepEqual(h.controller.getDisplayedMemos().map(memo => memo.id), ["starred"]);
+		finishOld({ ...makeRemotePage([makeMemo("old", "memo")]), favoriteProgress: progress });
+		await settle();
+		assert.deepEqual(h.controller.getDisplayedMemos().map(memo => memo.id), ["starred"]);
+	} finally { h.controller.removePage(); }
+});
+
+test("移动拾星时间分组跨空页延续，编辑保序且普通新增不进入收藏", async () => {
+	await ensureObsidianStub();
+	const { MobileSearchController } = await import("../src/ui/MobileSearchController");
+	const star = (id: string, month: string) => {
+		const memo = createReferenceMemo("anchor-" + id);
+		return { ...memo, id, catalog: { ...memo.catalog!, renderKey: id, favorite: {
+			favoriteId: id, starredAt: `2024-${month}-18T12:00:00.000Z`,
+		} } };
+	};
+	const oldNote = star("first", "11"), newNote = star("second", "08");
+	const progress = { persisted: 3, located: 1, matched: 1, missing: 0, waiting: 0 };
+	const file = { parent: { children: [] as object[] } };
+	file.parent.children.push(file);
+	const identity = { path: "Knomo/knomo-favorite.json", collectionId: "fixture", file } as unknown as
+		import("../src/services/FavoriteStore").FavoriteSelection;
+	const cursor = (offset: number) => ({ catalog: null, favorites: {
+		sort: "starred" as const, version: 1, catalogRevision: 0, offset, filter: "favorites", progress, identity,
+	} });
+	let reconciled: MemoViewItem[] | undefined;
+	const h = createControllerHarness(MobileSearchController, [], undefined, async (_filter, next) => {
+		if (reconciled) return { ...makeRemotePage(reconciled), favoriteProgress: { ...progress, matched: reconciled.length } };
+		if (!next) return { ...makeRemotePage([oldNote]), nextCursor: cursor(1), favoriteProgress: progress };
+		if (next.favorites?.sort === "starred" && next.favorites.offset === 1)
+			return { ...makeRemotePage([]), nextCursor: cursor(2), favoriteProgress: { ...progress, located: 2 } };
+		return { ...makeRemotePage([newNote]), favoriteProgress: { ...progress, located: 3, matched: 2 } };
+	}, {
+		getScopedContext: () => ({ activeNav: "favorites", activeTag: null, activeTagKey: null }),
+		getFavoriteQueryState: () => ({ revision: 1, status: "ready", identity }),
+		getFavoriteSort: () => "starred",
+		confirmFavoriteMemo: (before, after) => ({ ...after, catalog: { ...after.catalog!, favorite: before.catalog?.favorite } }),
+	});
+	try {
+		h.controller.openPage({ focusInput: false });
+		await settle();
+		const firstCard = h.root.find(".knomo-card");
+		h.controller.loadMore();
+		await settle();
+		assert.equal(h.root.find(".knomo-card"), firstCard);
+		h.controller.loadMore();
+		await settle();
+		assert.deepEqual(h.controller.getDisplayedMemos().map(memo => memo.id), ["first", "second"]);
+		assert.equal(h.root.findAll(".knomo-beyond-today-group").length, 1);
+		assert.equal(h.root.find(".knomo-beyond-today-group")?.nextElementSibling, firstCard);
+		await h.controller.refreshAppliedResults();
+		assert.deepEqual(h.controller.getDisplayedMemos().map(memo => memo.id), ["first", "second"]);
+		assert.equal(h.root.find(".knomo-card"), firstCard);
+		const edited = { ...oldNote, contentSnapshot: "edited memo", createdAt: "2020-05-01T10:00" };
+		reconciled = [edited, newNote];
+		h.controller.applyMemoChanges(new Map([[oldNote.id, edited]]), [makeMemo("ordinary-new", "memo")]);
+		await settle();
+		assert.deepEqual(h.controller.getDisplayedMemos().map(memo => memo.id), ["first", "second"]);
+		assert.equal(h.root.findAll(".knomo-beyond-today-group").length, 1);
+		reconciled = [newNote];
+		await h.controller.refreshAppliedResults();
+		assert.equal(h.root.find(".knomo-beyond-today-group")?.nextElementSibling?.getAttr("data-memo-id"), "second");
+		reconciled = [];
+		await h.controller.refreshAppliedResults();
+		assert.equal(h.root.find(".knomo-beyond-today-group"), null);
+	} finally { h.controller.removePage(); }
+});
+
+test("移动拾星重查跨候选预算时保留卡片与历史标题并继续加载", async () => {
+	await ensureObsidianStub();
+	const { MobileSearchController } = await import("../src/ui/MobileSearchController");
+	const original = createReferenceMemo("favorite");
+	const memo = { ...original, catalog: { ...original.catalog!, favorite: {
+		favoriteId: "favorite", starredAt: "2024-05-01T00:00:00.000Z",
+	} } };
+	let revision = 1;
+	let emptyBatches = 0;
+	const offsets: (number | null)[] = [];
+	const options = {
+		getScopedContext: () => ({ activeNav: "favorites" as const, activeTag: null, activeTagKey: null }),
+		getFavoriteQueryState: () => ({ revision, status: "ready" as const }),
+		getFavoriteSort: () => "starred" as const,
+		canReadFavorite: () => true,
+	};
+	const h = createControllerHarness(MobileSearchController, [], undefined, async (_filter, cursor) => {
+		const offset = cursor?.favorites?.sort === "starred" ? cursor.favorites.offset : null;
+		offsets.push(offset);
+		const nextOffset = (offset ?? 0) + 128;
+		const emptyBatch = nextOffset <= emptyBatches * 128;
+		const persisted = emptyBatches * 128 + 1;
+		const progress = { persisted, located: emptyBatch ? nextOffset : persisted,
+			matched: emptyBatch ? 0 : 1, missing: 0, waiting: 0 };
+		return { ...makeRemotePage(emptyBatch ? [] : [memo]), favoriteProgress: progress,
+			nextCursor: emptyBatch ? { catalog: null, favorites: { sort: "starred", version: revision,
+				catalogRevision: 0, offset: nextOffset, filter: "favorites", progress } } : null };
+	}, options);
+	try {
+		h.controller.openPage({ focusInput: false });
+		await settle();
+		const card = h.root.find(".knomo-card");
+		assert.ok(card);
+		assert.equal(h.controller.getDisplayedCount(), 1);
+		revision = 2;
+		emptyBatches = 1;
+		await h.controller.refreshAppliedResults();
+		assert.deepEqual(offsets, [null, null]);
+		assert.equal(h.root.find(".knomo-card"), card);
+		assert.equal(h.root.find(".knomo-beyond-today-group")?.nextElementSibling, card);
+		assert.equal(h.controller.getDisplayedCount(), null);
+		assert.ok(h.root.find(".knomo-mobile-search-more"));
+		h.controller.loadMore();
+		await settle();
+		assert.deepEqual(offsets, [null, null, 128]);
+		assert.equal(h.root.find(".knomo-card"), card);
+		assert.equal(h.root.findAll(".knomo-beyond-today-group").length, 1);
+		assert.equal(h.controller.getDisplayedCount(), 1);
+		assert.equal(h.root.find(".knomo-mobile-search-more"), null);
+
+		revision = 3;
+		emptyBatches = 2;
+		await h.controller.refreshAppliedResults();
+		assert.ok(h.root.find(".knomo-mobile-search-more"));
+		revision = 4;
+		emptyBatches = 0;
+		h.controller.loadMore();
+		await settle();
+		assert.deepEqual(offsets, [null, null, 128, null, 128, null]);
+		assert.equal(h.root.find(".knomo-card"), card);
+		assert.equal(h.controller.getDisplayedCount(), 1);
 	} finally { h.controller.removePage(); }
 });
 
@@ -1634,6 +1823,7 @@ class TestElement {
 		this.selectionEnd = end;
 	}
 	getAttribute(key: string): string | null { return this.getAttr(key); }
+	hasAttribute(key: string): boolean { return this.attrs.has(key); }
 	setAttribute(key: string, value: string): void { this.setAttr(key, value); }
 
 	asHtml(): HTMLElement {

@@ -32,6 +32,19 @@ export async function ensureObsidianStub(): Promise<void> {
 	};
 }
 
+export async function useRealObsidianMoment(): Promise<() => void> {
+	await ensureObsidianStub();
+	const obsidian = require("obsidian") as { moment: typeof import("obsidian").moment };
+	const stubMoment = obsidian.moment;
+	const moment = require("moment") as typeof stubMoment;
+	const locale = moment.locale();
+	obsidian.moment = moment;
+	return () => {
+		obsidian.moment = stubMoment;
+		moment.locale(locale);
+	};
+}
+
 function buildObsidianStub(): string {
 	return [
 		"class TFile {",
@@ -60,6 +73,7 @@ function buildObsidianStub(): string {
 		"  },",
 		"};",
 		"const normalizePath = (value) => String(value)",
+		"  .normalize('NFC')",
 		"  .replace(/\\\\/g, '/')",
 		"  .replace(/\\/+/g, '/')",
 		"  .replace(/^\\.\\//, '')",
@@ -107,6 +121,11 @@ function buildObsidianStub(): string {
 		"  return value;",
 		"};",
 		"const moment = (input = new Date(), formats, strict) => {",
+		"  if (localeValue === 'de') {",
+		"    const native = require(require.resolve('moment', { paths: [process.cwd()] }));",
+		"    require(require.resolve('moment/locale/de', { paths: [process.cwd()] }));",
+		"    return native(input, formats, 'de', strict);",
+		"  }",
 		"  if (strict === true && typeof input === 'string') {",
 		"    if (formats === 'YYYY-DDD') {",
 		"      const match = input.match(/^(\\d{4})-(\\d{3})$/);",
@@ -132,6 +151,12 @@ function buildObsidianStub(): string {
 		"  return momentDate(date);",
 		"};",
 		"moment.locale = (value) => { if (typeof value === 'string') localeValue = value; return localeValue; };",
+		"moment.localeData = () => ({",
+		"  preparse: (input) => input,",
+		"  longDateFormat: (token) => token === 'L' ? (localeValue === 'fr' ? 'DD/MM/YYYY' : 'MM/DD/YYYY') : token,",
+		"  weekdaysParse: (input, token, strict) => require(require.resolve('moment', { paths: [process.cwd()] })).localeData(localeValue).weekdaysParse(input, token, strict),",
+		"});",
+		"moment.parseTwoDigitYear = (year) => Number(year) + (Number(year) > 68 ? 1900 : 2000);",
 		"moment.utc = (input) => {",
 		"  const match = typeof input === 'string' ? input.match(/^(\\d{4})-(\\d{2})-(\\d{2})$/) : null;",
 		"  const date = match === null ? new Date(input) : new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));",

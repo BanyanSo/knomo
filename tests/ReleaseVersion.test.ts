@@ -102,20 +102,22 @@ test("release workflow gates dependency installation and publication on the vers
 	assert.doesNotMatch(workflow, /continue-on-error: true|if:.*always\(/u);
 });
 
-test("production assets preserve JS and manifest and compress CSS without changing source or styles", async () => {
+test("production assets use the bundle in dist and compress CSS without a root bundle", async () => {
 	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "knomo-release-assets-"));
 	const css = "/* readable source */\n.knomo-button { display: flex; gap: 12px; color: #ffffff; padding: 4px 8px; }\n";
 	const main = Buffer.from([0, 1, 2, 255]);
 	const manifest = '{"id":"knomo"}\n';
 	try {
-		fs.writeFileSync(path.join(directory, "main.js"), main);
+		const destination = path.join(directory, "dist");
+		fs.mkdirSync(destination);
+		fs.writeFileSync(path.join(destination, "main.js"), main);
 		fs.writeFileSync(path.join(directory, "manifest.json"), manifest);
 		fs.writeFileSync(path.join(directory, "styles.css"), css);
 		const importModule = new Function("specifier", "return import(specifier)") as (specifier: string) => Promise<{ prepareReleaseAssets(root: string): Promise<void> }>;
 		const { prepareReleaseAssets } = await importModule(pathToFileURL(path.resolve("scripts/prepare-release-assets.mjs")).href);
 		await prepareReleaseAssets(directory);
-		const destination = path.join(directory, "dist");
 		assert.deepEqual(fs.readdirSync(destination).sort(), ["main.js", "manifest.json", "styles.css"]);
+		assert.equal(fs.existsSync(path.join(directory, "main.js")), false);
 		assert.deepEqual(fs.readFileSync(path.join(destination, "main.js")), main);
 		assert.equal(fs.readFileSync(path.join(destination, "manifest.json"), "utf8"), manifest);
 		assert.equal(fs.readFileSync(path.join(directory, "styles.css"), "utf8"), css);

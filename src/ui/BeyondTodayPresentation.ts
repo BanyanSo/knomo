@@ -24,7 +24,10 @@ export function createBeyondTodayContext(date: Date): BeyondTodayContext {
 }
 
 export function getBeyondTodayGroup(memo: MemoViewItem, context: BeyondTodayContext): BeyondTodayGroup | null {
-	const date = memo.catalog?.observation?.logicalDate;
+	return getBeyondTodayDateGroup(memo.catalog?.observation?.logicalDate, context);
+}
+
+export function getBeyondTodayDateGroup(date: string | undefined, context: BeyondTodayContext): BeyondTodayGroup | null {
 	if (!date || !isValidTimeBuoyDate(date) || date.slice(0, 7) >= context.previousMonth) return null;
 	const year = date.slice(0, 4);
 	const month = Number(date.slice(5, 7));
@@ -40,9 +43,13 @@ export class BeyondTodayDecorations {
 	constructor(private readonly context: BeyondTodayContext | null) {}
 
 	next(memo: MemoViewItem): BeyondTodayGroup | null {
+		return this.nextDate(memo.catalog?.observation?.logicalDate);
+	}
+
+	nextDate(date: string | undefined): BeyondTodayGroup | null {
 		if (this.context === null) return null;
-		const group = getBeyondTodayGroup(memo, this.context);
-		if (group === null || group.key === this.previousKey) return null;
+		const group = getBeyondTodayDateGroup(date, this.context);
+		if (!group || group.key === this.previousKey) return null;
 		this.previousKey = group.key;
 		return group;
 	}

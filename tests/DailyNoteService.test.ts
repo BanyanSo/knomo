@@ -51,7 +51,8 @@ test("模板缺失或读取失败不创建空日记；未配置模板仍可创�
 	f.vault.read = async () => { throw new Error("Template I/O failed"); };
 	await assert.rejects(f.service.getOrCreateDailyNoteForDateWithConfig(date, f.config), /Template I\/O failed/);
 	assert.equal(f.contents.has("Daily/2026-05-14.md"), false);
-	const file = await f.service.getOrCreateDailyNoteForDateWithConfig(date, { folder: "Daily", format: "YYYY-MM-DD" });
+	Object.assign(f.config, { template: undefined });
+	const file = await f.service.getOrCreateDailyNoteForDateWithConfig(date, f.config);
 	assert.equal(file.path, "Daily/2026-05-14.md");
 	assert.equal(f.contents.get(file.path), "");
 });
@@ -59,9 +60,10 @@ test("模板缺失或读取失败不创建空日记；未配置模板仍可创�
 test("读取模板期间并发创建的日记不被覆盖", async () => {
 	const f = await fixture();
 	f.put("Templates/Daily.md", "template");
-	f.vault.read = async () => {
-		f.put("Daily/2026-05-14.md", "concurrent memo");
-		return "template";
+	const read = f.vault.read;
+	f.vault.read = async file => {
+		if (file.path === "Templates/Daily.md") f.put("Daily/2026-05-14.md", "concurrent memo");
+		return read(file);
 	};
 	const file = await f.service.getOrCreateDailyNoteForDateWithConfig(new Date(2026, 4, 14), f.config);
 	assert.equal(f.contents.get(file.path), "concurrent memo");
@@ -84,13 +86,31 @@ test("模板标题使用文件名，自定义日期时间格式正确，未知�
 	const f = await fixture();
 	f.put("Templates/Daily.md", "{{title}}|{{date:YYYY/MM/DD}}|{{time}}|{{time:HH:mm:ss}}|{{unknown}}|<% custom %>");
 	const before = new Date();
-	const file = await f.service.getOrCreateDailyNoteForDateWithConfig(new Date(2026, 4, 14), {
-		...f.config, format: "YYYY/MM/DD",
-	});
+	f.config.format = "YYYY/MM/DD";
+	const file = await f.service.getOrCreateDailyNoteForDateWithConfig(new Date(2026, 4, 14), f.config);
 	const after = new Date();
 	const text = f.contents.get(file.path)!;
 	assert.match(text, /^14\|2026\/05\/14\|\d{2}:\d{2}\|\d{2}:\d{2}:\d{2}\|{{unknown}}\|<% custom %>$/);
 	const time = text.split("|")[3];
 	const formatTime = (date: Date) => [date.getHours(), date.getMinutes(), date.getSeconds()].map(value => String(value).padStart(2, "0")).join(":");
 	assert.ok(time === formatTime(before) || time === formatTime(after));
+});
+
+test("按日创建拒绝模板路径和 Monthly 正文占用，手动归档可以与新日记并存", async () => {
+	const f = await fixture();
+	const date = new Date(2026, 4, 14);
+	const path = "Daily/2026-05-14.md";
+	const archived = "Daily/Archive/2026-05-14.md";
+	const marker = "<!-- knomo:monthly-archive -->\n- 09:00 protected";
+	f.put(archived, "- 08:00 same day");
+	f.put("Templates/Daily.md", marker);
+	await assert.rejects(f.service.getOrCreateDailyNoteForDateWithConfig(date, f.config), /template renders/u);
+	assert.equal(f.contents.has(path), false);
+	f.config.template = path;
+	await assert.rejects(f.service.getOrCreateDailyNoteForDateWithConfig(date, f.config), /conflicts/u);
+	f.config.template = "Templates/Daily";
+	f.put(path, marker);
+	await assert.rejects(f.service.getOrCreateDailyNoteForDateWithConfig(date, f.config), /Monthly archive/u);
+	assert.equal(f.contents.get(path), marker);
+	assert.equal(f.contents.get(archived), "- 08:00 same day");
 });

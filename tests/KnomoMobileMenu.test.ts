@@ -65,6 +65,7 @@ interface MenuView {
 	getTitleState(): ViewTitleState;
 	toggleCardMenu(id: string | null): void;
 	toggleScopeMenu(): void;
+	openFavoriteSortMenu(trigger: HTMLButtonElement, mobileSearch: boolean): void;
 	registerMobileMenuTriggerEvents(): void;
 	syncCardMenuState(): void;
 	prepareDesktopDrawer(): boolean;
@@ -129,6 +130,58 @@ async function createHarness(controlTime = false, presentation: MenuPresentation
 		close() { controller.close(); for (const cleanup of headerCleanups) cleanup(); titleController.remove(); clock?.restore(); f.close(); },
 	};
 }
+
+test("拾星排序在桌面复用范围面板与键盘操作，移动端保留宿主菜单和勾选", async () => {
+	const h = await createHarness();
+	try {
+		const { syncFavoriteSortSummary } = await import("../src/ui/FavoritePresentation");
+		const { translate } = await import("../src/i18n");
+		assert.equal(translate("zh-CN", "favorite.sort.note"), "笔记日期");
+		assert.equal(translate("zh-CN", "favorite.sort.starred"), "拾星日期");
+		h.view.viewStateController.activeNav = "favorites";
+		h.view.mobileSearchPageOpen = false;
+		const selection: string[] = [];
+		Object.assign(h.view, { containerEl: { win: h.f.win }, setFavoriteSort: (sort: string) => selection.push(sort) });
+		const toolbar = syncFavoriteSortSummary(h.f.root, "note", null, button => h.view.openFavoriteSortMenu(button, false))!;
+		const button = toolbar.querySelector<HTMLButtonElement>(".knomo-favorite-sort")!;
+		button.getBoundingClientRect = () => new h.f.win.DOMRect(400, 50, 90, 30);
+		assert.equal(button.children.length, 2);
+		assert.ok(button.firstElementChild?.classList.contains("knomo-favorite-sort-icon"));
+		assert.equal(button.firstElementChild?.getAttribute("data-icon"), "calendar-arrow-down");
+		assert.equal(button.lastElementChild?.textContent, "Note date");
+		h.view.currentLayout = "desktop-wide";
+		button.click();
+		assert.equal(h.menus.length, 0);
+		const desktopMenu = toolbar.querySelector(".knomo-scope-popover[role='menu']")!;
+		const items = Array.from(desktopMenu.querySelectorAll<HTMLButtonElement>(".knomo-scope-option[role='menuitemradio']"));
+		assert.deepEqual(items.map(item => [item.textContent, item.querySelector("[data-icon]")?.getAttribute("data-icon"), item.getAttribute("aria-checked")]),
+			[["Note date", "calendar-days", "true"], ["Date starred", "knomo-calendar-star", "false"]]);
+		assert.equal(items[0].classList.contains("is-active"), true);
+		assert.equal(button.getAttribute("aria-expanded"), "true");
+		assert.equal(h.f.win.document.activeElement, items[0]);
+		items[0].dispatchEvent(new h.f.win.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+		assert.equal(h.f.win.document.activeElement, items[1]);
+		items[1].click();
+		assert.equal(button.getAttribute("aria-expanded"), "false");
+		assert.equal(h.f.win.document.activeElement, button);
+		assert.equal(desktopMenu.isConnected, false);
+		button.click();
+		h.f.win.document.activeElement?.dispatchEvent(new h.f.win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+		assert.equal(button.getAttribute("aria-expanded"), "false");
+		assert.equal(h.f.win.document.activeElement, button);
+
+		h.view.currentLayout = "mobile";
+		button.click();
+		const menu = h.menus.at(-1)!;
+		assert.deepEqual(menu.position, { x: 400, y: 80, width: 90 });
+		assert.deepEqual(menu.items.map(item => [item.title, item.icon, item.checked]),
+			[["Note date", "calendar-days", true], ["Date starred", "knomo-calendar-star", false]]);
+		assert.equal(button.getAttribute("aria-expanded"), "true");
+		menu.items[1].dom.click();
+		assert.equal(button.getAttribute("aria-expanded"), "false");
+		assert.deepEqual(selection, ["starred", "starred"]);
+	} finally { h.close(); }
+});
 
 test("menu titles stay plain text and belong to the trigger document when helpers use another document", async () => {
 	const h = await createHarness();
@@ -688,6 +741,7 @@ class FakeMenu {
 	hidden: (() => void) | null = null;
 	deferHide = false;
 	noIcon = false;
+	position?: MenuPositionDef;
 	hideCalls = 0;
 	doc: Document | undefined;
 	background: HTMLElement | null = null;
@@ -710,7 +764,8 @@ class FakeMenu {
 		if (!this.deferHide) { this.dom?.remove(); this.background?.remove(); this.hidden?.(); }
 		return this;
 	}
-	showAtPosition(_position: MenuPositionDef, doc: Document) {
+	showAtPosition(position: MenuPositionDef, doc: Document) {
+		this.position = position;
 		this.doc = doc;
 		if (this.presentation !== "floating") {
 			this.background = doc.body.appendChild(doc.createElement("div"));

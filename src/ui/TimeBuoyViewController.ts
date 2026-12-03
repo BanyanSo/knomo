@@ -273,7 +273,7 @@ export class TimeBuoyViewController {
 		return true;
 	}
 
-	// 列表先准备独立结果，校验查询仍有效后再与普通 Memo 一起提交。
+	// 列表独立准备置顶结果，调用方核对版本仍有效后再提交。
 	async prepareTodayOnly(cursor?: TimeBuoyCursor | null, signal?: AbortSignal): Promise<TodayTimeBuoySnapshot> {
 		const today = formatTimeBuoyDate(this.options.getNow());
 		const result: TodayTimeBuoySnapshot = {

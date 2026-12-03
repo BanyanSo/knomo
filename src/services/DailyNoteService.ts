@@ -2,7 +2,11 @@ import { moment as obsidianMoment, normalizePath, TFile } from "obsidian";
 import type { App } from "obsidian";
 
 import { KnomoError } from "../types/serviceError";
-import { ensureTextFile } from "../utils/vault";
+import { ensureFolder, getParentFolderPath } from "../utils/vault";
+import { getDailyPathRules, normalizeDailyTemplatePath, parseDailyNoteDateFromPath } from "../utils/dailyNotes";
+import { formatDatePart } from "../utils/date";
+import { buildDailyInventoryScopeKey } from "./DailyInventoryIndex";
+import { hasKnomoMonthlyArchiveMarker } from "./MonthlyProjection";
 
 // 职责：检查日记核心插件状态，并在后续定位或创建当天日记文件。
 export interface DailyNotesStatus {
@@ -20,6 +24,7 @@ export interface DailyNotesConfig {
 
 export interface DailyNotesConfigProvider {
 	getConfig(): DailyNotesConfig | null;
+	getRevision?(): number;
 	loadConfig(): Promise<DailyNotesConfig | null>;
 }
 
@@ -47,13 +52,35 @@ export class DailyNoteService {
 
 	async getOrCreateDailyNoteForDateWithConfig(date: Date, config: DailyNotesConfig): Promise<TFile> {
 		const path = this.getDailyNotePathForDateWithConfig(date, config);
-		const existing = this.app.vault.getAbstractFileByPath(path);
-		if (existing instanceof TFile) return existing;
-		if (existing !== null) throw new Error(`Path exists and is not a file: ${path}`);
-		const templatePath = config.template?.trim();
+		const scope = buildDailyInventoryScopeKey(config);
+		this.dailyNotesConfigProvider?.getConfig();
+		const revision = this.dailyNotesConfigProvider?.getRevision?.();
+		const assertCurrent = () => {
+			const current = this.dailyNotesConfigProvider?.getConfig();
+			if (this.dailyNotesConfigProvider !== null && (!current || this.dailyNotesConfigProvider.getRevision?.() !== revision || buildDailyInventoryScopeKey(current) !== scope)) {
+				throw new Error("Daily configuration changed while opening: " + path);
+			}
+			const actual = parseDailyNoteDateFromPath(path, config);
+			if (actual === null || formatDatePart(actual) !== formatDatePart(date)) throw new Error("Daily path conflicts with configuration: " + path);
+		};
+		const readExisting = async (): Promise<TFile | null> => {
+			assertCurrent();
+			const target = this.app.vault.getAbstractFileByPath(path);
+			if (target === null) return null;
+			if (!(target instanceof TFile)) throw new Error("Daily target is not a file: " + path);
+			const { mtime, size } = target.stat;
+			const text = await this.app.vault.read(target);
+			assertCurrent();
+			if (target.path !== path || this.app.vault.getAbstractFileByPath(path) !== target || target.stat.mtime !== mtime || target.stat.size !== size
+				|| hasKnomoMonthlyArchiveMarker(text)) throw new Error("Daily target changed or is a Monthly archive: " + path);
+			return target;
+		};
+		const existing = await readExisting();
+		if (existing !== null) return existing;
+		const templatePath = normalizeDailyTemplatePath(config.template);
 		let content = "";
 		if (templatePath) {
-			const template = this.app.vault.getAbstractFileByPath(normalizePath(ensureMarkdownExtension(templatePath)));
+			const template = this.app.vault.getAbstractFileByPath(templatePath);
 			if (!(template instanceof TFile)) throw new Error(`Daily note template is unavailable: ${templatePath}`);
 			const text = await this.app.vault.read(template);
 			const momentFactory = obsidianMoment as unknown as MomentFactory;
@@ -70,8 +97,24 @@ export class DailyNoteService {
 					return momentFactory(templateDate).format(pattern);
 				});
 		}
-		// ensureTextFile 会重新确认目标，保留读取模板期间由其他操作创建的正文。
-		return ensureTextFile(this.app, path, content);
+		if (hasKnomoMonthlyArchiveMarker(content)) throw new Error("Daily template renders a Monthly archive: " + path);
+		assertCurrent();
+		const parent = getParentFolderPath(path);
+		if (parent !== null) await ensureFolder(this.app, parent);
+		const concurrent = await readExisting();
+		if (concurrent !== null) return concurrent;
+		assertCurrent();
+		let created: TFile;
+		try {
+			created = await this.app.vault.create(path, content);
+		} catch (error) {
+			const raced = await readExisting();
+			if (raced !== null) return raced;
+			throw error;
+		}
+		assertCurrent();
+		if (this.app.vault.getAbstractFileByPath(path) !== created) throw new Error("Daily target changed during creation: " + path);
+		return created;
 	}
 
 	getDailyNotePathForDate(date: Date, status = this.getStatus()): string {
@@ -101,6 +144,9 @@ export class DailyNoteService {
 }
 
 function createStatus(config: DailyNotesConfig | null): DailyNotesStatus {
+	if (config !== null && !getDailyPathRules(config.format).complete) {
+		return { enabled: false, folder: config.folder, format: config.format, message: "The Daily Notes date format must identify a complete calendar day." };
+	}
 	if (config === null) {
 		return {
 			enabled: false,

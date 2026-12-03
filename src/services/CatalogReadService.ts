@@ -1,6 +1,9 @@
 import type {
 	CatalogCoverage,
 	CatalogDailyAggregate,
+	CatalogFeedFileWindow,
+	CatalogFeedInventory,
+	CatalogFileRecord,
 	CatalogObservation,
 	CatalogObservationSnapshot,
 	CatalogCapabilities,
@@ -47,7 +50,7 @@ import {
 } from "./MemoCapabilityModel";
 import type { CatalogChangeCursor, MemoCatalogService } from "./MemoCatalogService";
 import { buildCatalogObservation } from "./MemoCatalogService";
-import { CATALOG_OBSERVATION_READ_BATCH_LIMIT, CatalogQueryCancelledError, createCatalogCountAbortError } from "./MemoCatalogStore";
+import { CATALOG_OBSERVATION_READ_BATCH_LIMIT, CatalogQueryCancelledError, createCatalogCountAbortError, type MemoCatalogStore } from "./MemoCatalogStore";
 import { getCatalogQueryKey, narrowCatalogQuery } from "./SearchMatching";
 import type { DailyRecordStats, PreparedRecordStats } from "./RecordStatsService";
 import { observationHandleKey } from "./DailyMemoPresentationChange";
@@ -63,7 +66,10 @@ export interface CatalogReadServiceOptions {
 	getProjectionState?: () => MonthlyProjectionState;
 	getCurrentConfigurationStatus?: () => KnomoCurrentConfigStatus;
 	getSettingsStatus?: () => KnomoSettingsLoadStatus;
+	isDailyConfigurationComplete?: () => boolean;
 	getScanSnapshot?: () => CatalogScanSnapshot;
+	captureDefaultFeedInventory?: () => CatalogFeedInventory | null;
+	canReadDefaultFeedFile?: (path: string, file: CatalogFileRecord | null, window: CatalogFeedFileWindow) => boolean;
 	getStartupBootstrapSnapshot?: () => KnomoStartupBootstrapSnapshot;
 	now?: () => Date;
 	random?: () => number;
@@ -73,11 +79,14 @@ export interface CatalogDiscoverySnapshot {
 	catalogRevision: number;
 	day: string;
 	coverage: CatalogCoverage;
+	isInventoryCurrent?: () => boolean;
 }
 
 export class CatalogDiscoveryInvalidatedError extends Error {
 	constructor() { super("Catalog discovery snapshot changed."); }
 }
+
+export class CatalogHistoryBuildingError extends Error {}
 
 interface RandomReunionCandidatePool extends CatalogDiscoverySnapshot {
 	changeCursor: CatalogChangeCursor;
@@ -109,6 +118,11 @@ export class CatalogReadService {
 	private randomReunionCandidatePoolLoad: RandomReunionPoolTask | null = null;
 	private readonly countCache = new Map<string, CatalogMemoCountResult>();
 	private readonly countTasks = new Map<string, CountTask>();
+	private libraryIndexScope: string | null = null;
+	private libraryIndexScopeRevision = 0;
+	private libraryIndexTask: { store: MemoCatalogStore; generation: string; isCurrent: () => boolean;
+		readers: Array<() => boolean>; promise: Promise<CatalogLibraryIndexesResult | null> } | null = null;
+	private libraryIndexCache: { scope: string; store: MemoCatalogStore; generation: string; result: CatalogLibraryIndexesResult } | null = null;
 
 	constructor(private readonly options: CatalogReadServiceOptions) {
 		this.relations = new MemoRelationService(options.catalog, { ...options.relations,
@@ -167,6 +181,44 @@ export class CatalogReadService {
 		signal?.throwIfAborted();
 	}
 
+	captureDefaultFeedSnapshot() {
+		if (!this.options.captureDefaultFeedInventory) return undefined;
+		const inventory = this.options.captureDefaultFeedInventory();
+		if (!inventory) return null;
+		const store = this.options.catalog.getStore(), generation = store.getRuntimeGeneration();
+		// Daily 范围由 inventory 核对。月报配置故障仍由读取状态提示。
+		const isCurrent = () => inventory.isCurrent() && store === this.options.catalog.getStore() && generation === store.getRuntimeGeneration()
+			&& this.getSettingsStatus() !== "unavailable";
+		return isCurrent() ? {
+			coverage: inventory.coverage, fromDate: inventory.fromDate, isCurrent,
+			isOutsideRecent: inventory.isOutsideRecent,
+			matchesRevision: async (revision: number) => isCurrent() && await store.getCatalogRevision() === revision && isCurrent(),
+		} : null;
+	}
+
+	getDefaultFeedWaitStatus(coverage: CatalogCoverage): CatalogReadStatus {
+		return this.getReadStatus(coverage, this.options.catalog.getStore().getLifecycle(), false);
+	}
+
+	captureMemoListVersionCheck(): (revision: number, coverage: CatalogCoverage, status: CatalogReadStatus) => Promise<boolean> {
+		const store = this.options.catalog.getStore();
+		const generation = store.getRuntimeGeneration();
+		const lifecycle = JSON.stringify(store.getLifecycle());
+		const isCurrent = () => store === this.options.catalog.getStore() && store.getRuntimeGeneration() === generation
+			&& JSON.stringify(store.getLifecycle()) === lifecycle;
+		return async (revision, coverage, status) => {
+			if (!isCurrent()) return false;
+			// 在同一只读事务核对版本与覆盖范围，无需重读任何 Memo 或游标页。
+			const snapshot = await store.readObservationSnapshot([]);
+			if (snapshot.invalidated || !isCurrent() || snapshot.lifecycle.state !== "ready" || !isCompleteCoverage(snapshot.coverage)
+				|| revision !== snapshot.catalogRevision || JSON.stringify(coverage) !== JSON.stringify(snapshot.coverage)) return false;
+			const current = this.getReadStatus(snapshot.coverage, snapshot.lifecycle, false);
+			return current.scan?.state !== "waiting-retry" && current.scan?.state !== "paused"
+				&& current.settings === status.settings && current.currentConfiguration === status.currentConfiguration
+				&& current.content === status.content && current.catalog === status.catalog && current.projection === status.projection;
+		};
+	}
+
 	async getFileSourceRevision(sourcePath: string, expectedCatalogRevision?: number, signal?: AbortSignal): Promise<string | null> {
 		signal?.throwIfAborted();
 		const store = this.options.catalog.getStore(), generation = expectedCatalogRevision === undefined ? undefined : store.getRuntimeGeneration();
@@ -176,6 +228,35 @@ export class CatalogReadService {
 			|| store !== this.options.catalog.getStore() || generation !== store.getRuntimeGeneration())) throw new CatalogDiscoveryInvalidatedError();
 		signal?.throwIfAborted();
 		return file?.sourceRevision ?? null;
+	}
+
+	getQueryStoreVersion(): string {
+		return this.options.catalog.getStore().getRuntimeGeneration();
+	}
+
+	async readDefaultFeedFile(path: string, revision: string | null, window: CatalogFeedFileWindow) {
+		const store = this.options.catalog.getStore(), generation = store.getRuntimeGeneration();
+		const file = await store.getFile(path);
+		const boundary = window.olderPageBoundary;
+		if ((file?.sourceRevision ?? null) !== revision
+			|| (file && file.observationCount > 0 && boundary !== undefined && file.logicalDate <= boundary)) return;
+		const isCurrent = () => generation === store.getRuntimeGeneration() && this.getSettingsStatus() !== "unavailable"
+			&& this.options.canReadDefaultFeedFile?.(path, file, window) === true;
+		if (!isCurrent()) return;
+		if (!file) return { memos: [], isCurrent };
+		const keys = file.observationKeys;
+		// 只取一个有界分区；缺少完整的成员列表时交给正常分页重查。
+		if (!keys || keys.length !== file.observationCount || keys.length > CATALOG_OBSERVATION_READ_BATCH_LIMIT
+			|| new Set(keys).size !== keys.length) return;
+		const snapshot = await store.readObservationSnapshot(keys);
+		if (snapshot.invalidated || !isCurrent() || snapshot.storeGeneration !== generation) return;
+		const capabilities = createCatalogCapabilities(snapshot.coverage);
+		const memos: MemoViewItem[] = [];
+		for (const observation of snapshot.observations) {
+			if (!observation || observation.sourcePath !== path || observation.sourceRevision !== revision) return;
+			memos.push(toCatalogMemoView(toCatalogMemoItem(this.resolveObservation(observation), capabilities)));
+		}
+		return { memos, isCurrent };
 	}
 
 	async query(request: CatalogFeatureQuery, signal?: AbortSignal): Promise<CatalogMemoPage> {
@@ -230,6 +311,7 @@ export class CatalogReadService {
 		signal?.throwIfAborted();
 		return {
 			items,
+			...(relations ? { relationsVersion: relations.version } : {}),
 			nextCursor: page.nextCursor === null ? null : { catalog: page.nextCursor,
 				...(relations ? { relationsVersion: relations.version } : {}) },
 			catalogRevision: page.catalogRevision,
@@ -316,15 +398,78 @@ export class CatalogReadService {
 		});
 	}
 
-	async getLibraryIndexes(): Promise<CatalogLibraryIndexesResult> {
-		const snapshot = await this.options.catalog.readAggregateSnapshot();
-		const complete = !snapshot.invalidated && isCompleteCoverage(snapshot.coverage)
-			&& snapshot.lifecycle.state === "ready";
-		return {
-			value: complete ? { summary: buildLibrarySummary(snapshot.aggregates), facets: buildTagFacets(snapshot.aggregates) } : null,
-			complete, catalogRevision: snapshot.catalogRevision, coverage: snapshot.coverage,
-			lifecycle: snapshot.lifecycle, invalidated: snapshot.invalidated,
-		};
+	getLibraryIndexScope(): string | null { return this.libraryIndexScope; }
+
+	setLibraryIndexScope(scope: string | null): void {
+		if (scope === this.libraryIndexScope) return;
+		this.libraryIndexScope = scope;
+		this.libraryIndexScopeRevision++;
+		this.libraryIndexTask = null;
+		if (scope !== null && this.libraryIndexCache?.scope !== scope) this.libraryIndexCache = null;
+	}
+
+	async getLibraryIndexStatus(): Promise<Pick<CatalogLibraryIndexesResult, "complete" | "invalidated">> {
+		const store = this.options.catalog.getStore();
+		const snapshot = await store.readObservationSnapshot([]);
+		const invalidated = snapshot.invalidated || store !== this.options.catalog.getStore()
+			|| snapshot.storeGeneration !== store.getRuntimeGeneration();
+		return { complete: !invalidated && snapshot.lifecycle.state === "ready" && isCompleteCoverage(snapshot.coverage), invalidated };
+	}
+
+	getLibraryIndexes(canRead: () => boolean = () => true): Promise<CatalogLibraryIndexesResult | null> {
+		const scope = this.libraryIndexScope;
+		if (scope === null || !canRead()) return Promise.resolve(null);
+		const scopeRevision = this.libraryIndexScopeRevision;
+		const store = this.options.catalog.getStore(), generation = store.getRuntimeGeneration();
+		const task = this.libraryIndexTask;
+		if (task?.store === store && task.generation === generation) {
+			if (task.isCurrent()) {
+				task.readers.push(canRead);
+				return task.promise;
+			}
+			// 新加入的视图也要查验最新清单，但同一存储代次仍一次只读一份聚合。
+			return task.promise.then(() => scopeRevision === this.libraryIndexScopeRevision ? this.getLibraryIndexes(canRead) : null);
+		}
+		const proof = this.captureDefaultFeedSnapshot();
+		if (proof?.coverage !== "full" || store.getLifecycle().state !== "ready") return Promise.resolve(null);
+		const isCurrent = () => scopeRevision === this.libraryIndexScopeRevision && proof.isCurrent()
+			&& store.getLifecycle().state === "ready";
+		const readers = [canRead];
+		const promise = this.readLibraryIndexes(scope, store, generation, isCurrent, () => readers.some(canRead => canRead())).finally(() => {
+			if (this.libraryIndexTask?.promise === promise) this.libraryIndexTask = null;
+		});
+		this.libraryIndexTask = { store, generation, isCurrent, readers, promise };
+		return promise;
+	}
+
+	private async readLibraryIndexes(scope: string, store: MemoCatalogStore, generation: string,
+		isCurrent: () => boolean, hasVisibleReader: () => boolean): Promise<CatalogLibraryIndexesResult | null> {
+		try {
+			// 覆盖和版本来自同一轻量快照，未就绪时无需遍历聚合分区。
+			const metadata = await store.readObservationSnapshot([]);
+			if (!isCurrent() || metadata.invalidated || metadata.lifecycle.state !== "ready" || !isCompleteCoverage(metadata.coverage)) return null;
+			const cached = this.libraryIndexCache;
+			if (cached?.scope === scope && cached.store === store && cached.generation === generation
+				&& cached.result.catalogRevision === metadata.catalogRevision) return cached.result;
+			// 轻量检查期间分栏可能隐藏，只有仍可见的请求需要启动全量聚合。
+			if (!hasVisibleReader()) return null;
+			const snapshot = await store.readAggregateSnapshot();
+			if (!isCurrent() || snapshot.invalidated || snapshot.lifecycle.state !== "ready" || !isCompleteCoverage(snapshot.coverage)
+				|| snapshot.catalogRevision !== metadata.catalogRevision) return null;
+			const current = await store.readObservationSnapshot([]);
+			if (!isCurrent() || current.invalidated || current.lifecycle.state !== "ready" || !isCompleteCoverage(current.coverage)
+				|| current.catalogRevision !== snapshot.catalogRevision) return null;
+			const result: CatalogLibraryIndexesResult = {
+				value: { summary: buildLibrarySummary(snapshot.aggregates), facets: buildTagFacets(snapshot.aggregates) },
+				complete: true, invalidated: false, catalogRevision: snapshot.catalogRevision,
+				coverage: current.coverage, lifecycle: current.lifecycle,
+			};
+			this.libraryIndexCache = { scope, store, generation, result };
+			return result;
+		} catch (error) {
+			if (!isCurrent()) return null;
+			throw error;
+		}
 	}
 
 	async getCoverageForRange(fromDate: string, toDate: string): Promise<boolean> {
@@ -521,15 +666,44 @@ export class CatalogReadService {
 	async readDailyAggregateSnapshot(signal?: AbortSignal): Promise<CatalogDiscoverySnapshot & { aggregates: CatalogDailyAggregate[] }> {
 		signal?.throwIfAborted();
 		const store = this.options.catalog.getStore();
-		const catalogRevision = await store.getCatalogRevision();
-		const coverage = await this.requireCompleteCoverage("Shuffle Day");
-		const day = formatDatePart(this.now());
+		const startedScanning = this.options.getScanSnapshot?.().state === "scanning";
+		const coverage = await store.getCoverage().catch(error => {
+			throw Object.assign(new Error(t("catalog.storageUnavailable")), { cause: error });
+		});
 		signal?.throwIfAborted();
-		const aggregates = await this.options.catalog.listDailyAggregates();
-		signal?.throwIfAborted();
-		const snapshot = { catalogRevision, coverage, day, aggregates };
-		if (!await this.isDiscoverySnapshotCurrent(snapshot, signal)) throw new CatalogDiscoveryInvalidatedError();
-		return snapshot;
+		const lifecycle = store.getLifecycle();
+		const scan = this.options.getScanSnapshot?.();
+		if (this.getSettingsStatus() === "unavailable") throw new Error(t("catalog.settingsUnavailable"));
+		if ((this.options.isDailyConfigurationComplete?.() ?? coverage.configurationComplete) === false) {
+			throw new Error(t("service.dailyNotesDisabled"));
+		}
+		if (this.getReadState(coverage, lifecycle) === "storage_unavailable") throw new Error(t("catalog.storageUnavailable"));
+		if (scan?.state === "waiting-retry" || scan?.failedFileCount) throw new Error(t("catalog.partialReadFailed"));
+		const proof = this.captureDefaultFeedSnapshot();
+		if (!isCompleteCoverage(coverage) || (proof !== undefined && (proof?.coverage !== "full" || !proof.isCurrent()))) {
+			if (scan?.state === "scanning" || lifecycle.state === "opening" || lifecycle.state === "rebuilding") {
+				throw new CatalogHistoryBuildingError();
+			}
+			// 覆盖读取可能跨过扫描结束，交给抽选服务重新读取同一轮的清单与覆盖。
+			if (startedScanning) throw new CatalogDiscoveryInvalidatedError();
+			throw new Error(t("shuffleDay.failedDesc"));
+		}
+		const generation = store.getRuntimeGeneration();
+		const isInventoryCurrent = () => store === this.options.catalog.getStore() && generation === store.getRuntimeGeneration()
+			&& proof?.isCurrent() !== false;
+		try {
+			const catalogRevision = await store.getCatalogRevision();
+			const day = formatDatePart(this.now());
+			signal?.throwIfAborted();
+			const aggregates = await this.options.catalog.listDailyAggregates();
+			const snapshot = { catalogRevision, coverage, day, aggregates, isInventoryCurrent };
+			if (!await this.isDiscoverySnapshotCurrent(snapshot, signal)) throw new CatalogDiscoveryInvalidatedError();
+			return snapshot;
+		} catch (error) {
+			signal?.throwIfAborted();
+			if (error instanceof CatalogDiscoveryInvalidatedError) throw error;
+			throw Object.assign(new Error(t("catalog.storageUnavailable")), { cause: error });
+		}
 	}
 
 	async isDiscoverySnapshotCurrent(snapshot: CatalogDiscoverySnapshot, signal?: AbortSignal): Promise<boolean> {
@@ -538,6 +712,7 @@ export class CatalogReadService {
 		const [catalogRevision, coverage] = await Promise.all([store.getCatalogRevision(), store.getCoverage()]);
 		signal?.throwIfAborted();
 		return catalogRevision === snapshot.catalogRevision && JSON.stringify(coverage) === JSON.stringify(snapshot.coverage)
+			&& snapshot.isInventoryCurrent?.() !== false
 			&& isCompleteCoverage(coverage) && snapshot.day === formatDatePart(this.now())
 			&& this.getReadState(coverage, store.getLifecycle()) === "ready";
 	}
@@ -556,6 +731,7 @@ export class CatalogReadService {
 				options.signal?.throwIfAborted();
 				const page = await this.query({ fromDate: date, toDate: date, limit: 150, cursor }, options.signal);
 				options.signal?.throwIfAborted();
+				if (options.snapshot !== undefined && page.readState === "storage_unavailable") throw new Error(t("catalog.storageUnavailable"));
 				if (page.invalidated || page.catalogRevision !== snapshot.catalogRevision
 					|| JSON.stringify(page.coverage) !== JSON.stringify(snapshot.coverage)) { invalidated = true; break; }
 				items.push(...page.items.map(toCatalogMemoView));
@@ -638,18 +814,18 @@ export class CatalogReadService {
 	): CatalogReadStatus {
 		const catalogDegraded = contentUnavailable
 			|| lifecycle.state === "degraded"
-			|| lifecycle.state === "retrying"
 			|| lifecycle.state === "read-only";
 		return {
 			settings: this.getSettingsStatus(),
 			content: contentUnavailable
 				? "unavailable"
-				: coverage.kind === "complete" && lifecycle.state !== "opening" && lifecycle.state !== "rebuilding"
+				: coverage.kind === "complete" && lifecycle.state !== "opening" && lifecycle.state !== "rebuilding" && lifecycle.state !== "retrying"
 					? "ready"
 					: "scanning",
 			catalog: catalogDegraded
 				? "degraded"
 				: coverage.kind === "complete" && coverage.configurationComplete !== false ? "complete" : "partial",
+			cacheWriteLimited: lifecycle.reason === "QuotaExceededError" || undefined,
 			// 内容状态与辅助服务诊断分别提供。
 			currentConfiguration: this.getCurrentConfigurationStatus(),
 			projection: this.getProjectionState(),
@@ -682,9 +858,10 @@ export class CatalogReadService {
 	}
 
 	private getReadState(coverage: CatalogCoverage, lifecycle: CatalogStoreLifecycle): CatalogReadState {
-		if (lifecycle.state === "degraded" || lifecycle.state === "retrying" || lifecycle.state === "read-only") {
+		if (lifecycle.state === "degraded" || lifecycle.state === "read-only") {
 			return "storage_unavailable";
 		}
+		if (lifecycle.state === "retrying") return "history_building";
 		return coverage.kind === "complete" ? "ready" : "history_building";
 	}
 

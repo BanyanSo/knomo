@@ -1,14 +1,45 @@
 import assert from "node:assert/strict";
 import { setImmediate as waitImmediate } from "node:timers/promises";
 import test, { before, after } from "node:test";
+import type { Plugin } from "obsidian";
 
 const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
 before(() => Object.defineProperty(globalThis, "window", { configurable: true, value: { setTimeout: globalThis.setTimeout } }));
 after(() => { if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow); else Reflect.deleteProperty(globalThis, "window"); });
 
-import type { CatalogQuery, MemoObservation } from "../src/types/catalog";
+import type { CatalogFeedInventory, CatalogQuery, MemoObservation } from "../src/types/catalog";
 
 import { ensureObsidianStub } from "./helpers/obsidianStub";
+import { createDeferred } from "./helpers/deferred";
+
+const fullLibraryInventory = () => ({ coverage: "full" as const, fromDate: null, isCurrent: () => true, isOutsideRecent: () => false });
+
+test("月报配置故障保留诊断，Daily 范围和主库版本仍独立校验", async () => {
+	await ensureObsidianStub();
+	const { CatalogReadService } = await import("../src/services/CatalogReadService");
+	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
+	const { InMemoryMemoCatalogStore } = await import("../src/services/MemoCatalogStore");
+	const store = new InMemoryMemoCatalogStore(), catalog = new MemoCatalogService(store);
+	const observation = makeObservation("Daily/2026-11-20.md", "2026-11-20", 1, "memo");
+	await seedCatalog(catalog, store, [observation]);
+	let dailyScopeCurrent = true;
+	const read = new CatalogReadService({ catalog, getCurrentConfigurationStatus: () => "unavailable",
+		captureDefaultFeedInventory: () => ({ coverage: "full", fromDate: null, isCurrent: () => dailyScopeCurrent, isOutsideRecent: () => false }) });
+	const proof = read.captureDefaultFeedSnapshot();
+	assert.equal(proof?.coverage, "full");
+	const page = await read.query({ limit: 50 });
+	assert.equal(page.items[0]?.observationHandle.sourcePath, observation.sourcePath);
+	assert.equal(page.status.currentConfiguration, "unavailable");
+	assert.equal(await proof?.matchesRevision(page.catalogRevision), true);
+	dailyScopeCurrent = false;
+	assert.equal(proof?.isCurrent(), false);
+	assert.equal(read.captureDefaultFeedSnapshot(), null);
+	dailyScopeCurrent = true;
+	store.close();
+	await store.open();
+	assert.equal(proof?.isCurrent(), false);
+	store.close();
+});
 
 test("过渡准入核对文件 Revision 时同时拒绝变化的 Catalog 快照及取消", async () => {
 	await ensureObsidianStub();
@@ -514,35 +545,76 @@ test("全库摘要和标签 facet 来自 Catalog 聚合，不受查询分页影�
 	const second = makeObservation("Daily/2026-08-21.md", "2026-08-21", 1, "second 42");
 	second.tags = ["#project/alpha", "#Life"];
 	await seedCatalogFiles(catalog, store, [first, second]);
-	const service = new CatalogReadService({ catalog, });
+	const service = new CatalogReadService({ catalog, captureDefaultFeedInventory: fullLibraryInventory });
+	service.setLibraryIndexScope("Daily");
 
 	assert.equal((await service.query({ limit: 1 })).items.length, 1);
-	const indexes = await service.getLibraryIndexes();
-
-	assert.equal(indexes.complete, true);
+	const read = store.readAggregateSnapshot.bind(store);
+	const aggregate = t.mock.method(store, "readAggregateSnapshot");
+	const metadata = t.mock.method(store, "readObservationSnapshot");
+	for (const method of ["listDailyAggregates", "query", "count", "getCoverage", "getCatalogRevision"] as const) {
+		t.mock.method(store, method, () => { throw new Error("Sidebar must use one aggregate snapshot"); });
+	}
+	const firstRead = service.getLibraryIndexes();
+	assert.equal(service.getLibraryIndexes(), firstRead);
+	const indexes = await firstRead;
+	assert.equal(aggregate.mock.callCount(), 1);
+	assert.equal(metadata.mock.callCount(), 2);
+	assert.ok(metadata.mock.calls.every(call => call.arguments[0]?.length === 0));
+	assert.equal(indexes?.complete, true);
 	assert.deepEqual(indexes.value?.summary, { memoCount: 2, tagCount: 2, imageCount: 1, wordCount: 5 });
 	assert.deepEqual(indexes.value?.facets, [
 		{ key: "project/alpha", label: "project/alpha", count: 2 },
 		{ key: "life", label: "Life", count: 1 },
 	]);
-	const read = store.readAggregateSnapshot.bind(store);
-	let reads = 0;
-	t.mock.method(store, "readAggregateSnapshot", () => { reads++; return read(); });
-	for (const method of ["listDailyAggregates", "query", "count", "getCoverage", "getCatalogRevision"] as const) {
-		t.mock.method(store, method, () => { throw new Error("Sidebar must use one aggregate snapshot"); });
-	}
-	const combined = await service.getLibraryIndexes();
-	assert.equal(reads, 1);
-	assert.equal(combined.complete, true);
-	assert.deepEqual(combined.value, indexes.value);
-	assert.equal(combined.catalogRevision, (await read()).catalogRevision);
-	await service.getLibraryIndexes();
-	assert.equal(reads, 2);
+	await store.setCoverage({ ...indexes.coverage, kind: "partial", pendingFileCount: 1 });
+	assert.equal(await service.getLibraryIndexes(), null);
+	assert.deepEqual(await service.getLibraryIndexStatus(), { complete: false, invalidated: false });
+	await store.setCoverage(indexes.coverage);
+	assert.equal(await service.getLibraryIndexes(), indexes);
+	assert.deepEqual(await service.getLibraryIndexStatus(), { complete: true, invalidated: false });
+	assert.equal(aggregate.mock.callCount(), 1, "覆盖恢复同一版本及设置检查无需聚合");
+	await catalog.deleteFile(second.sourcePath);
 	t.mock.method(store, "readAggregateSnapshot", async () => ({ ...await read(), invalidated: true }));
-	assert.equal((await service.getLibraryIndexes()).value, null);
+	assert.equal(await service.getLibraryIndexes(), null);
 });
 
-test("部分扫描只开放已覆盖范围，不伪装成完整全库统计", async () => {
+test("侧栏轻量检查结束后只在仍有可见分栏时启动全量聚合", async t => {
+	await ensureObsidianStub();
+	const { CatalogReadService } = await import("../src/services/CatalogReadService");
+	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
+	const { InMemoryMemoCatalogStore } = await import("../src/services/MemoCatalogStore");
+	for (const anotherVisible of [false, true]) await t.test(anotherVisible ? "另一分栏仍可见" : "没有可见分栏", async t => {
+		const store = new InMemoryMemoCatalogStore(), catalog = new MemoCatalogService(store);
+		await seedCatalogFiles(catalog, store, [makeObservation("Daily/2026-08-20.md", "2026-08-20", 1, "memo")]);
+		const service = new CatalogReadService({ catalog, captureDefaultFeedInventory: fullLibraryInventory });
+		service.setLibraryIndexScope("Daily");
+		const aggregate = t.mock.method(store, "readAggregateSnapshot");
+		const release = createDeferred<void>();
+		const readMetadata = store.readObservationSnapshot.bind(store);
+		const metadata = t.mock.method(store, "readObservationSnapshot", async (keys: readonly string[]) => {
+			await release.promise;
+			return readMetadata(keys);
+		});
+		let firstVisible = true;
+		const first = service.getLibraryIndexes(() => firstVisible);
+		if (anotherVisible) assert.equal(service.getLibraryIndexes(() => anotherVisible), first);
+		assert.equal(metadata.mock.callCount(), 1);
+		firstVisible = false;
+		release.resolve();
+		const result = await first;
+		assert.equal(aggregate.mock.callCount(), Number(anotherVisible));
+		assert.equal(result?.value?.summary.memoCount ?? null, anotherVisible ? 1 : null);
+		if (!anotherVisible) {
+			firstVisible = true;
+			assert.equal((await service.getLibraryIndexes(() => firstVisible))?.value?.summary.memoCount, 1);
+			assert.equal(aggregate.mock.callCount(), 1);
+		}
+		store.close();
+	});
+});
+
+test("部分扫描只开放已覆盖范围，不伪装成完整全库统计", async t => {
 	await ensureObsidianStub();
 	const { CatalogReadService, buildRecordStatsCatalogQuery } = await import("../src/services/CatalogReadService");
 	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
@@ -558,9 +630,16 @@ test("部分扫描只开放已覆盖范围，不伪装成完整全库统计", as
 		coveredFileCount: 1,
 		totalFileCount: 3,
 	});
-	const service = new CatalogReadService({ catalog, });
+	let proof: CatalogFeedInventory | null = null;
+	const service = new CatalogReadService({ catalog, captureDefaultFeedInventory: () => proof });
+	service.setLibraryIndexScope("Daily");
+	const aggregate = t.mock.method(store, "readAggregateSnapshot");
 
-	assert.equal((await service.getLibraryIndexes()).value, null);
+	for (const inventory of [fullLibraryInventory(), { ...fullLibraryInventory(), coverage: "recent" as const }, null]) {
+		proof = inventory;
+		assert.equal(await service.getLibraryIndexes(), null);
+	}
+	assert.equal(aggregate.mock.callCount(), 0);
 	assert.equal(await service.getCoverageForRange("2026-08-01", "2026-08-31"), true);
 	assert.equal(await service.getCoverageForRange("2026-07-31", "2026-08-31"), false);
 	assert.equal((await service.count({ fromDate: "2026-08-01", toDate: "2026-08-31" })).count, 1);
@@ -825,6 +904,74 @@ test("真实 Daily 元数据的纯图片、Wiki 与 Markdown 链接进入重逢�
 	assert.equal(items.length, 4);
 	assert.deepEqual(new Set(items.map(item => item.contentSnapshot)), new Set(["![[photo.png]]", "[[a]]", "[a](https://example.com)", "short"]));
 	store.close();
+});
+
+test("往日漫游区分正常建库、配置和读库故障，并核对当前清单", async t => {
+	await ensureObsidianStub();
+	const { CatalogReadService, CatalogHistoryBuildingError } = await import("../src/services/CatalogReadService");
+	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
+	const { InMemoryMemoCatalogStore } = await import("../src/services/MemoCatalogStore");
+	const { t: translate } = await import("../src/i18n");
+	const store = new InMemoryMemoCatalogStore(), catalog = new MemoCatalogService(store);
+	await seedCatalog(catalog, store, [makeObservation("Daily/2026-08-01.md", "2026-08-01", 1, "memo")]);
+	t.after(() => store.close());
+	const complete = await store.getCoverage();
+	const partial = { ...complete, kind: "rebuilding" as const, pendingFileCount: 1 };
+	let scan: import("../src/types/catalogView").CatalogScanSnapshot = { state: "scanning", failedFileCount: 0 };
+	let verified = false;
+	const read = new CatalogReadService({ catalog, getScanSnapshot: () => scan,
+		captureDefaultFeedInventory: () => verified ? { coverage: "full", fromDate: null, isCurrent: () => verified,
+			isOutsideRecent: () => false } : null });
+	const aggregates = t.mock.method(catalog, "listDailyAggregates");
+	await store.setCoverage(partial);
+	await assert.rejects(read.readDailyAggregateSnapshot(), CatalogHistoryBuildingError);
+	await store.setCoverage({ ...partial, configurationComplete: false });
+	await assert.rejects(read.readDailyAggregateSnapshot(), { message: translate("service.dailyNotesDisabled") });
+	await store.setCoverage(partial);
+	scan = { state: "waiting-retry", failedFileCount: 1 };
+	await assert.rejects(read.readDailyAggregateSnapshot(), { message: translate("catalog.partialReadFailed") });
+	scan = { state: "scanning", failedFileCount: 0 };
+	await store.setCoverage(complete);
+	await assert.rejects(read.readDailyAggregateSnapshot(), CatalogHistoryBuildingError, "存量完整标记不能证明当前清单");
+	assert.equal(aggregates.mock.callCount(), 0);
+	verified = true;
+	scan = { state: "idle", failedFileCount: 0 };
+	const snapshot = await read.readDailyAggregateSnapshot();
+	assert.equal(snapshot.aggregates.length, 1);
+	verified = false;
+	assert.equal(await read.isDiscoverySnapshotCurrent(snapshot), false);
+	t.mock.method(store, "getCoverage", async () => { throw new Error("Failed to read IndexedDB"); });
+	await assert.rejects(read.readDailyAggregateSnapshot(), { message: translate("catalog.storageUnavailable") });
+});
+
+test("覆盖读取跨过扫描完成时，往日漫游仍能完成首次抽选", async t => {
+	await ensureObsidianStub();
+	const { CatalogReadService } = await import("../src/services/CatalogReadService");
+	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
+	const { InMemoryMemoCatalogStore } = await import("../src/services/MemoCatalogStore");
+	const { PluginDataStore } = await import("../src/services/PluginDataStore");
+	const { ShuffleDayService } = await import("../src/services/ShuffleDayService");
+	const date = "2026-08-01", now = () => new Date(2026, 9, 5);
+	for (const staleCoverage of [false, true]) await t.test(staleCoverage ? "返回旧覆盖" : "返回新覆盖", async context => {
+		const store = new InMemoryMemoCatalogStore(), catalog = new MemoCatalogService(store);
+		context.after(() => store.close());
+		await seedCatalog(catalog, store, [makeObservation(`Daily/${date}.md`, date, 1, "memo")]);
+		const complete = await store.getCoverage();
+		let settled = false;
+		context.mock.method(store, "getCoverage", async () => {
+			if (settled) return complete;
+			settled = true;
+			return staleCoverage ? { ...complete, kind: "partial" as const, pendingFileCount: 1 } : complete;
+		});
+		const read = new CatalogReadService({ catalog, now,
+			getScanSnapshot: () => ({ state: settled ? "idle" : "scanning", failedFileCount: 0 }),
+			captureDefaultFeedInventory: () => settled ? { coverage: "full", fromDate: null, isCurrent: () => settled,
+				isOutsideRecent: () => false } : null });
+		const shuffle = new ShuffleDayService(new PluginDataStore({ loadData: async () => null } as Plugin), now);
+		const result = await shuffle.selectCatalogShuffleDay(read);
+		assert.ok(result.status === "ready");
+		assert.equal(result.selectedDate, date);
+	});
 });
 
 test("漫游日期分页取全且保留原时间精度与同文 occurrence，跨版本不得混合", async () => {

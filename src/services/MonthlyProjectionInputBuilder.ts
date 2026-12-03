@@ -10,12 +10,13 @@ import {
 	getMonthlyArchivePath,
 	getMonthlyCanonicalPeriod,
 	hasKnomoMonthlyArchiveMarker,
+	hasMonthlyArchiveMarkerInBytes,
 	MONTHLY_OUTPUT_RULE_VERSION,
 } from "./MonthlyProjection";
 import type { MonthlyProjectionSettings } from "./MonthlyProjection";
 import type { DailyNotesConfig } from "./DailyNoteService";
 import { DailyInventoryIndex, buildDailyInventoryScopeKey } from "./DailyInventoryIndex";
-import { DiaryMemoParser } from "./DiaryMemoParser";
+import { CATALOG_PARSER_VERSION, DiaryMemoParser } from "./DiaryMemoParser";
 import { CooperativeYieldController } from "./CooperativeTask";
 import type { CooperativeTaskRuntime } from "./CooperativeTask";
 
@@ -26,10 +27,12 @@ export interface CompleteMonthlyProjectionBuildResult {
 	settings: MonthlyProjectionSettings;
 	sourceDigest: string;
 	sourcePaths: string[];
+	isCurrent: () => boolean;
 }
 
 export interface IncompleteMonthlyProjectionBuildResult {
 	status: "incomplete";
+	reason: "source-unavailable" | "source-read-failed";
 	period: string;
 	unavailableSourcePaths: string[];
 }
@@ -40,12 +43,20 @@ export interface MonthlyProjectionInputBuilderOptions {
 	getDailyConfig: () => DailyNotesConfig | Promise<DailyNotesConfig>;
 	getSettings: () => MonthlyProjectionSettings;
 	dailyInventory?: DailyInventoryIndex;
+	requestDailyInventory?: () => Promise<void>;
+	isGeneratedDailyPath?: (path: string) => boolean;
 }
 
 export interface MonthlyProjectionConfigurationSnapshot {
 	dailyScopeKey: string;
 	renderFingerprint: string;
 	dailyPeriods: string[];
+}
+
+interface MonthlyDailyRevision {
+	sourcePath: string;
+	logicalDate: string;
+	sourceRevision: string;
 }
 
 // 职责：从实际 Daily 文件构造完整月份输入；Catalog 和 identity state 不参与正向数据选择。
@@ -59,6 +70,12 @@ export class MonthlyProjectionInputBuilder {
 	) {
 		this.dailyInventory = options.dailyInventory ?? new DailyInventoryIndex();
 	}
+
+	usesSharedInventory(): boolean { return this.options.dailyInventory !== undefined; }
+
+	getInventoryRevision(): number { return this.dailyInventory.getRevision(); }
+
+	isGeneratedDailyPath(path: string): boolean { return this.options.isGeneratedDailyPath?.(path) ?? false; }
 
 	async listDailyPeriods(): Promise<string[]> {
 		await this.ensureDailyInventory();
@@ -76,24 +93,42 @@ export class MonthlyProjectionInputBuilder {
 		return [...new Set(periods)].sort();
 	}
 
-	async readOwnedMonthlyOutputHashes(runtime?: CooperativeTaskRuntime & { assertCurrent: () => void }): Promise<Map<string, string>> {
+	listMonthlyCandidatePeriods(): string[] {
 		const settings = this.getSettings();
-		const hashes = new Map<string, string>();
-		for (const file of this.listMonthlyFiles(settings)) {
-			runtime?.assertCurrent();
-			const monthlyPeriod = getMonthlyCanonicalPeriod(settings, file.path);
-			if (monthlyPeriod === null) continue;
-			await runtime?.yieldControl();
-			runtime?.assertCurrent();
+		return this.listMonthlyFiles(settings).flatMap(file => {
+			const period = getMonthlyCanonicalPeriod(settings, file.path);
+			return period === null ? [] : [period];
+		});
+	}
+
+	async readSourceDigest(period: string, runtime: CooperativeTaskRuntime, assertCurrent: () => void): Promise<string | null> {
+		const dailyConfig = await this.ensureDailyInventory(runtime);
+		const settings = this.getSettings();
+		const yieldController = new CooperativeYieldController(runtime);
+		const revisions: MonthlyDailyRevision[] = [];
+		const sources: Array<() => boolean> = [];
+		const scope = buildDailyInventoryScopeKey(dailyConfig);
+		const revision = this.dailyInventory.getRevision();
+		for (const { sourcePath, logicalDate, unconfirmed } of this.dailyInventory.listPeriod(period)) {
+			assertCurrent();
+			if (unconfirmed) return null;
+			const file = this.app.vault.getAbstractFileByPath(sourcePath);
+			if (!(file instanceof TFile)) return null;
+			const { mtime, size } = file.stat;
 			const bytes = new Uint8Array(await this.app.vault.readBinary(file));
-			runtime?.assertCurrent();
-			if (hasKnomoMonthlyArchiveMarker(new TextDecoder().decode(bytes))) {
-				hashes.set(monthlyPeriod, await sha256Bytes(bytes));
-				runtime?.assertCurrent();
-			}
+			const sourceRevision = await sha256Bytes(bytes);
+			assertCurrent();
+			const current = () => file.path === sourcePath && this.app.vault.getAbstractFileByPath(sourcePath) === file
+				&& file.stat.mtime === mtime && file.stat.size === size;
+			if (!current() || bytes.byteLength !== size) return null;
+			sources.push(current);
+			if (hasMonthlyArchiveMarkerInBytes(bytes)) continue;
+			revisions.push({ sourcePath, logicalDate, sourceRevision });
+			if (yieldController.shouldYield()) await yieldController.yieldNow();
 		}
-		runtime?.assertCurrent();
-		return hashes;
+		assertCurrent();
+		if (!this.dailyInventory.hasScope(scope) || revision !== this.dailyInventory.getRevision() || !sources.every(check => check())) return null;
+		return digestMonthlySources(period, dailyConfig, settings, revisions);
 	}
 
 	async build(period: string, runtime?: CooperativeTaskRuntime): Promise<MonthlyProjectionBuildResult> {
@@ -101,35 +136,47 @@ export class MonthlyProjectionInputBuilder {
 		const dailyConfig = await this.ensureDailyInventory(runtime);
 		const settings = this.getSettings();
 		const yieldController = runtime === undefined ? null : new CooperativeYieldController(runtime);
-		const parsedFiles: Array<{
-			sourcePath: string;
-			logicalDate: string;
-			sourceRevision: string;
-			observationCount: number;
-		}> = [];
+		const parsedFiles: MonthlyDailyRevision[] = [];
 		const observations: MemoObservation[] = [];
+		const scopeKey = buildDailyInventoryScopeKey(dailyConfig);
+		const revision = this.dailyInventory.getRevision();
+		const sources: Array<() => boolean> = [];
+		const isCurrent = () => revision === this.dailyInventory.getRevision() && this.dailyInventory.hasScope(scopeKey)
+			&& sources.every(check => check());
 		const inventory = this.dailyInventory.listPeriod(period);
+		const unconfirmed = inventory.find(entry => entry.unconfirmed);
+		if (unconfirmed !== undefined) {
+			return { status: "incomplete", reason: "source-unavailable", period, unavailableSourcePaths: [unconfirmed.sourcePath] };
+		}
 		for (const { sourcePath, logicalDate } of inventory) {
 			const file = this.app.vault.getAbstractFileByPath(sourcePath);
 			if (!(file instanceof TFile)) {
-				return { status: "incomplete", period, unavailableSourcePaths: [sourcePath] };
+				return { status: "incomplete", reason: "source-unavailable", period, unavailableSourcePaths: [sourcePath] };
 			}
+			const { mtime, size } = file.stat;
+			const current = () => file.path === sourcePath && this.app.vault.getAbstractFileByPath(sourcePath) === file
+				&& file.stat.mtime === mtime && file.stat.size === size;
 			let bytes: ArrayBuffer;
 			try {
 				bytes = await this.app.vault.readBinary(file);
 			} catch {
-				return { status: "incomplete", period, unavailableSourcePaths: [sourcePath] };
+				const reason = current() && isCurrent() ? "source-read-failed" : "source-unavailable";
+				return { status: "incomplete", reason, period, unavailableSourcePaths: [sourcePath] };
 			}
+			if (!current() || bytes.byteLength !== size) {
+				return { status: "incomplete", reason: "source-unavailable", period, unavailableSourcePaths: [sourcePath] };
+			}
+			sources.push(current);
+			if (hasMonthlyArchiveMarkerInBytes(new Uint8Array(bytes))) continue;
 			const parsed = await this.parser.parse({
 				sourcePath,
 				logicalDate,
 				bytes: new Uint8Array(bytes),
 			}, runtime);
 			parsedFiles.push({
-				sourcePath: file.path,
+				sourcePath,
 				logicalDate,
 				sourceRevision: parsed.sourceRevision,
-				observationCount: parsed.observations.length,
 			});
 			for (const observation of parsed.observations) {
 				observations.push(observation);
@@ -137,13 +184,7 @@ export class MonthlyProjectionInputBuilder {
 			}
 			if (yieldController?.shouldYield()) await yieldController.yieldNow();
 		}
-		const sourceDigest = await sha256Text(canonicalJson({
-			outputRuleVersion: MONTHLY_OUTPUT_RULE_VERSION,
-			period,
-			daily: { config: dailyConfig, files: parsedFiles },
-			monthly: settings,
-			targetPath: getMonthlyArchivePath(settings, period),
-		}));
+		const sourceDigest = await digestMonthlySources(period, dailyConfig, settings, parsedFiles);
 		return {
 			status: "complete",
 			period,
@@ -151,6 +192,7 @@ export class MonthlyProjectionInputBuilder {
 			settings,
 			sourceDigest,
 			sourcePaths: parsedFiles.map((file) => file.sourcePath),
+			isCurrent,
 		};
 	}
 
@@ -164,6 +206,7 @@ export class MonthlyProjectionInputBuilder {
 	}
 
 	async initializeInventory(force = false): Promise<void> {
+		if (force && this.usesSharedInventory()) await this.options.requestDailyInventory?.();
 		await this.ensureDailyInventory(undefined, force);
 	}
 
@@ -204,7 +247,8 @@ export class MonthlyProjectionInputBuilder {
 	private async ensureDailyInventory(runtime?: CooperativeTaskRuntime, force = false): Promise<DailyNotesConfig> {
 		const dailyConfig = await this.options.getDailyConfig();
 		const scopeKey = buildDailyInventoryScopeKey(dailyConfig);
-		if (!force && this.dailyInventory.hasScope(scopeKey)) return dailyConfig;
+		if ((!force || this.usesSharedInventory()) && this.dailyInventory.hasScope(scopeKey)) return dailyConfig;
+		if (this.usesSharedInventory()) throw new Error("Confirmed Daily inventory is unavailable.");
 		const entries: CatalogInventoryEntry[] = [];
 		const yieldController = runtime === undefined ? null : new CooperativeYieldController(runtime);
 		for (const file of this.app.vault.getMarkdownFiles()) {
@@ -237,6 +281,19 @@ export class MonthlyProjectionInputBuilder {
 			locale: settings.locale,
 		};
 	}
+}
+
+function digestMonthlySources(
+	period: string, dailyConfig: DailyNotesConfig, settings: MonthlyProjectionSettings, files: MonthlyDailyRevision[],
+): Promise<string> {
+	return sha256Text(canonicalJson({
+		outputRuleVersion: MONTHLY_OUTPUT_RULE_VERSION,
+		parserVersion: CATALOG_PARSER_VERSION,
+		period,
+		daily: { scope: buildDailyInventoryScopeKey(dailyConfig), files },
+		monthly: settings,
+		targetPath: getMonthlyArchivePath(settings, period),
+	}));
 }
 
 function toInventoryEntry(file: TFile, logicalDate: string): CatalogInventoryEntry {

@@ -3,6 +3,20 @@ import type { SearchDate } from "./search";
 import type { CatalogFileRelations } from "./memoRelations";
 
 export type CatalogCoverageKind = "partial" | "complete" | "rebuilding";
+export type CatalogFeedCoverage = "recent" | "full";
+
+export interface CatalogFeedInventory {
+	coverage: CatalogFeedCoverage;
+	fromDate: string | null;
+	isCurrent: () => boolean;
+	isOutsideRecent: (path: string) => boolean;
+}
+
+export interface CatalogFeedFileWindow {
+	olderPageBoundary?: string;
+	containsPath: (path: string) => boolean;
+}
+
 export type CatalogStoreLifecycleState = "opening" | "ready" | "degraded" | "retrying" | "read-only" | "rebuilding";
 export type CatalogPostingKind = "tag" | "search" | "link" | "image" | "task" | "timeBuoy" | "reference";
 
@@ -211,6 +225,7 @@ export interface CatalogCheckpoint {
 
 export interface CatalogCursor {
 	catalogRevision: number;
+	storeGeneration?: string;
 	createdAtKey: string;
 	observationKey: string;
 }
@@ -287,6 +302,8 @@ export interface CatalogFileRevisionBatch<TObservation extends MemoObservation =
 }
 
 export interface CatalogInventoryEntry {
+	// 路径暂未通过 Vault 清点，保留旧分区及所属月份。
+	unconfirmed?: true;
 	sourcePath: string;
 	logicalDate: string;
 	mtime: number;

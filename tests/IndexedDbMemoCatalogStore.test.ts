@@ -1,17 +1,106 @@
 import assert from "node:assert/strict";
 import test, { before, after } from "node:test";
-import { IDBDatabase as FakeDatabase, IDBIndex as FakeIndex, IDBObjectStore as FakeObjectStore, IDBKeyRange, indexedDB } from "fake-indexeddb";
+import { forceCloseDatabase, IDBDatabase as FakeDatabase, IDBIndex as FakeIndex, IDBObjectStore as FakeObjectStore, IDBKeyRange, indexedDB } from "fake-indexeddb";
 
 import { IndexedDbMemoCatalogStore } from "../src/services/IndexedDbMemoCatalogStore";
-import { buildCatalogPartition } from "../src/services/MemoCatalogService";
+import { buildCatalogPartition, MemoCatalogService } from "../src/services/MemoCatalogService";
 import { CatalogQueryCancelledError, FallbackMemoCatalogStore, InMemoryMemoCatalogStore, toCatalogFileHeader } from "../src/services/MemoCatalogStore";
 import { TimeBuoyPageSelection } from "../src/services/TimeBuoyQuery";
 import type { CatalogFilePartition, CatalogQuery, MemoObservation } from "../src/types/catalog";
 import type { TimeBuoyPageRequest } from "../src/types/timeBuoy";
+import { ensureObsidianStub } from "./helpers/obsidianStub";
 
 const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
 before(() => Object.defineProperty(globalThis, "window", { configurable: true, value: { setTimeout: globalThis.setTimeout } }));
 after(() => { if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow); else Reflect.deleteProperty(globalThis, "window"); });
+
+test("Daily 范围取消中止已开始的 IndexedDB 分区、删除和覆盖事务", async t => {
+	for (const action of ["partition", "delete", "coverage"] as const) await t.test(action, async t => {
+		const name = uniqueDatabaseName("scope-abort"), store = createStore(name);
+		const path = "Daily/2026-09-05.md";
+		const partition = makePartition(path, "2026-09-05", [makeObservation(path, "2026-09-05", 1, "10:00", "before")]);
+		const signal = new AbortController();
+		try {
+			if (action === "delete") await store.replaceFilePartition(partition);
+			const revision = await store.getCatalogRevision();
+			const coverage = await store.getCoverage();
+			const method = action === "delete" ? "delete" : "put";
+			const write = FakeObjectStore.prototype[method];
+			t.mock.method(FakeObjectStore.prototype, method, function (this: IDBObjectStore, ...args: unknown[]) {
+				const result = Reflect.apply(write, this, args);
+				queueMicrotask(() => signal.abort(new Error("Daily scope changed")));
+				return result;
+			});
+			const operation = action === "partition" ? store.replaceFilePartition(partition, signal.signal)
+				: action === "delete" ? store.deleteFilePartition(path, signal.signal)
+					: store.setCoverage({ ...coverage, kind: "complete", coveredFromDate: "2026-09-05" }, signal.signal);
+			await assert.rejects(operation, /Daily scope changed/u);
+			assert.equal(await store.getCatalogRevision(), revision);
+			assert.deepEqual(await store.getCoverage(), coverage);
+			assert.equal((await store.listFileHeaders()).length, action === "delete" ? 1 : 0);
+			assert.equal(store.getLifecycle().state, "ready");
+		} finally { store.close(); await deleteDatabase(name); }
+	});
+});
+
+test("分区写请求配额失败保留空间提示，按提示重试后恢复主库", async t => {
+	await ensureObsidianStub();
+	const { CatalogReadService } = await import("../src/services/CatalogReadService");
+	const { getCatalogReadStatusHeaders } = await import("../src/ui/CatalogReadStatusPresenter");
+	const { t: translate } = await import("../src/i18n");
+	type FakeTransaction = IDBTransaction & {
+		_execRequestAsync(options: { source: IDBObjectStore; operation: () => never }): IDBRequest;
+	};
+	for (const abortWithRequestError of [true, false]) await t.test(abortWithRequestError ? "事务提供原因" : "事务未提供原因", async t => {
+		const name = uniqueDatabaseName("partition-write-quota"), primary = createStore(name);
+		const store = new FallbackMemoCatalogStore(primary, new InMemoryMemoCatalogStore()), catalog = new MemoCatalogService(store);
+		const read = new CatalogReadService({ catalog });
+		const date = "2026-09-05", path = `Daily/${date}.md`;
+		const original = makePartition(path, date, [makeObservation(path, date, 1, "10:00", "before")]);
+		const updated = makePartition(path, date, [...original.observations, makeObservation(path, date, 2, "11:00", "after")]);
+		let atRequestError: { request?: string; transaction?: string } | undefined;
+		let atAbort: string | null | undefined;
+		try {
+			await catalog.open();
+			await store.replaceFilePartition(original);
+			const put = FakeObjectStore.prototype.put;
+			const mock = t.mock.method(FakeObjectStore.prototype, "put", function (this: IDBObjectStore, ...args: Parameters<IDBObjectStore["put"]>) {
+				if (this.name !== "fileHeaders") return put.apply(this, args);
+				const transaction = this.transaction as FakeTransaction;
+				const request = transaction._execRequestAsync({ source: this, operation: () => { throw new DOMException("Cache is full", "QuotaExceededError"); } });
+				request.addEventListener("error", event => {
+					atRequestError = { request: request.error?.name, transaction: transaction.error?.name };
+					if (!abortWithRequestError) {
+						event.preventDefault();
+						transaction.abort();
+					}
+				});
+				transaction.addEventListener("abort", () => { atAbort = transaction.error?.name ?? null; });
+				return request;
+			});
+			try { await store.replaceFilePartition(updated); } finally { mock.mock.restore(); }
+			assert.deepEqual(atRequestError, { request: "QuotaExceededError", transaction: undefined });
+			assert.equal(atAbort, abortWithRequestError ? "QuotaExceededError" : null);
+			assert.equal(store.getLifecycle().reason, "QuotaExceededError");
+			assert.equal(store.isUsingFallback, true);
+			const coverage = await store.getCoverage(), status = read.getDefaultFeedWaitStatus(coverage);
+			assert.equal(status.cacheWriteLimited, true);
+			assert.deepEqual(getCatalogReadStatusHeaders({ status, coverage })[0], {
+				type: "summary", text: translate("catalog.cacheWriteLimited"),
+				action: { label: translate("catalog.retryLocalStorage"), action: "refresh-catalog-sync-state" },
+			});
+
+			// 与手动重试共用同一个目录库打开入口；原事务回滚后可重新写索引。
+			await catalog.open();
+			assert.equal(store.getLifecycle().state, "ready");
+			assert.equal(store.isUsingFallback, false);
+			assert.deepEqual((await store.query({ limit: 5 })).items.map(item => item.content), ["before"]);
+			await store.replaceFilePartition(updated);
+			assert.deepEqual((await store.query({ limit: 5 })).items.map(item => item.content), ["after", "before"]);
+			assert.equal(read.getDefaultFeedWaitStatus(await store.getCoverage()).cacheWriteLimited, undefined);
+		} finally { store.close(); await deleteDatabase(name); }
+	});
+});
 
 test("文件头读取只访问轻量 store，替换、同 revision 更新、删除和清空保持一致", async t => {
 	const name = uniqueDatabaseName("file-headers"), store = createStore(name), path = "Daily/2026-09-05.md";
@@ -1018,6 +1107,115 @@ test("本机 Catalog 降级后可显式重连持久化存储", async () => {
 	assert.deepEqual(await store.listFiles(), []);
 	store.close();
 	await deleteDatabase(databaseName);
+});
+
+test("前台失联时并发读共用一次重开，原分区可读且旧游标失效", async t => {
+	for (const failure of ["close-event", "read-transaction"] as const) await t.test(failure, async t => {
+		const name = uniqueDatabaseName("foreground-recovery"), primary = createStore(name);
+		let checks = 0;
+		const store = new FallbackMemoCatalogStore(primary, new InMemoryMemoCatalogStore(), () => { checks++; });
+		try {
+			await store.open();
+			const path = "Daily/2026-09-05.md", date = "2026-09-05";
+			await store.replaceFilePartition(makePartition(path, date, [
+				makeObservation(path, date, 1, "10:00", "first"),
+				makeObservation(path, date, 2, "11:00", "second"),
+			]));
+			const first = await store.query({ limit: 1 });
+			const generation = store.getRuntimeGeneration();
+			const db = Reflect.get(primary, "database") as IDBDatabase;
+			const lateClose = db.onclose;
+			const reopen = t.mock.method(indexedDB, "open");
+			if (failure === "close-event") {
+				const closed = new Promise<void>(resolve => db.addEventListener("close", () => resolve(), { once: true }));
+				forceCloseDatabase(db as unknown as Parameters<typeof forceCloseDatabase>[0]);
+				await closed;
+			} else db.close();
+			const [headers, page] = await Promise.all([store.listFileHeaders(), store.query({ limit: 2 })]);
+			assert.equal(reopen.mock.callCount(), 1);
+			assert.equal(store.isUsingFallback, false);
+			assert.equal(store.getLifecycle().state, "ready");
+			assert.notEqual(store.getRuntimeGeneration(), generation);
+			assert.equal(page.items.length, 2);
+			assert.equal(headers.length, 1);
+			assert.equal((await store.query({ limit: 1, cursor: first.nextCursor })).invalidated, true);
+			assert.equal(checks, 1);
+			lateClose?.call(db, new Event("close"));
+			assert.equal((await store.query({ limit: 2 })).items.length, 2);
+			assert.equal(reopen.mock.callCount(), 1, "旧连接的关闭通知不能作废新连接");
+		} finally { store.close(); await deleteDatabase(name); }
+	});
+});
+
+test("同轮断连只重开一次，失败保留原因并可显式重试", async t => {
+	for (const failure of ["reopen", "validation", "second-close"] as const) await t.test(failure, async t => {
+		const name = uniqueDatabaseName("foreground-failure"), primary = createStore(name);
+		const store = new FallbackMemoCatalogStore(primary, new InMemoryMemoCatalogStore());
+		try {
+			await store.open();
+			const path = "Daily/2026-09-05.md", date = "2026-09-05";
+			await store.replaceFilePartition(makePartition(path, date, [makeObservation(path, date, 1, "10:00", "original")]));
+			const reopen = primary.reopenClosedConnection.bind(primary);
+			let reopened = false;
+			const attempts = t.mock.method(primary, "reopenClosedConnection", async () => {
+				if (failure === "reopen") throw new DOMException("Opening denied", "SecurityError");
+				await reopen();
+				reopened = true;
+			});
+			const query = primary.query.bind(primary);
+			const reads = t.mock.method(primary, "query", (...args: Parameters<typeof query>) => {
+				if (failure === "validation" && reopened) throw new DOMException("Cache read failed", "UnknownError");
+				return query(...args);
+			});
+			(Reflect.get(primary, "database") as IDBDatabase).close();
+			if (failure === "second-close") {
+				assert.equal((await store.query({ limit: 1 })).items.length, 1);
+				(Reflect.get(primary, "database") as IDBDatabase).close();
+			}
+			assert.equal((await store.query({ limit: 1 })).items.length, 0);
+			assert.equal(attempts.mock.callCount(), 1);
+			assert.equal(store.isUsingFallback, true);
+			const reason = failure === "reopen" ? "SecurityError" : failure === "validation" ? "UnknownError" : "CatalogConnectionClosedError";
+			await store.setCoverage({ ...(await store.getCoverage()), totalFileCount: 1, pendingFileCount: 1 });
+			assert.equal(store.getLifecycle().reason, reason);
+			reads.mock.restore();
+			await store.open();
+			assert.equal((await store.query({ limit: 1 })).items.length, 1, "显式重试保留原索引");
+		} finally { store.close(); await deleteDatabase(name); }
+	});
+});
+
+test("关闭期间的写入不会重放，已取消的视图无法收到共享重开结果", async t => {
+	const name = uniqueDatabaseName("foreground-cancel"), primary = createStore(name);
+	const fallback = new InMemoryMemoCatalogStore(), store = new FallbackMemoCatalogStore(primary, fallback);
+	let release = () => {};
+	try {
+		await store.open();
+		const path = "Daily/2026-09-05.md", date = "2026-09-05";
+		const partition = makePartition(path, date, [makeObservation(path, date, 1, "10:00", "original")]);
+		await store.replaceFilePartition(partition);
+		(Reflect.get(primary, "database") as IDBDatabase).close();
+		const write = t.mock.method(fallback, "replaceFilePartition");
+		await assert.rejects(store.replaceFilePartition(makePartition(path, date, [])), { name: "CatalogConnectionClosedError" });
+		assert.equal(write.mock.callCount(), 0);
+		const opened = new Promise<void>(resolve => { release = resolve; });
+		const reopen = primary.reopenClosedConnection.bind(primary);
+		const attempts = t.mock.method(primary, "reopenClosedConnection", async () => { await opened; await reopen(); });
+		const controller = new AbortController();
+		const before = store.query({ limit: 1 }, controller.signal);
+		const current = store.query({ limit: 1 });
+		await new Promise<void>(resolve => setImmediate(resolve));
+		controller.abort(new CatalogQueryCancelledError());
+		release();
+		await assert.rejects(before, { name: "AbortError" });
+		assert.equal((await current).items.length, 1);
+		assert.equal(attempts.mock.callCount(), 1);
+		assert.equal(store.isUsingFallback, false);
+		store.beginForegroundRecovery();
+		(Reflect.get(primary, "database") as IDBDatabase).close();
+		assert.equal((await store.query({ limit: 1 })).items.length, 1);
+		assert.equal(attempts.mock.callCount(), 2);
+	} finally { release(); store.close(); await deleteDatabase(name); }
 });
 
 test("IDB-VERSIONCHANGE：运行期连接失效后自动重开，无法重开时安全切换为 partial 内存缓存", async () => {

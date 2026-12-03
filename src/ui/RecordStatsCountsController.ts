@@ -77,6 +77,7 @@ export class RecordStatsCountsController {
 			const result = await read.count({ ...scope.query, hasTask: true }, signal);
 			return result.catalogRevision === catalogRevision && result.complete ? result.count : null;
 		});
+		favorites?.isCurrent?.();
 		const favoriteRevision = favorites?.revision;
 		if (scope.favoriteRevision !== favoriteRevision) {
 			scope.favorites?.controller.abort();
@@ -87,10 +88,13 @@ export class RecordStatsCountsController {
 			return { things: scope.things.value, favorites: favorites?.status === "loading" ? undefined : null };
 		}
 		scope.favorites ??= this.start("favorites", scope, options, async signal => {
+			if (favorites.persistedCount === 0) return 0;
 			const metadata = await read.query({ limit: 1, matchNone: true }, signal);
 			if (metadata.catalogRevision !== catalogRevision || metadata.invalidated || metadata.degraded || metadata.readState !== "ready"
 				|| metadata.coverage.configurationComplete === false || favorites.revision !== favoriteRevision) return null;
-			return countFavorites(read, favorites, scope.query, metadata, signal);
+			return countFavorites(read, favorites, scope.query, {
+				catalogRevision: metadata.catalogRevision, readState: metadata.readState,
+			}, signal);
 		});
 		return { things: scope.things.value, favorites: scope.favorites.value };
 	}
@@ -100,7 +104,7 @@ export class RecordStatsCountsController {
 		const request: CountRequest = { controller: new AbortController() };
 		const { signal } = request.controller;
 		const isCurrent = () => !signal.aborted && this.scope === scope && scope[kind] === request
-			&& (kind !== "favorites" || scope.favoriteRevision === options.favorites?.revision)
+			&& (kind !== "favorites" || options.favorites?.isCurrent?.() !== false && scope.favoriteRevision === options.favorites?.revision)
 			&& options.isCurrent();
 		void options.yieldToUi(signal).then(async () => {
 			if (!isCurrent()) return;

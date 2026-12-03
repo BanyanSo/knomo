@@ -202,8 +202,10 @@ test("拾星操作提示区分日记尚未保存、选择失效和无法确认�
 	const { t } = await import("../src/i18n");
 	const { KnomoView } = await import("../src/ui/KnomoView");
 	const { DailyAnchorNotSavedError, DailyAnchorChangedError } = await import("../src/services/DailyMemoAnchor");
+	const { FavoriteUnavailableError } = await import("../src/services/FavoriteStore");
 	const notices: string[] = Reflect.get(Notice, "messages");
 	const start = notices.length;
+	const selection = { path: "Monthly/knomo-favorite.json", file: null, collectionId: null };
 	let failure: Error;
 	const fail = async () => { throw failure; };
 	const view = Object.assign(Object.create(KnomoView.prototype), {
@@ -216,12 +218,13 @@ test("拾星操作提示区分日记尚未保存、选择失效和无法确认�
 			["unstar", new DailyAnchorChangedError(), "favorite.selectionChanged"],
 			["star", new Error("write result unknown"), "favorite.starUnconfirmed"],
 			["unstar", new Error("write result unknown"), "favorite.unstarUnconfirmed"],
+			["star", new FavoriteUnavailableError("Unavailable"), "favorite.fileUnavailable"],
 		] as const) {
 			failure = error;
-			await view.handleMemoAction(action, memo, false, undefined, "star");
+			await view.handleMemoAction(action, memo, false, undefined, "star", selection);
 			assert.equal(notices.at(-1), t(key));
 		}
-		assert.equal(notices.length - start, 4);
+		assert.equal(notices.length - start, 5);
 	} finally { notices.length = start; }
 });
 

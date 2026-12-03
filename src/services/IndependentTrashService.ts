@@ -12,6 +12,7 @@ import { logContinuationFailure } from "../utils/continuationDiagnostics";
 import { collectRelationBlockAnchors } from "../utils/memoRelations";
 
 export interface IndependentTrashOptions {
+	onDeleteCommitStarted?: (file: TFile, sourceRevision: string, settled: Promise<boolean>) => void;
 	onDailyConfirmed?: (presentation: ConfirmedDailyMemoPresentation, deletedTarget?: MemoObservation, beforeBlockAnchors?: Readonly<Record<string, number>>, snapshotId?: string, restored?: MemoObservation) => void;
 	assertActive?: () => void;
 	getLogicalDateForPath: (path: string) => string;
@@ -59,9 +60,18 @@ export class IndependentTrashService {
 				logicalDate, section: observation.section, rawBlock: getRawBlock(prepared.beforeContent, observation) };
 			this.options.assertActive?.();
 			await store.save(snapshot);
-			await this.commit(prepared, snapshot, store);
-			return { snapshotId: snapshot.snapshotId, state: "deleted", observation: null,
-				catalogUpdatePending: await this.updateCatalog(prepared, snapshot.snapshotId, undefined, observation) };
+			let confirmed = false;
+			let finish: ((confirmed: boolean) => void) | undefined;
+			try {
+				try { this.options.onDeleteCommitStarted?.(prepared.file, prepared.after.sourceRevision, new Promise(resolve => { finish = resolve; })); }
+				catch (error) { logContinuationFailure("trash", "delete-refresh", error); }
+				await this.commit(prepared, snapshot, store);
+				confirmed = true;
+				return { snapshotId: snapshot.snapshotId, state: "deleted", observation: null,
+					catalogUpdatePending: await this.updateCatalog(prepared, snapshot.snapshotId, undefined, observation) };
+			} finally {
+				finish?.(confirmed);
+			}
 		});
 	}
 

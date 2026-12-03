@@ -1,14 +1,17 @@
-import { FavoriteSelectionChangedError, type FavoriteCardState, type FavoriteService } from "../services/FavoriteService";
+import type { FavoriteCardState, FavoriteService } from "../services/FavoriteService";
+import { FavoriteSelectionChangedError, FavoriteUnavailableError, type FavoriteSelection } from "../services/FavoriteStore";
 import { countFavorites, queryFavorites } from "../services/FavoriteQuery";
-import type { FavoriteQueryProgress } from "../types/favorite";
+import type { FavoriteQueryProgress, FavoriteSort } from "../types/favorite";
 import { DailyAnchorChangedError, DailyAnchorNotSavedError, DailyAnchorSourceUnlocatedError } from "../services/DailyMemoAnchor";
-import { getFavoriteFeedback } from "./FavoritePresentation";
+import { createFavoriteTimeContext, getFavoriteFeedback, getFavoriteRefreshContinuation, getFavoriteTimePresentation,
+	FAVORITE_SORT_ICONS, hasReadableFavoritesOutsideWindow, openDesktopFavoriteSortMenu, syncFavoriteSortSummary,
+	type FavoriteRefreshContinuation, type FavoriteTimeContext, type FavoriteTimePresentation } from "./FavoritePresentation";
 import { MobileViewFocusRecovery } from "./MobileViewFocusRecovery";
 import { BeaconNotSavedError } from "../services/BeaconService";
 import type { BeaconService } from "../services/BeaconService";
 import { sameBeaconHandle, type BeaconSnapshot } from "../types/beacon";
 import { buildBeaconPresentation } from "./BeaconPresentation";
-import { syncMemoCardBeaconAction, syncMemoCardFavorite, syncMemoCardTimeBuoy } from "./KnomoCard";
+import { syncMemoCardBeaconAction, syncMemoCardFavorite, syncMemoCardFavoriteTime, syncMemoCardTimeBuoy } from "./KnomoCard";
 import { KnomoMobileMenu } from "./KnomoMobileMenu";
 import { registerMobileFirstTapRecovery, registerMobileMenuTriggerTap } from "./MobileMenuTap";
 import { canFocusSurface, isKeyboardActivation, releaseNavigationFocus } from "./NavigationFocus";
@@ -21,7 +24,7 @@ import { DiaryMemoParser } from "../services/DiaryMemoParser";
 import { captureRandomReunionFileProof, matchRandomReunionFileProof, type RandomReunionFileProof } from "./RandomReunionContinuation";
 import { ConfirmedMemoPresentation } from "./ConfirmedMemoPresentation";
 import { createCatalogCapabilities } from "../services/MemoCapabilityModel";
-import { CatalogQueryCancelledError, compareCatalogObservations } from "../services/MemoCatalogStore";
+import { CatalogQueryCancelledError, compareCatalogObservations, DEFAULT_CATALOG_COVERAGE } from "../services/MemoCatalogStore";
 import { DesktopDrawerFocus, getDrawerWidth, resolveLayout, type LayoutMode } from "./KnomoLayout";
 import { getSearchSourceKey } from "./SearchSourceScope";
 import { registerComposerToolGesture } from "./ComposerToolGesture";
@@ -37,7 +40,7 @@ import { runComposerCommand, type ComposerCommand } from "../utils/composerComma
 import { applyComposerEdit, type ComposerInput } from "./ComposerEditor";
 import type { TrashSnapshotStore } from "../services/TrashSnapshotStore";
 import { Component, ItemView, Keymap, Notice, Platform, Scope, setIcon, TFile } from "obsidian";
-import type { HoverPopover, WorkspaceLeaf } from "obsidian";
+import type { HoverPopover, TAbstractFile, WorkspaceLeaf } from "obsidian";
 
 import { KNOMO_VIEW_DISPLAY_TEXT, KNOMO_VIEW_TYPE } from "../constants";
 import { KNOMO_LOGO_ICON, KNOMO_SEARCH_ICON } from "../icons";
@@ -63,7 +66,7 @@ import type {
 	CatalogFeatureCursor,
 	CatalogFeatureFilter,
 	CatalogFeatureQuery,
-	CatalogLibrarySummary,
+	CatalogLibraryIndexesResult,
 	CatalogMemoCountResult,
 	CatalogMemoPage,
 	CatalogReadState,
@@ -115,6 +118,7 @@ import {
 	normalizeImagePath,
 } from "./KnomoCardImages";
 import type { CardFlowRenderMode } from "./KnomoCardFlow";
+import type { TagSummary } from "../utils/tagTree";
 import { KnomoCardFlowCoordinator } from "./KnomoCardFlowCoordinator";
 import { getMemoDisplayContent } from "./KnomoCardMetadata";
 import { renderComposerReferencePreview, renderKnomoComposer } from "./KnomoComposer";
@@ -139,6 +143,7 @@ import { KnomoShareCardModal } from "./KnomoShareCardModal";
 import { loadShareCardImage, readShareCardSnapshot } from "./share/ShareCardResources";
 import { openMemoDailyNoteDefault, openMemoDailyNoteInNewTab } from "./memoDailyNoteOpen";
 import {
+	renderBeyondTodayGroup,
 	renderKnomoCardFlowHeaders,
 	syncKnomoCardFlowHeaders,
 	renderKnomoEmptyState,
@@ -201,7 +206,6 @@ import {
 	mergeTodayTimeBuoyFeed,
 	buildTimeBuoyTabItems,
 	TimeBuoyViewController,
-	TimeBuoyIndexPendingError,
 	type TimeBuoyTab,
 	type TimeBuoyTabItem,
 	type TodayTimeBuoySnapshot,
@@ -265,7 +269,11 @@ interface FilteredMemosCache {
 
 interface CatalogMemoLoad {
 	fullHistoryLoaded?: boolean;
-	todayTimeBuoys?: TodayTimeBuoySnapshot;
+	previewFromDate?: string;
+	recentPreview?: boolean;
+	waitForHistory?: boolean;
+	isCurrent?: () => boolean;
+	isOutsideRecent?: (path: string) => boolean;
 	memos: MemoRecord[];
 	nextCursor: CatalogFeatureCursor | null;
 	catalogRevision: number;
@@ -274,9 +282,42 @@ interface CatalogMemoLoad {
 	status: CatalogReadStatus;
 }
 
+interface CatalogRecentRefresh {
+	date: Date;
+	searchVersion: number;
+	proof: NonNullable<ReturnType<CatalogReadService["captureDefaultFeedSnapshot"]>>;
+}
+
+interface CatalogProgressRefresh {
+	retry: boolean;
+	fullProof?: CatalogRecentRefresh["proof"];
+}
+
 interface CatalogRefreshWindow {
 	memoCount: number;
 	todayCount: number;
+}
+
+interface DailyFileCheck {
+	state: "checking" | "failed" | "retrying";
+	revision: string | null;
+	modifiedFile?: TFile;
+}
+
+interface ExternalDailyRevision {
+	revision: string | null;
+	homeFile?: TFile | null;
+	handoff?: Promise<void>;
+}
+
+interface PendingDeletePublication {
+	file: TFile;
+	path: string;
+	revision: string;
+	checkCatalogVersion: ReturnType<CatalogReadService["captureMemoListVersionCheck"]>;
+	superseded?: boolean;
+	heldCheck?: DailyFileCheck;
+	confirmation?: ConfirmedDailyMemoPresentation;
 }
 
 interface CardFlowReadingAnchor {
@@ -374,7 +415,8 @@ export class KnomoView extends ItemView {
 	private statsEls: HTMLElement[] = [];
 	private allTagsEl: HTMLElement | null = null;
 	private renderedTagRevision = -1;
-	private sidebarTagRender: { container: HTMLElement; key: string; firstChild: ChildNode | null } | null = null;
+	private sidebarTagRender: { container: HTMLElement; key: string; contentKey?: string; firstChild: ChildNode | null } | null = null;
+	private sidebarTagContent: { facets: CatalogTagFacet[]; revision: number; tags: TagSummary[]; key: string } | null = null;
 	private cardFlowEl: HTMLElement | null = null;
 	private relationCards: MemoRelationCards | null = null;
 	private relationQueryRefreshTimer: number | null = null;
@@ -414,6 +456,7 @@ export class KnomoView extends ItemView {
 	private pageFeedbackContext = "";
 	// 只给页面说明编号，防止旧读取清除新问题；不据此推断服务健康。
 	private pageFeedbackRun = 0;
+	private dailySourceFeedbackRun: number | undefined;
 	private sourceFeedbackTimer: { win: Window; id: number; context: string } | undefined;
 	private pageAnnouncementKey = "";
 	private cardFlowFeedback = { key: "", context: "" };
@@ -431,7 +474,11 @@ export class KnomoView extends ItemView {
 	private sidebarResizerEl: HTMLElement | null = null;
 	private memos: MemoRecord[] = [];
 	private catalogCursor: CatalogFeatureCursor | null = null;
-	private catalogHistoryExpansionPending = false;
+	private catalogRecentPreview = false;
+	private catalogDefaultWaiting = false;
+	private recentCatalogCheckedDate: string | null = null;
+	private recentCatalogRefresh?: CatalogProgressRefresh;
+	private initialDefaultFeedRead?: { proof: CatalogRecentRefresh["proof"]; revision: number; queryRun: number };
 	private catalogLoadingNextPage = false;
 	private catalogDesktopTotalCount: number | null = null;
 	private catalogDesktopCountPresentation: { queryKey: string; count: number } | null = null;
@@ -449,26 +496,27 @@ export class KnomoView extends ItemView {
 	private catalogDesktopQueryFingerprint: string | null = null;
 	private hasCommittedCatalogDesktopQuery = false;
 	private favoriteWindow?: {
-		key: string; version: number; memos: MemoRecord[]; cursor: CatalogFeatureCursor | null; progress: FavoriteQueryProgress; pagesRead: number;
+		key: string; version: number; identity?: FavoriteSelection; memos: MemoRecord[]; cursor: CatalogFeatureCursor | null; progress: FavoriteQueryProgress; pagesRead: number;
 		count?: { value: number | null; request?: AbortController };
 		waiting?: FavoriteQueryProgress;
+		continuation?: FavoriteRefreshContinuation;
+		timeContext?: FavoriteTimeContext;
 	};
+	private favoriteRenderTimeContext?: FavoriteTimeContext;
 	private favoriteRequest?: { controller: AbortController; key: string; version: number; append: boolean; draftVersion: number };
 	private desktopFavoriteSelection?: { card: HTMLElement; memo: MemoRecord; state: FavoriteCardState };
 	private favoriteRefresh?: { win: Window; frame: number; refreshList: boolean; paths?: Set<string> };
 	private favoriteQueryError = false;
+	private favoriteSort: FavoriteSort;
+	private mobileSearchOpeningFavoriteSort?: FavoriteSort;
 	private mobileFavoriteProgress?: FavoriteQueryProgress;
 	private mobileFavoriteHasMore = false;
 	private initialCatalogQueryPending = false;
-	private libraryIndexRevision = -1;
-	private libraryIndexCoverageKey: string | null = null;
+	private libraryIndexScope: string | null;
 	private libraryIndexRun = 0;
 	private libraryIndexRequest: Promise<void> | null = null;
-	private libraryIndexRequestedKey: string | null = null;
-	private libraryIndexesInvalidatedByCoverage = false;
-	private librarySummary: CatalogLibrarySummary | null = null;
-	private libraryTagFacets: CatalogTagFacet[] | null = null;
-	private libraryIndexesUpdating = false;
+	private libraryIndexPending = false;
+	private libraryIndexSnapshot: { scope: string; revision: number; value: NonNullable<CatalogLibraryIndexesResult["value"]> } | null = null;
 	private libraryIndexError = false;
 	private loadingIndicators?: Map<string, DelayedLoadingIndicator>;
 	private pendingCardFlowKey: string | null = null;
@@ -527,6 +575,7 @@ export class KnomoView extends ItemView {
 	private readonly composerSaveShortcutController = new ComposerSaveShortcutController();
 	private readonly imagePreviewScrollLock = new ImagePreviewScrollLock();
 	private mobileMenuController: KnomoMobileMenu | null = null;
+	private closeDesktopFavoriteSort?: () => void;
 	private mobileGlassSurfaces: Set<HTMLElement> | null = null;
 	private readonly mobileHeaderTitleController: MobileHeaderTitleController;
 	private readonly mobileImagePickerFocusGuard: MobileImagePickerFocusGuard;
@@ -555,6 +604,9 @@ export class KnomoView extends ItemView {
 	private readonly trashMemoController: TrashMemoController;
 	private readonly timeBuoyViewController: TimeBuoyViewController;
 	private catalogTodayTimeBuoys: TodayTimeBuoySnapshot | null = null;
+	private catalogTodayRequest?: AbortController;
+	private catalogTodayIsCurrent?: () => boolean;
+	private catalogFailedTodayCursor?: TodayTimeBuoySnapshot["todayCursor"];
 	private timeBuoyPanelEl: HTMLElement | null = null;
 	private timeBuoyRenderItems: TimeBuoyTabItem[] = [];
 	private timeBuoyRenderedCount = 0;
@@ -762,6 +814,8 @@ export class KnomoView extends ItemView {
 		private readonly anchorWrites?: Pick<MarkdownMutationService, "isAnchorWritePending" | "deferAnchorModify">,
 	) {
 		super(leaf);
+		this.libraryIndexScope = catalogReadService.getLibraryIndexScope();
+		this.favoriteSort = this.settingsService.getSettings().favoriteSort ?? "note";
 		this.getDailyNotesStatus = getDailyNotesStatus;
 		this.getTodayDailyNotePath = getTodayDailyNotePath;
 		this.popupState = new KnomoPopupState(() => this.containerEl.win);
@@ -939,7 +993,7 @@ export class KnomoView extends ItemView {
 			},
 			selectShuffleDay: (request) => this.shuffleDayService.selectCatalogShuffleDay(this.getCatalogReadService(), request),
 			acceptSelection: (date) => this.shuffleDayService.acceptSelection(date),
-			isShuffleDayActive: () => !this.trashViewClosed && this.activeNav === "shuffleDay",
+			isShuffleDayActive: () => !this.trashViewClosed && !this.isPresentationHidden() && this.activeNav === "shuffleDay",
 			requestRender: () => this.renderUiState(),
 		});
 		this.randomDayController = new ShuffleDayController({
@@ -1010,6 +1064,10 @@ export class KnomoView extends ItemView {
 			},
 			getCatalogRevision: () => this.catalogRevision,
 			getFavoriteQueryState: () => this.getMobileSearchCollection() === "favorites" ? this.favoriteService ?? undefined : undefined,
+			getFavoriteSort: () => this.getMobileFavoriteSort(),
+			openFavoriteSort: trigger => this.openFavoriteSortMenu(trigger, true),
+			confirmFavoriteMemo: (before, after) => this.confirmFavoriteMemo(before, after),
+			canReadFavorite: memo => this.canReadFavorite(memo),
 			getRelationRevision: () => this.catalogReadService?.relations.revision ?? 0,
 			getCoverageKey: () => catalogCoverageKey(this.catalogCoverage),
 			getResultStatus: (filter, result) => {
@@ -1017,13 +1075,15 @@ export class KnomoView extends ItemView {
 					const status = this.favoriteService.status;
 					const progress = result.accepted ? this.mobileFavoriteProgress : undefined;
 					const hasMore = this.mobileFavoriteHasMore;
-					const feedback = getFavoriteFeedback(status, progress, result.hasMemos, hasMore);
+					const feedback = getFavoriteFeedback(this.favoriteService, progress, result.hasMemos, hasMore, result.queryFailed);
+					const headers: CardFlowHeader[] = feedback && !feedback.loading
+						? [{ type: "summary", text: `${feedback.title} ${feedback.description}`.trim(), feedback: true }] : [];
 					return {
-						headers: feedback && !feedback.loading ? [{ type: "summary", text: `${feedback.title} ${feedback.description}`.trim(), feedback: true }] : [],
+						headers,
 						loadingTitle: feedback?.loading ? feedback.title : undefined,
 						complete: status === "ready" && progress !== undefined && progress.waiting === 0 && progress.missing === 0
 							&& (result.hasMemos || !hasMore),
-						blocked: status === "error" || status === "conflict",
+						blocked: status === "error" || result.queryFailed === true,
 					};
 				}
 				return ({
@@ -1040,7 +1100,8 @@ export class KnomoView extends ItemView {
 			isVisible: () => !this.isPresentationHidden(),
 			getRootEl: () => this.rootEl,
 			isMobileLayout: () => this.currentLayout === "mobile",
-			getQueryContextKey: () => JSON.stringify([this.getMobileSearchCollection() ?? this.activeNav, this.activeTagKey, this.scopeFilter]),
+			getQueryContextKey: () => JSON.stringify([this.getMobileSearchCollection() ?? this.activeNav,
+				this.activeTagKey, this.scopeFilter, this.mobileRecordStatsSearchFilter?.type]),
 			getSourceScope: () => this.scopeFilter === "referenced" ? "referenced" : "all",
 			projectResults: (memos, filter) => this.getMobileSearchCollection() === "favorites"
 				? [...memos] : this.confirmedDailyMemos?.merge(memos, filter) ?? mergeCatalogMemoPages(memos),
@@ -1066,9 +1127,11 @@ export class KnomoView extends ItemView {
 				this.getRenderScope().registerDomEvent(target, type, listener);
 			},
 			createHiddenText: (container, name, text) => this.createHiddenText(container, name, text),
-			filterMemos: (memos, filter) => filterCatalogMemos(this.getMobileSearchCollection() === "favorites" && this.hasFavoriteStoreError() ? [] : memos, filter),
-			renderMemoCard: (container, memo, generation, index, reusedImagesEl, handoff) => {
-				return this.renderMemoCardInContainer(container, memo, generation, index, true, false, "mobile-search", null, reusedImagesEl, undefined, handoff);
+			filterMemos: (memos, filter) => filterCatalogMemos(this.getMobileSearchCollection() === "favorites"
+				&& this.mobileSearchController?.hasCurrentFavoriteResults?.() === false
+				? memos.filter(memo => this.canReadFavorite(memo)) : memos, filter),
+			renderMemoCard: (container, memo, generation, index, reusedImagesEl, handoff, favoriteTime) => {
+				return this.renderMemoCardInContainer(container, memo, generation, index, true, false, "mobile-search", null, reusedImagesEl, undefined, handoff, favoriteTime);
 			},
 			clearMarkdown: (surface) => this.memoMarkdownRenderer.clear(surface),
 			releaseCard: (card) => {
@@ -1079,7 +1142,7 @@ export class KnomoView extends ItemView {
 			retainCard: (card, memo) => {
 				this.memoMarkdownRenderer.retainCard(card, memo);
 				this.relationCards?.observe(card, memo);
-				this.syncFavoriteCard(card, memo, this.getMobileSearchCollection() === "favorites");
+				if (this.favoriteService) syncMemoCardFavorite(card, this.getMemoFavoriteState(memo));
 			},
 			clearImages: (surface) => this.cardImageLoadQueue.clear(surface),
 			bindImageRoot: (root) => this.cardImageLoadQueue.bindSurface("mobile-search", root),
@@ -1106,7 +1169,8 @@ export class KnomoView extends ItemView {
 			},
 			syncRootState: () => this.syncRootState(),
 			getCardFlowScrollTop: () => this.getCardFlowScrollTop(),
-			restoreCardFlowScrollTop: (scrollTop) => this.restoreCardFlowScrollTop(scrollTop),
+			restoreCardFlowScrollTop: (scrollTop) => this.restoreCardFlowScrollTop(
+				this.mobileSearchOpeningFavoriteSort !== this.getMainFavoriteSort() && this.activeNav === "favorites" ? 0 : scrollTop),
 			restoreElementScrollTop: (element, scrollTop, isCurrent) => this.restoreElementScrollTop(element, scrollTop, isCurrent),
 			handleMarkdownInternalLinkClick: (event) => {
 				void this.handleMarkdownInternalLinkClick(event);
@@ -1368,6 +1432,7 @@ export class KnomoView extends ItemView {
 			} else this.mobileViewFocusRecovery?.cancel();
 			if (this.app.workspace.getActiveViewOfType(KnomoView) !== this) {
 				this.mobileComposerController.clearFocus();
+				this.closeDesktopFavoriteSort?.();
 				this.mobileMenuController?.close();
 				if (this.currentLayout === "mobile") {
 					this.tagSuggest?.close();
@@ -1377,7 +1442,7 @@ export class KnomoView extends ItemView {
 			this.syncPresentationVisibility();
 			if (!this.trashViewClosed && !this.isPresentationHidden() && this.containerEl.isShown()) {
 				this.handleLocalDateChange();
-				if (this.libraryTagFacets === null) this.renderTags();
+				if (this.getPublishedLibraryIndexes() === null) this.renderTags();
 				if (this.mobileSearchController.isOpen) this.mobileSearchController.renderResults("content-change", true, true);
 			} else {
 				this.clearLoadingIndicators();
@@ -1437,6 +1502,7 @@ export class KnomoView extends ItemView {
 		this.registerDomEvent(this.containerEl.win, "orientationchange", () => this.closeTimeBuoyPicker(false));
 		this.registerMobileBackHandler();
 		this.startLayoutObserver();
+		this.ensureLibraryIndexesRequested();
 		this.registerConfirmedDailyFileEvents();
 		this.registerEvent(this.app.workspace.on("layout-change", () => {
 			if (this.trashViewClosed) return;
@@ -1483,6 +1549,9 @@ export class KnomoView extends ItemView {
 		this.hasConfirmedMemoPresentation = false;
 		this.confirmedDailyMemos?.clear();
 		this.confirmedTodayTimeBuoys = [];
+		this.deletePublication = undefined;
+		this.deleteListResult = undefined;
+		this.confirmedDeleteGeneration = undefined;
 		this.externallyInvalidatedDailyRevisions?.clear();
 		this.confirmedDailyFileChecks?.clear();
 		this.clearDailyReadingCapture();
@@ -1491,6 +1560,7 @@ export class KnomoView extends ItemView {
 		this.syncBeaconMotion(undefined);
 		this.randomReunionContinuation = undefined;
 		this.mobileViewFocusRecovery?.cancel();
+		this.closeDesktopFavoriteSort?.();
 		this.mobileMenuController?.close();
 		this.cancelCatalogDesktopCount();
 		this.flushLocalDraft();
@@ -1504,7 +1574,7 @@ export class KnomoView extends ItemView {
 		this.pendingAttachmentMetadataRefresh = undefined;
 		this.disposeTagIndexWarmup();
 		this.libraryIndexRun += 1;
-		this.libraryIndexRequestedKey = null;
+		this.libraryIndexPending = false;
 		this.settleQuickCommandReady?.(false);
 		this.cancelPendingQuickCommand();
 		this.suspendedCreate = null;
@@ -1624,9 +1694,28 @@ export class KnomoView extends ItemView {
 		}
 	}
 
-	handleConfirmedDailyMemoChange(presentation: ConfirmedDailyMemoPresentation): void {
+	handleConfirmedDailyMemoChange(presentation: ConfirmedDailyMemoPresentation, deleted = false): void {
 		if (this.trashViewClosed) return;
+		const { sourcePath, sourceRevision, beforeSourceRevision } = presentation.change;
+		if (deleted) {
+			const deletion = this.getDeletePublication(presentation.change);
+			if (!deletion || !this.isDeleteSourceCurrent(deletion)) return;
+			const confirmedRevision = this.confirmedDailyMemos?.getRevision(sourcePath);
+			if (confirmedRevision !== undefined && confirmedRevision !== sourceRevision && confirmedRevision !== beforeSourceRevision) return;
+			const check = this.confirmedDailyFileChecks?.get(sourcePath);
+			if (check && check !== deletion.heldCheck) {
+				// 只有本次删除的文件复核可以交还旧卡，不能消费后来到达的同路径复核。
+				deletion.confirmation = presentation;
+				return;
+			}
+		} else if (this.deletePublication?.path === sourcePath && this.deletePublication.revision === beforeSourceRevision
+			&& sourceRevision !== beforeSourceRevision) {
+			// 本机紧接删除提交的变化也拥有较新的正文证据。
+			this.deletePublication.superseded = true;
+		}
 		this.dailyFileValidationGeneration = (this.dailyFileValidationGeneration ?? 0) + 1;
+		this.deleteListResult = undefined;
+		this.confirmedDeleteGeneration = deleted ? this.dailyFileValidationGeneration : undefined;
 		this.confirmedDailyFileChecks?.delete(presentation.change.sourcePath);
 		this.externallyInvalidatedDailyRevisions?.delete(presentation.change.sourcePath);
 		this.relationsPage?.applyChange(presentation.change, presentation.observations);
@@ -1654,7 +1743,7 @@ export class KnomoView extends ItemView {
 				item.after && sameBeaconHandle(item.after, target) && windowIds.has(observationHandleKey(item.before)));
 		const preservePagination = outsideBeacon || updateExistingOnly;
 		const { changes, changed } = this.confirmedDailyMemos.apply(presentation, cached, capabilities, !outsideBeacon && !updateExistingOnly,
-			this.isDefaultListState() ? windowIds : undefined, preservePagination);
+			deleted || this.isDefaultListState() ? windowIds : undefined, preservePagination);
 		// 保存自身的文件通知可能先撤权；只有提交明确映射的旧卡才由本次确认接续。
 		const resumed: MemoRecord[] = [];
 		for (const { before } of presentation.change.replacements) {
@@ -1714,8 +1803,8 @@ export class KnomoView extends ItemView {
 		}
 	}
 
-	private externallyInvalidatedDailyRevisions: Map<string, string | null> | undefined;
-	private confirmedDailyFileChecks: Map<string, { failed: boolean }> | undefined;
+	private externallyInvalidatedDailyRevisions: Map<string, ExternalDailyRevision> | undefined;
+	private confirmedDailyFileChecks: Map<string, DailyFileCheck> | undefined;
 	private dailyReadingBodies = new DailyBodyReadingContinuity();
 	private dailyReadingCapture: { win: Window; timer: number } | undefined;
 	private dailyFileValidationGeneration = 0;
@@ -1781,13 +1870,19 @@ export class KnomoView extends ItemView {
 
 	private retainReadonlyMemoPresentation<T extends CardFlowPresentation>(presentation: T): T | Extract<CardFlowPresentation, { type: "items" }> {
 		const readonly = this.getReadonlyMemoPresentation();
-		if (!readonly?.cards.size) return this.applyBeaconPresentation(presentation);
+		const windowMemos = readonly?.windowMemos && this.getAcceptedDefaultHistoryWindow() ? readonly.windowMemos : undefined;
+		if (!readonly?.cards.size && !windowMemos?.size) return this.applyBeaconPresentation(presentation);
 		// 旧卡只参与当前范围的显示；查询窗口与操作查找仍使用已经撤权的实时集合。
-		const memos = mergeCatalogMemoPages([...Array.from(readonly.cards.values(), item => item.memo),
+		const memos = mergeCatalogMemoPages([...(windowMemos?.values() ?? []), ...Array.from(readonly?.cards.values() ?? [], item => item.memo),
 			...(presentation.type === "items" ? presentation.memos : [])]);
-		return this.applyBeaconPresentation({ type: "items", mode: "memo", headers: presentation.headers ?? [],
+		const headers = [...presentation.headers ?? []];
+		if (presentation.type === "empty" && this.cardFlowError) {
+			headers.push({ type: "summary", text: `${presentation.title} ${presentation.description}`, feedback: true });
+		}
+		return this.applyBeaconPresentation({ type: "items", mode: "memo", headers,
+			loading: presentation.loading,
 			memos: this.shouldShowTodayTimeBuoys()
-				? mergeTodayTimeBuoyFeed(memos, buildTimeBuoyTabItems(memos, "today", formatTimeBuoyDate(new Date()))) : memos });
+				? mergeTodayTimeBuoyFeed(memos, this.getPausedTodayTimeBuoys() ?? buildTimeBuoyTabItems(memos, "today", formatTimeBuoyDate(new Date()))) : memos });
 	}
 
 	private beaconPresentation: BeaconSnapshot | undefined;
@@ -1858,7 +1953,7 @@ export class KnomoView extends ItemView {
 		if (presentation.type === "empty" && result.memos.length === 0 && !this.getBeaconRecovery()) return presentation;
 		const headers = [...(presentation.headers ?? [])];
 		if (presentation.type === "empty" && this.cardFlowError) headers.push({ type: "summary", text: `${presentation.title} ${presentation.description}`, feedback: true });
-		return { type: "items", mode: "memo", headers, memos: result.memos };
+		return { type: "items", mode: "memo", headers, memos: result.memos, loading: presentation.loading };
 	}
 
 	private getBeaconRecovery(): BeaconSnapshot | undefined {
@@ -1880,29 +1975,38 @@ export class KnomoView extends ItemView {
 			if (file instanceof TFile && this.anchorWrites?.deferAnchorModify(file, this, confirmed => {
 				if (!confirmed) void this.checkConfirmedDailyFile(file.path);
 			})) return;
-			return this.checkConfirmedDailyFile(file.path);
+			return this.checkConfirmedDailyFile(file.path, true, file);
 		}));
-		this.registerEvent(this.app.vault.on("delete", file => this.checkConfirmedDailyFile(file.path)));
+		this.registerEvent(this.app.vault.on("delete", file => this.checkConfirmedDailyFile(file.path, true, undefined, true)));
 		this.registerEvent(this.app.vault.on("create", file => this.checkConfirmedDailyFile(file.path)));
 		this.registerEvent(this.app.vault.on("rename", (file, oldPath) => Promise.all([
 			this.checkConfirmedDailyFile(oldPath), this.checkConfirmedDailyFile(file.path),
 		]).then(() => undefined)));
 	}
 
-	private checkConfirmedDailyFile(path: string, refreshOnSuccess = true): Promise<void> {
+	private checkConfirmedDailyFile(path: string, refreshOnSuccess = true, modifiedFile?: TAbstractFile, deleted = false): Promise<void> {
 		if (this.trashViewClosed) return Promise.resolve();
 		const continuation = this.getRandomReunionContinuation();
 		let proof = continuation.files.get(path);
-		const pendingRevision = this.confirmedDailyMemos?.getRevision(path) ?? this.externallyInvalidatedDailyRevisions?.get(path);
-		const revision = pendingRevision === undefined ? proof?.sourceRevision ?? this.dailyReadingBodies?.getRevision(path) : pendingRevision;
+		const deletionAtStart = this.deletePublication;
+		const previousCheck = this.confirmedDailyFileChecks?.get(path);
+		const pendingRevision = this.confirmedDailyMemos?.getRevision(path) ?? this.externallyInvalidatedDailyRevisions?.get(path)?.revision;
+		const acceptedWindow = this.getAcceptedDefaultHistoryWindow();
+		const windowMemo = acceptedWindow && (this.memos.find(memo => memo.dailyRef.path === path)
+			?? acceptedWindow.todayPage?.items.find(item => item.memo.dailyRef.path === path)?.memo);
+		const windowRevision = windowMemo?.catalog?.observationHandle.sourceRevision;
+		const revision = pendingRevision === undefined ? proof?.sourceRevision ?? this.dailyReadingBodies?.getRevision(path)
+			?? (deletionAtStart?.path === path ? deletionAtStart.revision : undefined)
+			?? previousCheck?.revision ?? windowRevision : pendingRevision;
 		if (revision === undefined) {
 			const paths = new Set([...(this.confirmedDailyMemos?.getChanges() ?? []).map(change => change.sourcePath),
 				...(this.externallyInvalidatedDailyRevisions?.keys() ?? []), ...continuation.files.keys()]);
 			return Promise.all([...paths].filter(sourcePath => sourcePath.startsWith(path + "/"))
-				.map(sourcePath => this.checkConfirmedDailyFile(sourcePath, refreshOnSuccess))).then(() => undefined);
+				.map(sourcePath => this.checkConfirmedDailyFile(sourcePath, refreshOnSuccess, undefined, deleted))).then(() => undefined);
 		}
 		// 事件到达时即占住代次，较早的磁盘读取无权发布或清理后来的复核。
-		const check = { failed: false };
+		const check: DailyFileCheck = { state: previousCheck && previousCheck.state !== "checking" ? "retrying" : "checking", revision,
+			modifiedFile: modifiedFile instanceof TFile ? modifiedFile : previousCheck?.modifiedFile };
 		(this.confirmedDailyFileChecks ??= new Map()).set(path, check);
 		this.dailyFileValidationGeneration = (this.dailyFileValidationGeneration ?? 0) + 1;
 		const file = this.app.vault.getAbstractFileByPath(path);
@@ -1910,6 +2014,23 @@ export class KnomoView extends ItemView {
 			const content = file instanceof TFile ? await this.app.vault.read(file) : null;
 			const current = content === null ? null : await sha256Bytes(new TextEncoder().encode(content));
 			if (this.trashViewClosed || this.confirmedDailyFileChecks?.get(path) !== check) return;
+			const deletion = this.deletePublication;
+			if (deletion?.path === path) {
+				const matches = file === deletion.file && this.app.vault.getAbstractFileByPath(path) === file && current === deletion.revision;
+				if (!matches) deletion.superseded = true;
+				else if (!deletion.superseded && (modifiedFile === file || deletion.confirmation)
+					&& this.confirmedDailyMemos?.getRevision(path) !== current) {
+					// 已读到本次删除预期的字节。保持旧句柄撤权，由正文确认直接交接原卡。
+					deletion.heldCheck = check;
+					const confirmation = deletion.confirmation;
+					deletion.confirmation = undefined;
+					if (confirmation) {
+						try { this.handleConfirmedDailyMemoChange(confirmation, true); }
+						catch (error) { this.reportViewRefreshFailure(error, "confirmed-render"); }
+					}
+					return;
+				}
+			}
 			if (current !== revision) {
 				const beforeBody = await this.dailyReadingBodies?.noteRevision(path, file instanceof TFile ? file : null, content, current,
 					() => !this.trashViewClosed && this.confirmedDailyFileChecks?.get(path) === check);
@@ -1924,7 +2045,9 @@ export class KnomoView extends ItemView {
 					}
 				}
 				if (proof && continuation === this.getRandomReunionContinuation()) this.suspendRandomReunionSource(path);
-				(this.externallyInvalidatedDailyRevisions ??= new Map()).set(path, current);
+				const homeFile = current !== null && file === check.modifiedFile && this.app.vault.getAbstractFileByPath(path) === file
+					? check.modifiedFile : deleted && file === null ? null : undefined;
+				(this.externallyInvalidatedDailyRevisions ??= new Map()).set(path, { revision: current, homeFile });
 				const flow = this.cardFlowEl;
 				const retainedFeature = this.activeNav === "shuffleDay" || this.randomDayOpen || this.activeNav === "time-buoy";
 				if (retainedFeature) for (const card of Array.from(flow?.querySelectorAll<HTMLElement>(".knomo-card[data-memo-id]") ?? [])) {
@@ -1953,7 +2076,12 @@ export class KnomoView extends ItemView {
 				this.confirmedDailyMemos?.remove(path);
 				this.hasConfirmedMemoPresentation = this.confirmedDailyMemos?.pending ?? false;
 				this.confirmedTodayTimeBuoys = this.confirmedTodayTimeBuoys.filter(item => item.memo.dailyRef.path !== path);
-				const preserveReadonly = mounted.length > 0 || retainedFeature || !!this.mobileSearchController?.isOpen;
+				const window = this.getAcceptedDefaultHistoryWindow();
+				const keepWindow = window !== undefined && (windowMemos.length > 0 || mounted.length > 0
+					|| window.todayPage?.items.some(item => item.memo.dailyRef.path === path) === true);
+				if (keepWindow) this.pauseDefaultHistoryPagination(window);
+				const preserveReadonly = mounted.length > 0 || retainedFeature || !!this.mobileSearchController?.isOpen
+					|| keepWindow;
 				if (readonly) this.readonlyMemoPresentation = readonly;
 				this.preservingReadonlyMemoPresentation = preserveReadonly;
 				const changes = new Map<string, MemoRecord | null>(this.getCachedMemos()
@@ -1967,27 +2095,127 @@ export class KnomoView extends ItemView {
 					}
 				} finally { this.preservingReadonlyMemoPresentation = false; }
 				focus?.restore([]); focus?.dispose();
+				if (keepWindow) this.renderHistoryLoadMore();
 				this.scheduleSourceRefreshFeedback();
 			}
 			this.confirmedDailyFileChecks.delete(path);
+			this.clearRecoveredDailySourceFeedback();
 			// Catalog 通知可能先于磁盘复核完成；完成后仍需主动完成本页交接。
 			if (refreshOnSuccess && this.presentationVisibilityReady) {
 				void this.refresh().catch(error => this.reportViewRefreshFailure(error, "source-validation"));
 			}
 		})().catch(error => {
 			if (this.trashViewClosed || this.confirmedDailyFileChecks?.get(path) !== check) return;
-			check.failed = true;
-			this.reportViewRefreshFailure(error, "source-validation");
+			check.state = "failed";
+			this.reportDailySourceFailure(error);
 		});
+	}
+
+	async handleCatalogFileCommitted(path: string, revision: string | null): Promise<void> {
+		const source = this.externallyInvalidatedDailyRevisions?.get(path);
+		if (source?.revision === revision) await this.refreshDefaultFeedFile(path, source);
+	}
+
+	private async refreshDefaultFeedFile(path: string, source: ExternalDailyRevision): Promise<void> {
+		if (source.handoff) return source.handoff;
+		const file = source.homeFile, revision = source.revision, window = this.getAcceptedDefaultHistoryWindow();
+		if (file === undefined || !window) return;
+		const visibility = this.presentationVisibilityRevision, search = this.viewStateController.search.version;
+		const scope = this.getCardFlowViewStateKey();
+		const current = () => !this.trashViewClosed && !this.isPresentationHidden() && !this.randomDayOpen
+			&& visibility === this.presentationVisibilityRevision && search === this.viewStateController.search.version
+			&& scope === this.getCardFlowViewStateKey() && window === this.getAcceptedDefaultHistoryWindow()
+			&& source === this.externallyInvalidatedDailyRevisions?.get(path) && !this.confirmedDailyFileChecks?.has(path)
+			&& !this.anchorWrites?.isAnchorWritePending(path);
+		if (!current()) return;
+		const readonly = this.getReadonlyMemoPresentation();
+		const oldMembers = [...(readonly?.windowMemos?.values() ?? [])].filter(memo => memo.dailyRef.path === path);
+		if (!oldMembers.length) return;
+		source.handoff = (async () => {
+			if (file && window.olderPage && window.olderPage.boundary === undefined) return;
+			const partition = await this.catalogReadService.readDefaultFeedFile(path, revision, {
+				olderPageBoundary: window.olderPage?.boundary,
+				containsPath: candidate => this.hasHomeWindowSource(window, candidate),
+			});
+			if (!partition || !current() || file !== this.app.vault.getAbstractFileByPath(path)) return;
+			const { memos } = partition;
+			const todayPage = window.todayPage?.hasMore ? window.todayPage : undefined;
+			const buoyDate = todayPage?.date;
+			// 置顶分页有自己的边界。该文件可能影响它时，由现有分页重查接纳。
+			if (memos.length && buoyDate === formatTimeBuoyDate(new Date()) && (
+				todayPage?.items.some(item => item.memo.dailyRef.path === path)
+				|| [...oldMembers, ...memos].some(memo => memo.catalog?.timeBuoyDates.includes(buoyDate)))) return;
+			const mtime = file?.stat.mtime, size = file?.stat.size;
+			let diskRevision: string | null;
+			try {
+				if (!file && await this.app.vault.adapter.exists(path)) return;
+				diskRevision = file && await sha256Bytes(new TextEncoder().encode(await this.app.vault.read(file)));
+			}
+			catch (error) {
+				if (current()) {
+					(this.confirmedDailyFileChecks ??= new Map()).set(path, { state: "failed", revision, modifiedFile: file ?? undefined });
+					this.reportDailySourceFailure(error);
+				}
+				return;
+			}
+			if (!current() || !partition.isCurrent() || file !== this.app.vault.getAbstractFileByPath(path)) return;
+			if (diskRevision !== revision || file?.stat.mtime !== mtime || file?.stat.size !== size) {
+				if (file) void this.checkConfirmedDailyFile(path, true, file);
+				return;
+			}
+			const added = memos.length - oldMembers.length;
+			const visibleCount = this.memos.length + (readonly?.windowMemos?.size ?? 0) + added;
+			// 有后续页时，只允许填补已确认的空位。已读到底的窗口则随新增一起扩展。
+			if (window.olderPage && added > 0 && visibleCount > window.memoCount) return;
+			if (!window.olderPage) window.memoCount = Math.max(window.memoCount, visibleCount);
+			this.pauseDefaultHistoryPagination(window);
+			this.catalogTodayRequest?.abort();
+			this.catalogDesktopTotalCount = null;
+			this.memos = [...this.memos.filter(memo => memo.dailyRef.path !== path), ...memos]
+				.sort((left, right) => compareCatalogObservations(left.catalog!.observation, right.catalog!.observation));
+			this.filteredMemosCache = null;
+			if (this.memos.length === 0) {
+				this.catalogReadState = "history_building";
+				this.catalogDefaultWaiting = true;
+			}
+			if (this.catalogTodayTimeBuoys) this.catalogTodayTimeBuoys = this.projectTodayTimeBuoys(this.catalogTodayTimeBuoys, memos);
+			if (window.todayPage && memos.length === 0) window.todayPage.items = window.todayPage.items.filter(item => item.memo.dailyRef.path !== path);
+			for (const memo of oldMembers) readonly?.windowMemos?.delete(memo.id);
+			for (const [id, item] of readonly?.cards ?? []) if (item.memo.dailyRef.path === path) readonly?.cards.delete(id);
+			if (readonly?.cards.size === 0 && !readonly.windowMemos?.size) this.readonlyMemoPresentation = undefined;
+			// 首页已接纳此路径，保留版本约束直到普通查询核实完毕，防止其它页面的旧卡恢复操作。
+			source.homeFile = undefined;
+			this.clearRecoveredDailySourceFeedback();
+			this.renderCardFlow();
+		})().catch(error => {
+			if (!current() || error instanceof CatalogQueryCancelledError || error instanceof CatalogDiscoveryInvalidatedError) return;
+			if (this.syncCatalogStorageRestriction()) this.renderCardFlow();
+			else this.reportViewRefreshFailure(error, "catalog-file-refresh");
+		}).finally(() => { source.handoff = undefined; });
+		return source.handoff;
 	}
 
 	invalidateConfirmedDailyMemos(): void {
 		this.cancelCatalogDesktopQuery();
+		this.catalogRefreshWindow = null;
+		this.initialDefaultFeedRead = undefined;
+		this.recentCatalogCheckedDate = null;
+		const revokePreview = this.catalogRecentPreview;
+		if (revokePreview) {
+			this.memos = [];
+			this.filteredMemosCache = null;
+			this.hasCommittedCatalogDesktopQuery = false;
+			this.catalogReadState = "history_building";
+			this.catalogRecentPreview = false;
+		}
 		this.mobileSearchController?.cancelPendingRequest?.();
 		this.catalogDesktopCountPresentation = null;
 		this.hasConfirmedMemoPresentation = false;
 		this.confirmedPresentationGeneration = (this.confirmedPresentationGeneration ?? 0) + 1;
 		this.dailyFileValidationGeneration = (this.dailyFileValidationGeneration ?? 0) + 1;
+		this.deletePublication = undefined;
+		this.deleteListResult = undefined;
+		this.confirmedDeleteGeneration = undefined;
 		this.confirmedDailyMemos?.clear();
 		this.externallyInvalidatedDailyRevisions?.clear();
 		this.confirmedDailyFileChecks?.clear();
@@ -1996,6 +2224,7 @@ export class KnomoView extends ItemView {
 		this.readonlyMemoPresentation = undefined;
 		this.randomReunionContinuation = undefined;
 		this.catalogDesktopQueryRun++;
+		if (revokePreview && !this.trashViewClosed && this.cardFlowEl) this.renderCardFlow();
 	}
 
 	handleConfirmedCatalogSettled(change: DailyMemoPresentationChange): void {
@@ -2020,18 +2249,29 @@ export class KnomoView extends ItemView {
 	async handleDailyMemoPresentationChange(change: DailyMemoPresentationChange, catalogCommitted: Promise<void> = Promise.resolve()): Promise<void> {
 		if (this.trashViewClosed) return;
 		const generation = this.confirmedPresentationGeneration ?? 0;
+		const deleted = change.changed === null && change.inserted === null;
+		const deletion = deleted ? this.getDeletePublication(change) : undefined;
+		const isCurrent = () => !this.trashViewClosed && generation === (this.confirmedPresentationGeneration ?? 0)
+			&& (!deleted || this.isDeleteHandoffCurrent(change, deletion));
+		if (deleted) {
+			// 等待删除分区发布期间，其他已经可读的 Catalog 版本仍可交给各视图。
+			try { await catalogCommitted; } catch { return; }
+			if (!isCurrent()) return;
+		}
 		this.randomReunionController.cancelPending();
 		this.shuffleDayController.cancelPending();
 		const previous = this.presentationChangeQueue ?? Promise.resolve();
 		const queued = previous.catch(() => undefined).then(async () => {
-			// 提交发布前就占住展示队列；失败时不消费变化，也不授权重试正文。
-			try { await catalogCommitted; } catch { return; }
+			// 普通保存发布前就占住展示队列；失败时不消费变化，也不授权重试正文。
+			if (!deleted) { try { await catalogCommitted; } catch { return; } }
+			if (deleted && !isCurrent()) return;
 			this.relationsPage?.applyChange(change);
-			if (this.trashViewClosed || generation !== (this.confirmedPresentationGeneration ?? 0)) return;
+			if (!isCurrent()) return;
 			if (this.confirmedDailyMemos?.isOlder(change)) { this.confirmedDailyMemos.acknowledge(change); return; }
 			const revision = this.confirmedDailyMemos?.getRevision(change.sourcePath);
 			if (revision !== undefined && revision !== change.sourceRevision) this.confirmedDailyMemos!.remove(change.sourcePath);
-			await this.applyDailyMemoPresentationChange(change);
+			const validation = this.dailyFileValidationGeneration;
+			await this.applyDailyMemoPresentationChange(change, () => isCurrent() && (!deleted || validation === this.dailyFileValidationGeneration));
 		});
 		this.presentationChangeQueue = queued;
 		try { await queued; }
@@ -2051,9 +2291,8 @@ export class KnomoView extends ItemView {
 		];
 	}
 
-	private async applyDailyMemoPresentationChange(change: DailyMemoPresentationChange): Promise<void> {
+	private async applyDailyMemoPresentationChange(change: DailyMemoPresentationChange, isCurrent: () => boolean): Promise<void> {
 		if (this.trashViewClosed) return;
-		const generation = this.confirmedPresentationGeneration ?? 0;
 		const feedbackRun = this.pageFeedbackRun ?? 0;
 		const cached = this.getCachedMemos();
 		if (change.updateExistingOnly) cached.push(...(this.favoriteWindow?.memos ?? []));
@@ -2078,7 +2317,7 @@ export class KnomoView extends ItemView {
 		try {
 			current = await this.catalogReadService.readMemoItems(handles);
 		} catch (error) {
-			if (this.trashViewClosed || generation !== (this.confirmedPresentationGeneration ?? 0) || this.confirmedDailyMemos?.isOlder(change)) return;
+			if (!isCurrent() || this.confirmedDailyMemos?.isOlder(change)) return;
 			// 快照失效不代表持久故障；仅移除本次变化确定已过期的原 occurrence。
 			if (changes.size > 0) this.applyCachedMemoChanges(changes);
 			if (!(error instanceof CatalogDiscoveryInvalidatedError) || pending.length === 0) {
@@ -2086,7 +2325,7 @@ export class KnomoView extends ItemView {
 			}
 			return;
 		}
-		if (this.trashViewClosed || generation !== (this.confirmedPresentationGeneration ?? 0)) return;
+		if (!isCurrent()) return;
 		if (this.confirmedDailyMemos?.isOlder(change)) { this.confirmedDailyMemos.acknowledge(change); return; }
 		try {
 			const byKey = new Map(current.map(item => [item.key, toCatalogMemoView(item)]));
@@ -2114,10 +2353,11 @@ export class KnomoView extends ItemView {
 
 	private captureMemoChangePresentation(): MemoChangePresentation {
 		const buoy = this.activeNav === "time-buoy" ? this.timeBuoyViewController.getSnapshot() : null;
+		const memos = buoy ? buoy[buoy.activeTab].map(item => item.memo)
+			: mergeTodayTimeBuoyFeed(this.getFilteredMemos(), this.getTodayTimeBuoyItems());
+		const beacon = this.isDefaultListState() ? this.beaconService?.getSnapshot() : undefined;
 		return {
-			memos: buoy ? buoy[buoy.activeTab].map(item => item.memo)
-				: mergeTodayTimeBuoyFeed(this.catalogTodayTimeBuoys?.todayCursor != null && this.shouldShowTodayTimeBuoys()
-					? [] : this.getFilteredMemos(), this.getTodayTimeBuoyItems()),
+			memos: beacon ? buildBeaconPresentation(beacon, memos).memos : memos,
 			timeBuoyState: buoy ? JSON.stringify([buoy.activeTab, buoy.loading, buoy.error, buoy.refreshError, buoy.complete,
 				buoy[buoy.activeTab].map(item => [item.primaryTargetDate, item.targetDates])]) : "",
 			error: this.cardFlowError ?? null,
@@ -2159,7 +2399,10 @@ export class KnomoView extends ItemView {
 		this.remapHistoryBrowsePositions(changes, previousPresentation.memos);
 		this.retainUnchangedMemoCards(changes, previousPresentation.memos, anchorOnly);
 		if (anchorOnly && this.favoriteWindow) {
-			this.favoriteWindow.memos = this.favoriteWindow.memos.map(memo => changes.get(memo.id) ?? memo);
+			this.favoriteWindow.memos = this.favoriteWindow.memos.map(memo => {
+				const current = changes.get(memo.id);
+				return current ? this.confirmFavoriteMemo(memo, current) ?? memo : memo;
+			});
 		}
 		this.catalogDesktopQueryRun++;
 		this.memos = this.memos.flatMap(memo => {
@@ -2317,7 +2560,7 @@ export class KnomoView extends ItemView {
 			const wasPending = acceptedRevisions.size > 0 && [...acceptedRevisions.keys()].some(path => continuation.pendingPaths.has(path));
 			for (const [path, proof] of acceptedProofs) {
 				continuation.files.set(path, proof); continuation.pendingPaths.delete(path);
-				if (this.externallyInvalidatedDailyRevisions?.has(path)) this.externallyInvalidatedDailyRevisions.set(path, proof.sourceRevision);
+				if (this.externallyInvalidatedDailyRevisions?.has(path)) this.externallyInvalidatedDailyRevisions.set(path, { revision: proof.sourceRevision });
 				const confirmedRevision = this.confirmedDailyMemos?.getRevision(path);
 				if (confirmedRevision !== undefined && confirmedRevision !== proof.sourceRevision) this.confirmedDailyMemos?.remove(path);
 			}
@@ -2356,6 +2599,16 @@ export class KnomoView extends ItemView {
 		if (hidden === this.presentationHidden) return;
 		this.presentationHidden = hidden;
 		if (hidden) {
+			this.libraryIndexRun += 1;
+			if (this.libraryIndexRequest) this.libraryIndexPending = true;
+			if (this.activeNav === "shuffleDay") {
+				const { status, selectedDate } = this.shuffleDayController.getSnapshot();
+				if (selectedDate === null && (status === "idle" || status === "loading" || status === "waiting-for-catalog")) {
+					// 隐藏时取消首次抽选，切回同一页面后由已有的可见性刷新重新发起。
+					this.shuffleDayController.cancelPending();
+					this.pendingViewRefresh ??= false;
+				}
+			}
 			if (this.activeNav === "record-stats" && this.recordStatsCountsController) {
 				this.recordStatsCountsController.clear();
 				this.pendingViewRefresh ??= false;
@@ -2366,7 +2619,7 @@ export class KnomoView extends ItemView {
 			this.presentationVisibilityRevision++;
 			this.resumePresentationAfterRefresh = false;
 			if (this.presentationRefreshRun || this.catalogDesktopCountController) this.pendingViewRefresh ??= false;
-			if (this.catalogDesktopQueryController || this.mobileSearchController.isOpen) {
+			if (this.catalogDesktopQueryController || this.catalogTodayRequest || this.mobileSearchController.isOpen) {
 				this.pendingViewRefresh ??= false;
 				this.cancelCatalogDesktopQuery();
 				this.mobileSearchController.cancelPendingRequest(true);
@@ -2384,10 +2637,14 @@ export class KnomoView extends ItemView {
 			this.syncBackgroundQueuePause();
 			return;
 		}
+		this.renderStats();
+		this.renderTags();
+		this.ensureLibraryIndexesRequested();
 		this.syncBeaconMotion(this.cardFlowEl?.querySelector<HTMLElement>("[data-beacon-top]:not([inert])") ?? undefined);
 		this.resumePresentationAfterRefresh = true;
 		const beacon = this.beaconService?.getSnapshot();
 		if (beacon && beacon.state !== "ready" && beacon.state !== "unset") void this.beaconService?.retry();
+		this.queueRecentCatalogPreview();
 		void this.flushPresentationRefresh().catch(error => this.reportViewRefreshFailure(error, "visibility-refresh"));
 	}
 
@@ -2425,7 +2682,6 @@ export class KnomoView extends ItemView {
 						this.resumeDeferredCardFlowRender();
 						this.relationsPage?.setPresentationPaused(false);
 						this.relationCards?.setPresentationPaused(false);
-						if (this.libraryIndexRequestedKey != null) void this.refreshCatalogLibraryIndexes();
 					}
 					finally { this.syncBackgroundQueuePause(); }
 				}
@@ -2464,13 +2720,38 @@ export class KnomoView extends ItemView {
 
 	private async refreshVisiblePresentation(forceRebuild: boolean): Promise<boolean> {
 		const visibilityRevision = this.presentationVisibilityRevision;
+		let recent: CatalogRecentRefresh | undefined;
 		const canContinue = () => !this.trashViewClosed && !this.isPresentationHidden()
-			&& visibilityRevision === this.presentationVisibilityRevision;
+			&& visibilityRevision === this.presentationVisibilityRevision
+			&& (!recent || (recent.proof.isCurrent() && this.isDefaultListState()
+				&& recent.searchVersion === this.viewStateController.search.version
+				&& !this.randomDayOpen && !this.relationsPage?.isOpen && !this.mobileSearchController?.isOpen));
 		await this.presentationChangeQueue?.catch(error => { if (!this.trashViewClosed) logContinuationFailure("view", "presentation-queue", error); });
 		if (!canContinue() || this.anchorWrites?.isAnchorWritePending()) return false;
-		await Promise.all([...(this.confirmedDailyFileChecks ?? [])].filter(([, check]) => check.failed)
-			.map(([path]) => this.checkConfirmedDailyFile(path, false)));
-		if (!canContinue() || this.confirmedDailyFileChecks?.size) return false;
+		if (this.confirmedDailyFileChecks?.size && this.isDefaultListState()
+			&& !this.randomDayOpen && !this.relationsPage?.isOpen && !this.mobileSearchController?.isOpen) {
+			const date = new Date();
+			const proof = this.catalogReadService?.captureDefaultFeedSnapshot?.();
+			if (proof?.coverage === "recent" && proof.isCurrent()
+				&& [...this.confirmedDailyFileChecks.keys()].some(proof.isOutsideRecent)) {
+				recent = { date, proof, searchVersion: this.viewStateController.search.version };
+			}
+		}
+		const isOutsideRecent = recent?.proof.isOutsideRecent;
+		await Promise.all([...(this.confirmedDailyFileChecks ?? [])].filter(([, check]) => check.state === "failed")
+			.map(([path]) => {
+				if (isOutsideRecent?.(path)) {
+					// 历史复核保留原记录，成功时沿用视图刷新通知。
+					void this.checkConfirmedDailyFile(path).catch(error => this.reportViewRefreshFailure(error, "source-validation"));
+					return;
+				}
+				return this.checkConfirmedDailyFile(path, false);
+			}));
+		if (!forceRebuild && canContinue() && this.getAcceptedDefaultHistoryWindow()) {
+			// 分区可能先提交，待视图的磁盘复核结束后补看同一路径。
+			await Promise.all([...(this.externallyInvalidatedDailyRevisions ?? [])].map(([path, source]) => this.refreshDefaultFeedFile(path, source)));
+		}
+		if (!canContinue() || this.hasBlockingDailyFileChecks(isOutsideRecent)) return false;
 		await this.reconcileConfirmedCatalog();
 		if (!canContinue()) return false;
 		await this.refreshRandomReunionBatch();
@@ -2499,7 +2780,7 @@ export class KnomoView extends ItemView {
 			return canContinue();
 		}
 		const day = this.randomDayOpen ? this.randomDayController : this.activeNav === "shuffleDay" ? this.shuffleDayController : null;
-		if (day && this.externallyInvalidatedDailyRevisions?.size) {
+		if (day && this.externallyInvalidatedDailyRevisions?.size && day.getSnapshot().selectedDate !== null) {
 			const acceptSource = this.prepareCatalogResultAcceptance();
 			try { await this.assertExternalDailyFilesIndexed(); }
 			catch (error) { if (error instanceof CatalogDiscoveryInvalidatedError) return false; throw error; }
@@ -2514,7 +2795,12 @@ export class KnomoView extends ItemView {
 		}
 		await this.waitForAllMemosLoading();
 		if (!canContinue()) return false;
-		const loaded = await this.reloadMemos(false, forceRebuild, true);
+		if (!forceRebuild && this.deletePublication && await this.shouldDeferDeleteListRefresh()) return false;
+		if (!canContinue()) return false;
+		const reused = !forceRebuild && ((this.deleteListResult !== undefined && await this.isDeleteListResultCurrent())
+			|| (this.initialDefaultFeedRead !== undefined && await this.reuseInitialDefaultFeedRead()));
+		if (!canContinue()) return false;
+		const loaded = reused || await this.reloadMemos(false, forceRebuild, true, recent);
 		if (!canContinue()) return false;
 		if (this.settingsService.getSettings().timeBuoyEnabled && !this.shouldShowTodayTimeBuoys()) {
 			await this.timeBuoyViewController.loadTodayOnly();
@@ -2525,8 +2811,11 @@ export class KnomoView extends ItemView {
 		} else if (this.activeNav === "random" && this.randomReunionController.getSnapshot().status === "idle") {
 			await this.randomReunionController.refresh();
 		} else if (this.activeNav === "shuffleDay") {
-			if (this.shuffleDayController.getSnapshot().status === "idle") await this.shuffleDayController.refresh();
-			else await this.shuffleDayController.reloadSelectedDate();
+			const { status, selectedDate } = this.shuffleDayController.getSnapshot();
+			if (status === "waiting-for-catalog") this.shuffleDayController.resumeWaitingSelection();
+			else if (status === "idle" || (forceRebuild && status === "failed" && selectedDate === null)) {
+				await this.shuffleDayController.refresh();
+			} else await this.shuffleDayController.reloadSelectedDate();
 		}
 		return loaded && canContinue();
 	}
@@ -2655,21 +2944,17 @@ export class KnomoView extends ItemView {
 		const scrollTop = this.inputEl?.composer.view.scrollDOM.scrollTop ?? 0;
 		this.memos = [];
 		this.catalogTodayTimeBuoys = null;
+		this.catalogFailedTodayCursor = undefined;
 		this.catalogCursor = null;
-		this.catalogHistoryExpansionPending = false;
+		this.catalogRecentPreview = false;
+		this.catalogDefaultWaiting = false;
+		this.recentCatalogCheckedDate = null;
 		this.catalogDesktopTotalCount = null;
 		this.catalogDesktopCountRun += 1;
 		this.cancelCatalogDesktopCount();
 		this.catalogDesktopQueryFingerprint = null;
 		this.hasCommittedCatalogDesktopQuery = false;
 		this.memoLoadingFingerprint = null;
-		this.libraryIndexRun += 1;
-		this.libraryIndexRequestedKey = null;
-		this.librarySummary = null;
-		this.libraryTagFacets = null;
-		this.libraryIndexesUpdating = false;
-		this.libraryIndexError = false;
-		this.libraryIndexRevision = -1;
 		this.filteredMemosCache = null;
 		this.tagSuggest?.close();
 		this.tagSuggest = null;
@@ -2679,7 +2964,10 @@ export class KnomoView extends ItemView {
 			this.removeChild(this.renderScope);
 		}
 		this.renderScope = this.addChild(new Component());
-		this.renderScope.register(() => this.mobileMenuController?.close());
+		this.renderScope.register(() => {
+			this.closeDesktopFavoriteSort?.();
+			this.mobileMenuController?.close();
+		});
 		this.renderScope.register(() => this.mobileViewFocusRecovery?.cancel());
 		if (Platform.isMobile) this.registerMobileMenuTriggerEvents();
 		const container = this.contentEl;
@@ -2765,10 +3053,9 @@ export class KnomoView extends ItemView {
 		this.renderScopeState();
 		this.syncRootState();
 		this.recoverMobileViewFocus();
-		void this.refreshCatalogLibraryIndexes();
+		this.renderStats();
+		this.renderTags();
 		if (Platform.isMobile) {
-			this.renderStats();
-			this.renderTags();
 			this.renderTrashCount();
 			void this.loadInitialMobileMemos();
 		} else {
@@ -3187,29 +3474,180 @@ export class KnomoView extends ItemView {
 			&& !!this.catalogCoverage && isQueryCovered(this.catalogCoverage, result.filter)
 			&& !hasCatalogReadBlocker(this.catalogStatus, this.catalogCoverage)
 			&& !this.confirmedDailyMemos?.affectsQueryMembership
-			&& (this.activeNav !== "favorites" || (!!this.getCurrentFavoriteWindow() && !this.getCurrentFavoriteWindow()?.waiting && !this.favoriteQueryError));
+			&& (this.activeNav !== "favorites" || this.hasCurrentFavoriteWindow());
 	}
 
-	private catalogRefreshWindow: (CatalogRefreshWindow & { key: string }) | null = null;
+	private catalogRefreshWindow: (CatalogRefreshWindow & {
+		key: string;
+		fullDefaultFeed: boolean;
+		olderPage?: { boundary?: string };
+		todayPage?: { date: string; items: TimeBuoyTabItem[]; hasMore: boolean };
+		beaconPath?: string;
+		paginationPause?: { label?: "list.loadMoreUnknown" | "list.loadOlder" };
+	}) | null = null;
+	private deletePublication: PendingDeletePublication | undefined;
+	private confirmedDeleteGeneration: number | undefined;
+	private deleteListResult: { key: string; isCurrent: () => Promise<boolean> } | undefined;
 
-	private rememberCatalogRefreshWindow(key: string | null): void {
+	deferDeleteListRefresh(file: TFile, revision: string, settled: Promise<boolean>): void {
+		const deletion: PendingDeletePublication = { file, path: file.path, revision,
+			checkCatalogVersion: this.catalogReadService.captureMemoListVersionCheck() };
+		this.deletePublication = deletion;
+		this.deleteListResult = undefined;
+		this.confirmedDeleteGeneration = undefined;
+		void settled.then(async confirmed => {
+			if (this.deletePublication !== deletion) return;
+			if (this.trashViewClosed) return;
+			const check = this.confirmedDailyFileChecks?.get(deletion.path);
+			const awaitingHandoff = this.confirmedDailyMemos?.getRevision(deletion.path) === deletion.revision;
+			if ((!check || check === deletion.heldCheck) && (check || awaitingHandoff)) {
+				// 发布结束后若仍持有临时展示，重新核对磁盘，补偿未送达的文件事件。
+				const validation = this.dailyFileValidationGeneration;
+				await this.checkConfirmedDailyFile(deletion.path, false);
+				if (validation === this.confirmedDeleteGeneration && this.dailyFileValidationGeneration === validation + 1
+					&& !this.confirmedDailyFileChecks?.has(deletion.path)
+					&& this.confirmedDailyMemos?.getRevision(deletion.path) === deletion.revision) {
+					// 这次复核仅确认原字节仍成立。后续仍须先查询并接纳 Catalog，方可复用。
+					this.confirmedDeleteGeneration = this.dailyFileValidationGeneration;
+				}
+			}
+			if (this.deletePublication !== deletion || this.trashViewClosed) return;
+			this.deletePublication = undefined;
+			if (this.pendingViewRefresh === undefined && !(confirmed && this.isRegularMemoList())) return;
+			await this.refresh();
+		}).catch(error => this.reportViewRefreshFailure(error, "delete-refresh"));
+	}
+
+	private getDeletePublication(change: DailyMemoPresentationChange): PendingDeletePublication | undefined {
+		const deletion = this.deletePublication;
+		return deletion?.path === change.sourcePath && deletion.revision === change.sourceRevision ? deletion : undefined;
+	}
+
+	private isDeleteSourceCurrent(deletion: PendingDeletePublication): boolean {
+		const externalRevision = this.externallyInvalidatedDailyRevisions?.get(deletion.path)?.revision;
+		return this.deletePublication === deletion && !deletion.superseded
+			&& (externalRevision === undefined || externalRevision === deletion.revision)
+			&& this.app.vault.getAbstractFileByPath(deletion.path) === deletion.file;
+	}
+
+	private isDeleteHandoffCurrent(change: DailyMemoPresentationChange, deletion: PendingDeletePublication | undefined): boolean {
+		const check = this.confirmedDailyFileChecks?.get(change.sourcePath);
+		const revision = this.externallyInvalidatedDailyRevisions?.get(change.sourcePath)?.revision;
+		return (!deletion || this.isDeleteSourceCurrent(deletion)) && (!check || check === deletion?.heldCheck)
+			&& (revision === undefined || revision === change.sourceRevision);
+	}
+
+	private async shouldDeferDeleteListRefresh(): Promise<boolean> {
+		const deletion = this.deletePublication, result = this.viewStateController.search.result, coverage = this.catalogCoverage;
+		if (!deletion || !result || !coverage) return false;
+		const status = this.catalogStatus, queryRun = this.catalogDesktopQueryRun;
+		const matches = () => deletion === this.deletePublication && this.isRegularMemoList() && queryRun === this.catalogDesktopQueryRun
+			&& this.viewStateController.search.requestStatus === "ready" && !this.cardFlowError && !this.pageRefreshError
+			&& status === this.catalogStatus && result === this.viewStateController.search.result && this.isSearchResultCurrent(result)
+			&& (result.key === this.getCatalogQueryFingerprint(false) || result.key === this.getCatalogQueryFingerprint(true));
+		// 只暂缓会在旧版本上重读的列表；版本或视图条件变化后仍可正常查询。
+		return matches() && await deletion.checkCatalogVersion(result.catalogRevision, coverage, status).catch(() => false) && matches();
+	}
+
+	private isRegularMemoList(): boolean {
+		return !this.mobileSearchController?.isOpen && (this.activeNav === "all" || this.activeNav === "things" || this.activeNav === "review");
+	}
+
+	private getDeleteListResultKey(queryFingerprint: string): string | undefined {
+		const result = this.viewStateController.search.result;
+		if (this.confirmedDeleteGeneration === undefined || this.confirmedDeleteGeneration !== this.dailyFileValidationGeneration
+			|| this.deletePublication || this.trashViewClosed || !this.isRegularMemoList() || this.isPresentationHidden()
+			|| this.confirmedDailyMemos?.pending || this.externallyInvalidatedDailyRevisions?.size || this.confirmedDailyFileChecks?.size
+			|| this.anchorWrites?.isAnchorWritePending() || this.cardFlowError || this.pageRefreshError
+			|| this.viewStateController.search.requestStatus !== "ready" || result?.key !== queryFingerprint
+			|| hasCatalogReadBlocker(this.catalogStatus, this.catalogCoverage) || !this.isSearchResultCurrent(result)
+			|| (queryFingerprint !== this.getCatalogQueryFingerprint(false) && queryFingerprint !== this.getCatalogQueryFingerprint(true))) return undefined;
+		return JSON.stringify([queryFingerprint, this.getCardFlowViewStateKey(), this.catalogDesktopQueryRun, this.memoSourceGeneration,
+			this.viewStateController.search.version, this.dailyFileValidationGeneration, this.presentationVisibilityRevision,
+			this.catalogRevision, catalogCoverageKey(this.catalogCoverage), this.catalogCursor, this.catalogRefreshWindow,
+			formatDatePart(new Date()), this.shouldShowTodayTimeBuoys(), this.catalogTodayTimeBuoys?.todayDate, this.catalogTodayTimeBuoys?.todayCursor]);
+	}
+
+	private async isDeleteListResultCurrent(): Promise<boolean> {
+		const result = this.deleteListResult;
+		const queryFingerprint = this.viewStateController.search.result?.key;
+		if (result === undefined || queryFingerprint === undefined) return false;
+		const matches = () => result === this.deleteListResult && result.key === this.getDeleteListResultKey(queryFingerprint)
+			&& (!this.shouldCountCatalogQuery() || this.catalogDesktopTotalCount !== null || this.catalogDesktopCountController !== null);
+		return matches() && await result.isCurrent().catch(() => false) && matches();
+	}
+
+	private rememberCatalogRefreshWindow(key: string | null, todayCount = 0): void {
 		if (key === null) return;
-		this.catalogRefreshWindow = { key, memoCount: this.memos.length, todayCount: this.catalogTodayTimeBuoys?.today.length ?? 0 };
+		const today = this.getCurrentCatalogTodayTimeBuoys();
+		this.catalogRefreshWindow = {
+			key, memoCount: this.memos.length, todayCount: Math.max(todayCount, this.catalogTodayTimeBuoys?.today.length ?? 0),
+			fullDefaultFeed: this.isDefaultListState() && !this.catalogRecentPreview && this.catalogReadState === "ready"
+				&& this.catalogCoverage !== null && isCompleteCatalogCoverage(this.catalogCoverage),
+			olderPage: this.catalogCursor == null ? undefined : { boundary: this.memos[this.memos.length - 1]?.catalog?.observation.logicalDate },
+			todayPage: today?.todayDate ? { date: today.todayDate, items: today.today, hasMore: today.todayCursor != null } : undefined,
+			beaconPath: (this.beaconPresentation?.memo ?? this.beaconService?.getSnapshot().memo)?.dailyRef.path,
+		};
 	}
 
-	private async reloadMemos(loadAll: boolean, forceRebuild = false, preserveWindow = false): Promise<boolean> {
+	private getAcceptedDefaultHistoryWindow() {
+		const window = this.catalogRefreshWindow;
+		return window?.fullDefaultFeed && this.isDefaultListState() && !this.mobileSearchController?.isOpen && !this.relationsPage?.isOpen
+			&& !this.catalogRecentPreview && this.hasAcceptedDefaultCatalogPage()
+			&& window.key === this.viewStateController.search.result?.key ? window : undefined;
+	}
+
+	private hasHomeWindowSource(window: NonNullable<typeof this.catalogRefreshWindow>, path: string): boolean {
+		const beacon = this.beaconService?.getSnapshot();
+		if (window.beaconPath === path || beacon?.memo?.dailyRef.path === path || this.beaconPlaceholder?.memo.dailyRef.path === path
+			|| beacon?.previousSources?.some(source => source.sourcePath === path)) return true;
+		const hasPath = (item: { memo: MemoRecord }) => item.memo.dailyRef.path === path;
+		if (window.todayPage?.items.some(hasPath) || this.catalogTodayTimeBuoys?.today.some(hasPath)
+			|| this.confirmedTodayTimeBuoys?.some(hasPath) || this.memos.some(memo => memo.dailyRef.path === path)) return true;
+		const readonly = this.getReadonlyMemoPresentation();
+		for (const memo of readonly?.windowMemos?.values() ?? []) if (memo.dailyRef.path === path) return true;
+		for (const item of readonly?.cards.values() ?? []) if (hasPath(item)) return true;
+		return false;
+	}
+
+	private pauseDefaultHistoryPagination(window: NonNullable<typeof this.catalogRefreshWindow>): void {
+		if (window.paginationPause) return;
+		// 即时保存可清除旧游标并重绘，按钮沿用暂停开始时的入口。
+		const todayHasMore = window.todayPage?.hasMore && window.todayPage.date === formatTimeBuoyDate(new Date());
+		window.paginationPause = { label: this.getPageableTodayTimeBuoys() || todayHasMore ? "list.loadMoreUnknown"
+			: window.olderPage ? "list.loadOlder" : undefined };
+	}
+
+	private async reuseInitialDefaultFeedRead(): Promise<boolean> {
+		const read = this.initialDefaultFeedRead;
+		this.initialDefaultFeedRead = undefined;
+		if (!read) return false;
+		const current = () => read.queryRun === this.catalogDesktopQueryRun && this.getAcceptedDefaultHistoryWindow() !== undefined
+			&& !this.confirmedDailyFileChecks?.size && !this.externallyInvalidatedDailyRevisions?.size && !this.anchorWrites?.isAnchorWritePending();
+		return current() && await read.proof.matchesRevision(read.revision).catch(() => false) && current();
+	}
+
+	private async reloadMemos(loadAll: boolean, forceRebuild = false, preserveWindow = false, recent?: CatalogRecentRefresh): Promise<boolean> {
 		if (this.mobileSearchController?.isOpen) { await this.mobileSearchController.refreshAppliedResults(); return true; }
 		if (this.activeNav === "favorites") return this.loadFavorites();
-		const queryDate = new Date();
+		const queryDate = recent?.date ?? new Date();
 		const acceptedKey = preserveWindow ? this.viewStateController.search.result?.key : undefined;
-		if (acceptedKey !== undefined && acceptedKey === this.getCatalogQueryFingerprint(true, queryDate)) loadAll = true;
+		const fullKey = this.getCatalogQueryFingerprint(true, queryDate);
+		if (acceptedKey !== undefined && acceptedKey === fullKey) loadAll = true;
 		let queryFingerprint = this.getCatalogQueryFingerprint(loadAll, queryDate);
-		const window: CatalogRefreshWindow | undefined = acceptedKey === queryFingerprint ? {
+		const captureDeleteResult = this.confirmedDeleteGeneration !== undefined && this.confirmedDeleteGeneration === this.dailyFileValidationGeneration
+			&& preserveWindow && !forceRebuild && this.isRegularMemoList();
+		const checkDeleteResult = captureDeleteResult ? this.catalogReadService.captureMemoListVersionCheck() : undefined;
+		let validateDeleteResult: (() => Promise<boolean>) | undefined;
+		const savedWindow = this.catalogRefreshWindow;
+		const acceptedHistoryWindow = preserveWindow ? this.getAcceptedDefaultHistoryWindow() : undefined;
+		const restoreDefaultWindow = acceptedKey !== undefined && this.isDefaultListState() && savedWindow?.key === fullKey;
+		const window: CatalogRefreshWindow | undefined = acceptedKey === queryFingerprint || restoreDefaultWindow ? {
 			// 即时保存可能暂存不匹配本页的新 Memo，不让它扩大已读取的筛选窗口。
-			memoCount: Math.max(filterCatalogMemos(this.memos, this.buildCatalogActiveQuery(loadAll, queryDate)).length,
-				this.catalogRefreshWindow?.key === acceptedKey ? this.catalogRefreshWindow.memoCount : 0),
+			memoCount: acceptedHistoryWindow?.memoCount ?? Math.max(filterCatalogMemos(this.memos, this.buildCatalogActiveQuery(loadAll, queryDate)).length,
+				savedWindow && (savedWindow.key === acceptedKey || restoreDefaultWindow) ? savedWindow.memoCount : 0),
 			todayCount: Math.max(this.catalogTodayTimeBuoys?.today.length ?? 0,
-				this.catalogRefreshWindow?.key === acceptedKey ? this.catalogRefreshWindow.todayCount : 0),
+				savedWindow && (savedWindow.key === acceptedKey || restoreDefaultWindow) ? savedWindow.todayCount : 0),
 		} : undefined;
 		const previousQueryFingerprint = this.catalogDesktopQueryFingerprint;
 		this.prepareCatalogDesktopQuery(queryFingerprint);
@@ -3218,6 +3656,7 @@ export class KnomoView extends ItemView {
 		const queryRun = ++this.catalogDesktopQueryRun;
 		const sourceGeneration = this.memoSourceGeneration;
 		const searchVersion = this.viewStateController.search.version;
+		const visibilityRevision = this.presentationVisibilityRevision;
 		const coverageKey = catalogCoverageKey(this.catalogCoverage);
 		this.viewStateController.search.beginRequest();
 		this.syncSearchControls();
@@ -3225,47 +3664,89 @@ export class KnomoView extends ItemView {
 		const previousMobileSearchKey = this.getMobileSearchStateKey();
 		let loaded = false;
 		try {
-			const load = await this.loadCatalogMemos(loadAll, controller.signal, queryDate, window);
+			const load = await this.loadCatalogMemos(loadAll, controller.signal, queryDate, window, recent?.proof);
 			controller.signal.throwIfAborted();
-			if (!this.isCatalogQueryRunCurrent(queryRun, sourceGeneration, searchVersion)
-				|| !this.isCatalogQueryCurrent(queryFingerprint, loadAll)) {
+			if (this.trashViewClosed || this.isPresentationHidden() || visibilityRevision !== this.presentationVisibilityRevision
+				|| !this.isCatalogQueryRunCurrent(queryRun, sourceGeneration, searchVersion)
+				|| !this.isCatalogQueryCurrent(queryFingerprint, loadAll)
+				|| (this.currentLayout === "mobile" && this.cardFlowEl?.isConnected === false)) {
 				return false;
 			}
-			if (load.fullHistoryLoaded) {
-				loadAll = true;
-				queryFingerprint = this.getCatalogQueryFingerprint(true, queryDate);
-				this.catalogDesktopQueryFingerprint = queryFingerprint;
-			}
-			if (coverageKey !== catalogCoverageKey(this.catalogCoverage) && catalogCoverageKey(load.coverage) !== catalogCoverageKey(this.catalogCoverage)) {
+			if (load.isCurrent?.() === false
+				|| (!load.isCurrent && coverageKey !== catalogCoverageKey(this.catalogCoverage)
+					&& catalogCoverageKey(load.coverage) !== catalogCoverageKey(this.catalogCoverage))) {
 				throw new CatalogDiscoveryInvalidatedError();
 			}
 			const waiting = this.shouldWaitForInitialCatalogLoad(load);
+			if (acceptedHistoryWindow && acceptedHistoryWindow === this.getAcceptedDefaultHistoryWindow() && !forceRebuild
+				&& acceptedHistoryWindow.key === queryFingerprint && (waiting || load.recentPreview)
+				&& load.coverage.configurationComplete !== false && load.coverage.kind !== "rebuilding" && this.catalogCoverage?.kind !== "rebuilding"
+				&& load.status.scan?.state === "scanning" && load.status.scan.failedFileCount === 0
+				&& ![...(this.confirmedDailyFileChecks?.values() ?? [])].some(check => check.state !== "checking")
+				&& !hasCatalogReadBlocker(load.status, load.coverage)) {
+				acceptResults(false, load.isOutsideRecent);
+				this.viewStateController.search.requestStatus = "ready";
+				// 磁盘复核已经撤权的卡片仍留在原位，覆盖进度不能换掉已接纳的列表版本和游标。
+				this.pauseDefaultHistoryPagination(acceptedHistoryWindow);
+				this.catalogCoverage = load.coverage;
+				this.catalogStatus = load.status;
+				this.clearLoadingIndicators("cards");
+				this.syncSearchControls();
+				this.renderHistoryLoadMore();
+				return true;
+			}
 			const retainRelations = this.isReferrerQuery() && load.status.relations?.complete === false
 				&& this.hasCommittedCatalogDesktopQuery && this.memos.length > 0 && previousQueryFingerprint === queryFingerprint;
-			acceptResults(!waiting && !retainRelations);
-			this.applyCatalogMemoLoad(load);
+			acceptResults(!waiting && !retainRelations, load.isOutsideRecent);
+			if (savedWindow) savedWindow.paginationPause = undefined;
+			if (load.previewFromDate !== undefined) this.recentCatalogCheckedDate = load.previewFromDate;
+			this.applyCatalogMemoLoad(waiting ? { ...load, nextCursor: null, readState: "history_building" } : load);
 			if (waiting) {
-				this.memos = [];
+				if (this.isDefaultListState()) {
+					if (this.catalogRecentPreview && load.waitForHistory && (!load.isCurrent || !load.fullHistoryLoaded)) {
+						this.memos = this.confirmedDailyMemos?.merge([], this.buildCatalogActiveQuery(false, queryDate, load.previewFromDate)) ?? [];
+						this.catalogRecentPreview = false;
+						if (load.previewFromDate === undefined) this.recentCatalogCheckedDate = null;
+						this.hasCommittedCatalogDesktopQuery = false;
+					}
+					this.catalogDefaultWaiting = !this.hasAcceptedDefaultCatalogPage();
+				}
+				if (!this.hasCommittedCatalogDesktopQuery && !this.hasVisibleConfirmedMemoPresentation()) this.memos = [];
+				this.viewStateController.search.requestStatus = this.viewStateController.search.result === null ? "idle" : "ready";
 				this.cardFlowError = null;
 				this.filteredMemosCache = null;
 				this.renderUiState();
 				return true;
 			}
+			const committedFilter = this.buildCatalogActiveQuery(load.fullHistoryLoaded ?? loadAll, queryDate, load.previewFromDate);
+			if (load.fullHistoryLoaded !== undefined) {
+				loadAll = load.fullHistoryLoaded;
+				queryFingerprint = this.getCatalogQueryFingerprint(loadAll, queryDate, load.previewFromDate);
+				this.catalogDesktopQueryFingerprint = queryFingerprint;
+			}
 			if (!retainRelations) this.memos = load.memos;
 			else this.catalogCursor = null;
 			// 只在接受结果时一起提交分组快照，刷新等待或失败期间保留旧标题。
 			this.beyondTodayContext = this.activeNav === "review" ? createBeyondTodayContext(queryDate) : null;
-			// 近月窗口结束不代表全历史结束，桌面与移动端都保留展开入口。
-			this.catalogHistoryExpansionPending = !loadAll && !load.fullHistoryLoaded && this.isDefaultListState();
-			if (!retainRelations) this.commitDesktopSearchResult(this.buildCatalogActiveQuery(loadAll, queryDate), load.catalogRevision, catalogCoverageKey(load.coverage), queryDate);
+			this.catalogRecentPreview = load.recentPreview === true;
+			this.catalogDefaultWaiting = false;
+			if (!retainRelations) this.commitDesktopSearchResult(committedFilter, load.catalogRevision, catalogCoverageKey(load.coverage), queryDate);
 			else this.viewStateController.search.requestStatus = "ready";
-			if (!retainRelations) this.rememberCatalogRefreshWindow(queryFingerprint);
+			// 历史暂时不可读时可更新近期页，完整窗口的深度留给恢复时使用。
+			if (!retainRelations && !(this.catalogRecentPreview && restoreDefaultWindow)) {
+				this.rememberCatalogRefreshWindow(queryFingerprint, window?.todayCount);
+			}
 			const immediateTotalCount = this.getImmediateCatalogTotalCount(load);
 			this.catalogDesktopTotalCount = immediateTotalCount ?? (previousQueryFingerprint === queryFingerprint
-				&& isQueryCovered(load.coverage, this.buildCatalogActiveQuery(loadAll, queryDate)) ? this.catalogDesktopTotalCount : null);
+				&& isQueryCovered(load.coverage, committedFilter) ? this.catalogDesktopTotalCount : null);
 			this.hasCommittedCatalogDesktopQuery = true;
+			const fullProof = this.recentCatalogRefresh?.fullProof;
+			if (fullProof && load.fullHistoryLoaded && !forceRebuild && this.isDefaultListState()) {
+				// 首查已接纳时，收尾刷新仍需核对版本，但无需再读取同一页正文。
+				this.initialDefaultFeedRead = { proof: fullProof, revision: load.catalogRevision, queryRun };
+			}
 			this.cardFlowError = null;
-			this.pageRefreshError = null;
+			if (!load.isOutsideRecent || !this.confirmedDailyFileChecks?.size) this.pageRefreshError = null;
 			this.syncPageFeedback();
 			this.filteredMemosCache = null;
 			this.retainMemoCardPreviews();
@@ -3281,23 +3762,33 @@ export class KnomoView extends ItemView {
 					catalogRevision: load.catalogRevision,
 				});
 			}
+			if (checkDeleteResult) {
+				const { catalogRevision, coverage, status } = load;
+				validateDeleteResult = () => checkDeleteResult(catalogRevision, coverage, status);
+			}
 			loaded = true;
 		} catch (error) {
 			if (!controller.signal.aborted && this.isReferrerQuery()
 				&& (error instanceof CatalogDiscoveryInvalidatedError || error instanceof MemoRelationsChangedError)) this.queueRelationQueryRefresh(queryFingerprint, true);
 			if (controller.signal.aborted || error instanceof CatalogQueryCancelledError
-				|| error instanceof CatalogDiscoveryInvalidatedError || error instanceof MemoRelationsChangedError || error instanceof TimeBuoyIndexPendingError) {
+				|| error instanceof CatalogDiscoveryInvalidatedError || error instanceof MemoRelationsChangedError) {
 				if (!this.trashViewClosed && this.isCatalogQueryRunCurrent(queryRun, sourceGeneration, searchVersion)) {
 					this.viewStateController.search.requestStatus = this.viewStateController.search.result === null ? "idle" : "ready";
 					this.initialCatalogQueryPending = false;
 					this.clearLoadingIndicators("cards");
 					if (!this.hasCommittedCatalogDesktopQuery && !this.hasConfirmedMemoPresentation && !this.hasReadonlyMemoPresentation()) this.renderUiState();
 					this.syncSearchControls();
+					if (!controller.signal.aborted && error instanceof CatalogDiscoveryInvalidatedError) this.queueRecentCatalogPreview(true);
 				}
 				return false;
 			}
 			if (!this.isCatalogQueryRunCurrent(queryRun, sourceGeneration, searchVersion)
 				|| !this.isCatalogQueryCurrent(queryFingerprint, loadAll)) {
+				return false;
+			}
+			if (this.syncCatalogStorageRestriction()) {
+				this.viewStateController.search.requestStatus = this.viewStateController.search.result === null ? "idle" : "ready";
+				this.renderUiState();
 				return false;
 			}
 			if (this.isReferrerQuery()) {
@@ -3343,6 +3834,13 @@ export class KnomoView extends ItemView {
 			this.recordStatsService.fail(this.cardFlowError ?? t("recordStats.error.desc"));
 			this.renderCardFlow();
 		}
+		if (validateDeleteResult) {
+			const key = this.getDeleteListResultKey(queryFingerprint);
+			if (key !== undefined) this.deleteListResult = { key, isCurrent: validateDeleteResult };
+		}
+		if (loaded && this.timeBuoyViewController && this.shouldShowTodayTimeBuoys() && !this.catalogRecentPreview) {
+			void this.refreshDefaultTodayTimeBuoys(window?.todayCount ?? 0);
+		}
 		return loaded;
 	}
 
@@ -3352,13 +3850,13 @@ export class KnomoView extends ItemView {
 		await this.onForceRefreshViews();
 	}
 
-	private async loadCatalogMemos(loadAll: boolean, signal?: AbortSignal, queryDate = new Date(), window?: CatalogRefreshWindow): Promise<CatalogMemoLoad> {
+	private async loadCatalogMemos(loadAll: boolean, signal?: AbortSignal, queryDate = new Date(), window?: CatalogRefreshWindow, refreshProof?: CatalogRecentRefresh["proof"]): Promise<CatalogMemoLoad> {
 		for (let attempt = 0; ; attempt++) {
 			const coverageKey = catalogCoverageKey(this.catalogCoverage);
 			try {
-				const load = await this.loadCatalogMemoSnapshot(loadAll, signal, queryDate, window);
+				const load = await this.loadCatalogMemoSnapshot(loadAll, signal, queryDate, window, refreshProof);
 				signal?.throwIfAborted();
-				if (coverageKey !== catalogCoverageKey(this.catalogCoverage)
+				if (!load.isCurrent && coverageKey !== catalogCoverageKey(this.catalogCoverage)
 					&& catalogCoverageKey(load.coverage) !== catalogCoverageKey(this.catalogCoverage)) throw new CatalogDiscoveryInvalidatedError();
 				return load;
 			} catch (error) {
@@ -3370,30 +3868,36 @@ export class KnomoView extends ItemView {
 		}
 	}
 
-	private async loadCatalogMemoSnapshot(loadAll: boolean, signal: AbortSignal | undefined, queryDate: Date, window?: CatalogRefreshWindow): Promise<CatalogMemoLoad> {
+	private async loadCatalogMemoSnapshot(loadAll: boolean, signal: AbortSignal | undefined, queryDate: Date, window?: CatalogRefreshWindow, refreshProof?: CatalogRecentRefresh["proof"]): Promise<CatalogMemoLoad> {
 		signal?.throwIfAborted();
+		const defaultFeed = this.isDefaultListState();
+		const proof = refreshProof ?? (defaultFeed ? this.catalogReadService?.captureDefaultFeedSnapshot?.() : undefined);
+		if (refreshProof && (!defaultFeed || !refreshProof.isCurrent())) throw new CatalogDiscoveryInvalidatedError();
+		if (proof === null) {
+			const coverage = this.catalogCoverage ?? { kind: "partial", coveredFromDate: null, pendingFileCount: 0,
+				coveredFileCount: 0, totalFileCount: 0 } satisfies CatalogCoverage;
+			return { waitForHistory: true, memos: [], nextCursor: null, coverage,
+				readState: "history_building", status: this.catalogReadService.getDefaultFeedWaitStatus(coverage), catalogRevision: this.catalogRevision };
+		}
+		const recentQuery = proof?.coverage === "recent";
+		const previewFromDate = proof?.fromDate ?? undefined;
+		const isOutsideRecent = recentQuery ? proof.isOutsideRecent : undefined;
+		const historyWindow = window ? this.getAcceptedDefaultHistoryWindow() : undefined;
+		const fullHistoryLoaded = proof === undefined ? defaultFeed || loadAll : !recentQuery;
+		const filter = this.buildCatalogActiveQuery(fullHistoryLoaded, queryDate, previewFromDate);
 		let page = await this.queryCatalogFeature({
-			...this.buildCatalogActiveQuery(loadAll, queryDate),
+			...filter,
 			limit: CATALOG_PAGE_SIZE,
 			cursor: null,
-		}, signal);
+		}, signal, isOutsideRecent);
 		signal?.throwIfAborted();
 		this.assertCatalogPageAvailable(page);
-		let fullHistoryLoaded = loadAll;
-		if (!loadAll && this.isDefaultListState() && page.nextCursor === null) {
-			// 近月窗口已读完时直接确认全历史，避免小库反复显示无效的加载入口。
-			page = await this.queryCatalogFeature({
-				...this.buildCatalogActiveQuery(true, queryDate),
-				limit: CATALOG_PAGE_SIZE,
-				cursor: null,
-			}, signal);
-			signal?.throwIfAborted();
-			this.assertCatalogPageAvailable(page);
-			fullHistoryLoaded = true;
-		}
-		const filter = this.buildCatalogActiveQuery(fullHistoryLoaded, queryDate);
+		const recentPreview = recentQuery && page.items.length > 0;
+		const waitForHistory = proof === undefined ? undefined : (fullHistoryLoaded
+			? proof.coverage !== "full" || page.readState !== "ready" || !isCompleteCatalogCoverage(page.coverage)
+			: !recentPreview);
 		const items = [...page.items];
-		if (window && page.nextCursor !== null && items.length < window.memoCount) {
+		if (!recentQuery && !waitForHistory && window && page.nextCursor !== null && items.length < window.memoCount) {
 			const revision = page.catalogRevision;
 			const coverageKey = catalogCoverageKey(page.coverage);
 			const cursors = new Set<string>();
@@ -3412,42 +3916,21 @@ export class KnomoView extends ItemView {
 				items.push(...page.items);
 			}
 		}
-		let todayTimeBuoys: TodayTimeBuoySnapshot | undefined;
-		if (this.shouldShowTodayTimeBuoys()) {
-			// 先准备同版本的置顶结果，再提交列表，避免先撤下置顶又重新提升。
-			let today = await this.timeBuoyViewController.prepareTodayOnly(undefined, signal);
-			signal?.throwIfAborted();
-			if (!today.todayValid && this.hasCommittedCatalogDesktopQuery) {
-				if (today.todayError === null) throw new TimeBuoyIndexPendingError();
-				if (today.todayError instanceof Error) throw today.todayError;
-				throw new Error(formatServiceError(today.todayError, "Today's time buoy index is not ready."));
-			}
-			if (today.todayValid && today.todayRevision !== page.catalogRevision) {
-				throw new CatalogDiscoveryInvalidatedError();
-			}
-			if (window && today.todayValid && today.todayCursor && today.today.length < window.todayCount) {
-				const cursors = new Set<string>();
-				while (today.todayCursor && today.today.length < window.todayCount) {
-					const cursor = today.todayCursor;
-					const key = JSON.stringify(cursor);
-					if (cursors.has(key)) throw new CatalogDiscoveryInvalidatedError();
-					cursors.add(key);
-					const next = await this.timeBuoyViewController.prepareTodayOnly(cursor, signal);
-					signal?.throwIfAborted();
-					if (!next.todayValid || next.todayRevision !== today.todayRevision || next.todayDate !== today.todayDate) {
-						throw new CatalogDiscoveryInvalidatedError();
-					}
-					today = { ...next, today: [...today.today, ...next.today] };
-				}
-			}
-			todayTimeBuoys = today;
+		if (proof && (!proof.isCurrent() || ((recentQuery || historyWindow?.paginationPause) && !await proof.matchesRevision(page.catalogRevision))
+			|| (recentQuery && historyWindow && this.catalogReadService.captureDefaultFeedSnapshot()?.coverage === "full"))) {
+			throw new CatalogDiscoveryInvalidatedError();
 		}
 		const memos = items.map(toCatalogMemoView);
+		const projected = this.confirmedDailyMemos?.merge(memos, filter) ?? memos;
 		return {
-			todayTimeBuoys,
+			isCurrent: proof?.isCurrent,
+			isOutsideRecent,
+			waitForHistory,
+			recentPreview,
+			previewFromDate,
 			fullHistoryLoaded,
-			memos: this.confirmedDailyMemos?.merge(memos, filter) ?? memos,
-			nextCursor: page.nextCursor,
+			memos: recentPreview ? projected.slice(0, CATALOG_PAGE_SIZE) : projected,
+			nextCursor: recentQuery ? null : page.nextCursor,
 			coverage: page.coverage,
 			readState: page.readState,
 			status: page.status,
@@ -3456,6 +3939,7 @@ export class KnomoView extends ItemView {
 	}
 
 	private shouldWaitForInitialCatalogLoad(load: CatalogMemoLoad): boolean {
+		if (load.waitForHistory !== undefined && this.isDefaultListState()) return load.waitForHistory;
 		return !this.hasVisibleConfirmedMemoPresentation() && !this.hasCommittedCatalogDesktopQuery
 			&& (load.readState === "history_building" || load.coverage.configurationComplete === false);
 	}
@@ -3469,8 +3953,7 @@ export class KnomoView extends ItemView {
 	}
 
 	private applyCatalogMemoLoad(load: CatalogMemoLoad): void {
-		if (load.todayTimeBuoys?.todayValid && !this.confirmedDailyMemos?.pending) this.confirmedTodayTimeBuoys = [];
-		this.catalogTodayTimeBuoys = load.todayTimeBuoys ?? null;
+		if (this.catalogTodayTimeBuoys?.todayRevision !== load.catalogRevision) this.catalogTodayTimeBuoys = null;
 		this.catalogCursor = load.nextCursor;
 		this.catalogCoverage = load.coverage;
 		this.catalogReadState = load.readState;
@@ -3478,14 +3961,10 @@ export class KnomoView extends ItemView {
 		if (load.status.relations?.complete === false) this.catalogDesktopCountPresentation = null;
 		this.catalogRevision = load.catalogRevision;
 		this.syncRecordStatsSource();
-		if (this.libraryIndexRevision !== load.catalogRevision || this.libraryIndexCoverageKey !== catalogCoverageKey(load.coverage)
-			|| this.librarySummary === null || this.libraryTagFacets === null) {
-			void this.refreshCatalogLibraryIndexes();
-		}
 	}
 
 	private getImmediateCatalogTotalCount(load: CatalogMemoLoad): number | null {
-		if (this.confirmedDailyMemos?.affectsQueryMembership || load.status.relations?.complete === false) return null;
+		if (load.recentPreview || this.confirmedDailyMemos?.affectsQueryMembership || load.status.relations?.complete === false) return null;
 		return load.nextCursor === null && isQueryCovered(load.coverage, this.viewStateController.search.result?.filter ?? this.buildCatalogActiveQuery(true))
 			? load.memos.length
 			: null;
@@ -3560,12 +4039,73 @@ export class KnomoView extends ItemView {
 			|| (this.scopeFilter !== undefined && this.scopeFilter !== "all");
 	}
 
-	updateCatalogProgress(coverage: CatalogCoverage, scan?: CatalogScanSnapshot): void {
+	private async refreshDefaultTodayTimeBuoys(windowCount: number): Promise<void> {
+		if (this.trashViewClosed || this.isPresentationHidden() || this.mobileSearchController?.isOpen) return;
+		const proof = this.catalogReadService?.captureDefaultFeedSnapshot?.();
+		if (proof !== undefined && proof?.coverage !== "full") return;
+		const controller = new AbortController();
+		this.catalogTodayRequest?.abort();
+		this.catalogTodayRequest = controller;
+		const { signal } = controller;
+		const queryRun = this.catalogDesktopQueryRun, revision = this.catalogRevision;
+		const sourceGeneration = this.memoSourceGeneration, searchVersion = this.viewStateController.search.version;
+		const sourcesCurrent = this.prepareCatalogResultAcceptance();
+		const isCurrent = () => !signal.aborted && !this.trashViewClosed && !this.isPresentationHidden()
+			&& !this.mobileSearchController?.isOpen && this.shouldShowTodayTimeBuoys()
+			&& this.isCatalogQueryRunCurrent(queryRun, sourceGeneration, searchVersion)
+			&& this.catalogRevision === revision && proof?.isCurrent() !== false;
+		try {
+			let today = await this.readCurrentFeatureWindow(() => this.timeBuoyViewController.prepareTodayOnly(undefined, signal));
+			const day = today.todayDate;
+			const accepts = (snapshot: TodayTimeBuoySnapshot) => snapshot.todayValid && snapshot.todayRevision === revision
+				&& snapshot.todayDate === day && day === formatTimeBuoyDate(new Date()) && isCurrent();
+			const cursors = new Set<string>();
+			while (accepts(today) && today.todayCursor && today.today.length < windowCount) {
+				const cursor = today.todayCursor, key = JSON.stringify(cursor);
+				if (cursors.has(key)) return;
+				cursors.add(key);
+				const next = await this.timeBuoyViewController.prepareTodayOnly(cursor, signal);
+				if (!accepts(next)) return;
+				today = { ...next, today: [...today.today, ...next.today] };
+			}
+			if (!accepts(today)) return;
+			if (proof && (!await proof.matchesRevision(revision) || !accepts(today))) return;
+			sourcesCurrent(false);
+			const previousKey = this.getCardFlowStateKey();
+			this.catalogTodayTimeBuoys = today;
+			this.catalogFailedTodayCursor = undefined;
+			this.catalogTodayIsCurrent = proof?.isCurrent;
+			if (!this.confirmedDailyMemos?.pending) this.confirmedTodayTimeBuoys = [];
+			this.rememberCatalogRefreshWindow(this.catalogDesktopQueryFingerprint);
+			this.renderCardFlowIfChanged(previousKey);
+		} catch (error) {
+			if (isCurrent() && !(error instanceof CatalogDiscoveryInvalidatedError) && !(error instanceof CatalogQueryCancelledError)) {
+				logContinuationFailure("view", "today-time-buoys", error);
+			}
+		} finally {
+			if (this.catalogTodayRequest === controller) this.catalogTodayRequest = undefined;
+		}
+	}
+
+	updateCatalogProgress(coverage: CatalogCoverage, scan?: CatalogScanSnapshot, feedBoundary = false): void {
+		if (feedBoundary) {
+			this.queueRecentCatalogPreview();
+			return;
+		}
 		const previousAttention = scan ? JSON.stringify(getCatalogReadStatusHeaders({ status: this.catalogStatus, coverage: this.catalogCoverage })) : "";
 		const wasBlocked = scan && hasCatalogReadBlocker(this.catalogStatus, this.catalogCoverage);
-		if (scan) this.catalogStatus = { ...this.catalogStatus, scan };
+		const wasComplete = this.catalogCoverage != null && isCompleteCatalogCoverage(this.catalogCoverage);
+		if (scan) this.catalogStatus = {
+			...this.catalogStatus, ...this.catalogReadService?.getDefaultFeedWaitStatus?.(coverage), scan,
+		};
 		const previousCoverageKey = catalogCoverageKey(this.catalogCoverage);
 		this.catalogCoverage = { ...coverage };
+		if (scan) {
+			this.queueRecentCatalogPreview();
+			if (this.activeNav === "shuffleDay" && (scan.state !== "scanning" || isCompleteCatalogCoverage(coverage))) {
+				this.shuffleDayController.resumeWaitingSelection();
+			}
+		}
 		this.mobileSearchController?.updateCatalogProgress(coverage);
 		const attentionChanged = scan && previousAttention !== JSON.stringify(getCatalogReadStatusHeaders({ status: this.catalogStatus, coverage: this.catalogCoverage }));
 		const waitingChanged = scan && ((!this.hasCommittedCatalogDesktopQuery && !this.hasConfirmedMemoPresentation) || this.activeNav === "record-stats")
@@ -3586,7 +4126,8 @@ export class KnomoView extends ItemView {
 				});
 			}
 		}
-		if (!isCompleteCatalogCoverage(coverage)) {
+		const complete = isCompleteCatalogCoverage(coverage);
+		if (!complete) {
 			this.cancelCatalogDesktopCount();
 			const hadDesktopTotalCount = typeof this.catalogDesktopTotalCount === "number";
 			const previousDesktopCount = this.catalogDesktopTotalCount;
@@ -3594,54 +4135,107 @@ export class KnomoView extends ItemView {
 			this.catalogDesktopCountRun += 1;
 			if (hadDesktopTotalCount && ["all", "things", "review"].includes(this.activeNav)
 				&& this.getCatalogPresentationTotalCount() !== previousDesktopCount) this.renderCardFlow();
-			const shouldRender = !this.libraryIndexesInvalidatedByCoverage || !this.libraryIndexesUpdating;
-			if (!this.libraryIndexesInvalidatedByCoverage) {
-				this.libraryIndexesInvalidatedByCoverage = true;
-				this.libraryIndexRun += 1;
-			}
-			this.libraryIndexRevision = -1;
-			this.libraryIndexesUpdating = true;
-			if (shouldRender) {
-				this.renderStats();
-				this.renderTags();
-			}
+			if (wasComplete && this.libraryIndexRequest) this.libraryIndexRun += 1;
+		}
+		if (this.getPublishedLibraryIndexes() === null && (attentionChanged || wasComplete !== complete
+			|| (scan && wasBlocked !== hasCatalogReadBlocker(this.catalogStatus, coverage)))) {
+			this.renderStats();
+			this.renderTags();
+		}
+	}
+
+	private queueRecentCatalogPreview(retry = false): void {
+		const wantsPreview = () => !this.trashViewClosed && !this.isPresentationHidden() && this.isDefaultListState()
+			&& !this.hasAcceptedDefaultCatalogPage() && !this.mobileSearchController?.isOpen
+			&& !this.randomDayOpen && !this.relationsPage?.isOpen;
+		if (!this.catalogReadService?.captureDefaultFeedSnapshot || !wantsPreview()) return;
+		const getUncheckedRange = () => {
+			const proof = this.catalogReadService.captureDefaultFeedSnapshot();
+			// 暖索引的完整覆盖落盘后直接唤醒首查，沿用同一个在途刷新。
+			if (proof?.coverage === "full" && this.catalogCoverage && isCompleteCatalogCoverage(this.catalogCoverage)) return "full";
+			const fromDate = proof?.fromDate ?? null;
+			if (fromDate === null) this.recentCatalogCheckedDate = null;
+			return this.recentCatalogCheckedDate === fromDate ? null : fromDate;
+		};
+		if (getUncheckedRange() === null) return;
+		if (this.recentCatalogRefresh) {
+			if (retry) this.recentCatalogRefresh.retry = true;
 			return;
 		}
-		if (!this.libraryIndexesInvalidatedByCoverage) {
-			if (previousCoverageKey !== catalogCoverageKey(coverage)) void this.refreshCatalogLibraryIndexes();
-			return;
-		}
-		this.libraryIndexesInvalidatedByCoverage = false;
-		this.libraryIndexRun += 1;
-		this.libraryIndexRevision = -1;
-		this.libraryIndexesUpdating = true;
-		this.renderStats();
-		this.renderTags();
-		void this.refreshCatalogLibraryIndexes();
+		const request: CatalogProgressRefresh = this.recentCatalogRefresh = { retry: false };
+		const sourceGeneration = this.memoSourceGeneration, searchVersion = this.viewStateController.search.version;
+		const ownsRequest = () => sourceGeneration === this.memoSourceGeneration && searchVersion === this.viewStateController.search.version;
+		const getCurrentUncheckedRange = () => wantsPreview() && ownsRequest() ? getUncheckedRange() : null;
+		let requestedRange: string | null = null;
+		void Promise.resolve(this.memoLoadingPromise).then(async previous => {
+			requestedRange = getCurrentUncheckedRange();
+			if (requestedRange === null) return;
+			if (requestedRange === "full") request.fullProof = this.catalogReadService.captureDefaultFeedSnapshot() ?? undefined;
+			request.retry = false;
+			await this.refresh();
+			// 只合并一次补查。之后的通知可以开启新一轮，持续失效时不会自行空转。
+			if (!retry && previous !== false && request.retry && getCurrentUncheckedRange() === requestedRange) await this.refresh();
+		}).catch(error => this.reportViewRefreshFailure(error, "catalog-progress"))
+			.finally(() => {
+				if (this.recentCatalogRefresh !== request) return;
+				this.recentCatalogRefresh = undefined;
+				const nextRange = wantsPreview() ? getUncheckedRange() : null;
+				if (nextRange !== null && (!ownsRequest() || (requestedRange !== null && nextRange !== requestedRange))) {
+					this.queueRecentCatalogPreview();
+				}
+			});
+	}
+
+	private hasAcceptedDefaultCatalogPage(): boolean {
+		const key = this.viewStateController.search.result?.key;
+		return this.hasCommittedCatalogDesktopQuery && key !== undefined
+			&& key === this.getCatalogQueryFingerprint(!this.catalogRecentPreview);
+	}
+
+	private getPageableTodayTimeBuoys(): TodayTimeBuoySnapshot | undefined {
+		const today = this.getCurrentCatalogTodayTimeBuoys();
+		if (today?.todayCursor != null
+			&& (today.todayCursor !== this.catalogFailedTodayCursor || !this.hasOrdinaryCatalogPage())) return today;
 	}
 
 	private async loadNextCatalogPage(): Promise<boolean> {
-		if (this.isPresentationHidden()) return false;
+		if (this.trashViewClosed || this.isPresentationHidden()) return false;
 		if (this.viewStateController.search.requestStatus === "pending") return false;
 		if (this.catalogLoadingNextPage) return false;
-		if (this.externallyInvalidatedDailyRevisions?.size || this.confirmedDailyFileChecks?.size) return this.reloadMemos(false, false, true);
-		const today = this.catalogTodayTimeBuoys;
-		if (today?.todayValid && today.todayCursor != null && this.shouldShowTodayTimeBuoys()) {
+		const historyWindow = this.getAcceptedDefaultHistoryWindow();
+		if (historyWindow?.paginationPause) return false;
+		const proof = historyWindow ? this.catalogReadService?.captureDefaultFeedSnapshot?.() : undefined;
+		const historyUnavailable = proof !== undefined && proof?.coverage !== "full";
+		const today = this.getPageableTodayTimeBuoys();
+		if (!today && !this.hasOrdinaryCatalogPage()) return false;
+		if (historyUnavailable || this.externallyInvalidatedDailyRevisions?.size
+			|| this.confirmedDailyFileChecks?.size) return this.reloadMemos(false, false, true);
+		if (today?.todayCursor != null) {
 			const queryRun = this.catalogDesktopQueryRun;
 			const controller = this.beginCatalogDesktopQuery();
+			const acceptSource = this.prepareCatalogResultAcceptance();
 			this.catalogLoadingNextPage = true;
 			try {
 				const next = await this.timeBuoyViewController.prepareTodayOnly(today.todayCursor, controller.signal);
 				controller.signal.throwIfAborted();
-				if (this.trashViewClosed || queryRun !== this.catalogDesktopQueryRun || !this.shouldShowTodayTimeBuoys()) return false;
-				if (!next.todayValid || next.todayRevision !== today.todayRevision) return this.reloadMemos(false, false, true);
-				this.catalogTodayTimeBuoys = { ...next, today: [...today.today, ...next.today] };
-				this.rememberCatalogRefreshWindow(this.catalogDesktopQueryFingerprint);
-				this.renderCardFlow();
-				this.renderNextCardBatch(this.renderGeneration);
-				return true;
+				if (this.trashViewClosed || this.isPresentationHidden() || queryRun !== this.catalogDesktopQueryRun) return false;
+				if (proof?.isCurrent() === false) return this.reloadMemos(false, false, true);
+				if (this.getCurrentCatalogTodayTimeBuoys() !== today) return false;
+				if (next.todayError instanceof CatalogDiscoveryInvalidatedError
+					|| (next.todayValid && next.todayRevision !== today.todayRevision)) return this.reloadMemos(false, false, true);
+				if (next.todayValid && next.todayDate === today.todayDate) {
+					acceptSource(false);
+					this.catalogTodayTimeBuoys = { ...next, today: [...today.today, ...next.today] };
+					this.catalogFailedTodayCursor = undefined;
+					this.rememberCatalogRefreshWindow(this.catalogDesktopQueryFingerprint);
+					this.renderCardFlow();
+					this.renderNextCardBatch(this.renderGeneration);
+					return true;
+				}
+				this.catalogFailedTodayCursor = today.todayCursor;
+				if (next.todayError != null) logContinuationFailure("view", "today-time-buoy-page", next.todayError);
 			} catch (error) {
-				if (controller.signal.aborted || error instanceof CatalogQueryCancelledError) return false;
+				if (controller.signal.aborted || error instanceof CatalogQueryCancelledError || error instanceof CatalogDiscoveryInvalidatedError) return false;
 				throw error;
 			} finally {
 				if (this.catalogDesktopQueryController === controller) {
@@ -3650,24 +4244,7 @@ export class KnomoView extends ItemView {
 				}
 			}
 		}
-		if (this.catalogHistoryExpansionPending) {
-			this.catalogHistoryExpansionPending = false;
-			this.catalogLoadingNextPage = true;
-			try {
-				const loaded = await this.reloadMemos(true);
-				if (loaded && !(Platform.isMobile && this.composerOpen)) {
-					this.renderNextCardBatch(this.renderGeneration);
-				}
-				if (!loaded && this.isDefaultListState()) {
-					this.catalogHistoryExpansionPending = true;
-				}
-				return loaded;
-			} finally {
-				this.catalogLoadingNextPage = false;
-				if (this.cardFlowEl != null) this.renderHistoryLoadMore();
-			}
-		}
-		if (this.catalogCursor === null) return false;
+		if (!this.hasOrdinaryCatalogPage()) return false;
 		const queryDate = new Date();
 		const queryFingerprint = this.getCatalogQueryFingerprint(true, queryDate);
 		if (queryFingerprint !== this.catalogDesktopQueryFingerprint) {
@@ -3675,7 +4252,7 @@ export class KnomoView extends ItemView {
 		}
 		const queryRun = this.catalogDesktopQueryRun;
 		const coverageKey = catalogCoverageKey(this.catalogCoverage);
-		const controller = this.beginCatalogDesktopQuery();
+		const controller = this.beginCatalogDesktopQuery(false);
 		this.catalogLoadingNextPage = true;
 		const acceptResults = this.prepareCatalogResultAcceptance();
 		try {
@@ -3685,9 +4262,10 @@ export class KnomoView extends ItemView {
 				cursor: this.catalogCursor,
 			}, controller.signal);
 			controller.signal.throwIfAborted();
-			if (queryRun !== this.catalogDesktopQueryRun
+			if (this.trashViewClosed || this.isPresentationHidden() || queryRun !== this.catalogDesktopQueryRun
 				|| !this.isCatalogQueryCurrent(queryFingerprint, true)) return false;
-			if (page.invalidated || (coverageKey !== catalogCoverageKey(this.catalogCoverage) && catalogCoverageKey(page.coverage) !== catalogCoverageKey(this.catalogCoverage))) {
+			if (proof?.isCurrent() === false || page.invalidated
+				|| (coverageKey !== catalogCoverageKey(this.catalogCoverage) && catalogCoverageKey(page.coverage) !== catalogCoverageKey(this.catalogCoverage))) {
 				if (this.isReferrerQuery()) {
 					this.catalogCursor = null; this.catalogDesktopTotalCount = null; this.catalogDesktopCountPresentation = null;
 					this.catalogStatus = { ...this.catalogStatus, relations: { complete: false, failed: false, stale: true } };
@@ -3738,11 +4316,72 @@ export class KnomoView extends ItemView {
 		return type === "things" || type === "favorites" ? type : undefined;
 	}
 
+	private getMainFavoriteSort(): FavoriteSort | undefined {
+		return this.activeNav === "favorites" && this.recordStatsSearchFilter?.type !== "favorites" ? this.favoriteSort ?? "note" : undefined;
+	}
+
+	private getMobileFavoriteSort(): FavoriteSort | undefined {
+		return this.mobileRecordStatsSearchFilter?.type === "favorites" ? undefined : this.getMainFavoriteSort();
+	}
+
+	private openFavoriteSortMenu(trigger: HTMLButtonElement, mobileSearch: boolean): void {
+		const sort = mobileSearch ? this.getMobileFavoriteSort() : this.getMainFavoriteSort();
+		if (!sort || (mobileSearch ? !this.mobileSearchPageOpen : this.mobileSearchPageOpen)) return;
+		this.closeCardMenu();
+		if (this.currentLayout !== "mobile") {
+			if (this.closeDesktopFavoriteSort) { this.closeDesktopFavoriteSort(); return; }
+			if (this.scopeMenuOpen) { this.scopeMenuOpen = false; this.syncRootState(); }
+			this.closeDesktopFavoriteSort = openDesktopFavoriteSortMenu(trigger, sort, option => this.setFavoriteSort(option, mobileSearch),
+				() => { this.closeDesktopFavoriteSort = undefined; });
+			return;
+		}
+		this.mobileMenuController ??= new KnomoMobileMenu();
+		this.mobileMenuController.open({
+			kind: "favorite-sort", trigger,
+			build: (menu, select, createTitle) => {
+				for (const option of ["note", "starred"] as const) {
+					menu.addItem(item => item.setTitle(createTitle(t(`favorite.sort.${option}`)))
+						.setIcon(FAVORITE_SORT_ICONS[option]).setChecked(option === sort)
+						.onClick(() => select(() => this.setFavoriteSort(option, mobileSearch))));
+				}
+			},
+			onClose: () => trigger.setAttr("aria-expanded", "false"),
+			onReturnToView: isCurrent => this.containerEl.win.requestAnimationFrame(() => {
+				if (!isCurrent() || this.trashViewClosed || this.mobileSearchPageOpen !== mobileSearch) return;
+				const root = mobileSearch ? this.mobileSearchResultsEl : this.cardFlowEl;
+				const current = root?.querySelector<HTMLButtonElement>(".knomo-favorite-sort");
+				if (current?.isConnected && canFocusSurface(current)) current.focus({ preventScroll: true });
+			}),
+		});
+		if (this.mobileMenuController.kind === "favorite-sort") trigger.setAttr("aria-expanded", "true");
+	}
+
+	private setFavoriteSort(sort: FavoriteSort, mobileSearch: boolean): void {
+		const current = mobileSearch ? this.getMobileFavoriteSort() : this.getMainFavoriteSort();
+		if (!current || sort === current) return;
+		this.cancelFavoriteRequest();
+		this.favoriteSort = sort;
+		this.favoriteQueryError = false;
+		if (mobileSearch) {
+			this.mobileSearchController.favoriteSortChanged();
+		} else {
+			this.favoriteWindow = undefined;
+			this.cancelCardFlowScrollRestore();
+			this.clearLoadingIndicators("cards");
+			this.resetVisibleMemos();
+			this.renderCardFlow(null, "view-scope-change");
+			this.restoreCardFlowScrollTop(0);
+			void this.loadFavorites();
+		}
+		void this.settingsService.updateSettings({ favoriteSort: sort })
+			.catch(error => logContinuationFailure("view", "favorite-sort-preference", error));
+	}
+
 	private async loadCatalogMobileSearchResults(query: CatalogFeatureFilter, cursor: CatalogFeatureCursor | null, signal: AbortSignal): Promise<MobileSearchPage> {
 		signal.throwIfAborted();
 		const request = { ...query, limit: CATALOG_PAGE_SIZE, cursor };
 		const page = this.getMobileSearchCollection() === "favorites" && this.favoriteService
-			? await queryFavorites(this.catalogReadService, this.favoriteService, request, signal)
+			? await queryFavorites(this.catalogReadService, this.favoriteService, request, signal, this.getMobileFavoriteSort())
 			: await this.queryCatalogFeature(request, signal);
 		signal.throwIfAborted();
 		return { ...page, items: page.items.map(toCatalogMemoView) };
@@ -3752,14 +4391,17 @@ export class KnomoView extends ItemView {
 		return this.scopeFilter === "referenced" || this.recordStatsSearchFilter?.type === "referenced";
 	}
 
-	private buildCatalogActiveQuery(loadAll: boolean, today = new Date()): CatalogQueryFilter {
+	private buildCatalogActiveQuery(loadAll: boolean, today = new Date(), fromDate = this.catalogRecentPreview
+		? this.viewStateController.search.result?.filter?.fromDate : undefined): CatalogQueryFilter {
 		const source = this.viewStateController.getSearchSource(today);
 		const query = this.viewStateController.search.getFilter(source, today);
-		if (!loadAll && this.isDefaultListState()) query.fromDate = formatDatePart(new Date(today.getFullYear(), today.getMonth() - 1, 1));
+		if (!loadAll && this.isDefaultListState() && fromDate !== undefined) query.fromDate = fromDate;
 		return query;
 	}
 
-	private getCatalogQueryFingerprint(loadAll: boolean, queryDate = new Date()): string { return getCatalogQueryKey(this.buildCatalogActiveQuery(loadAll, queryDate)); }
+	private getCatalogQueryFingerprint(loadAll: boolean, queryDate = new Date(), fromDate?: string): string {
+		return getCatalogQueryKey(this.buildCatalogActiveQuery(loadAll, queryDate, fromDate));
+	}
 
 	private prepareCatalogDesktopQuery(queryFingerprint: string): void {
 		if (queryFingerprint === this.catalogDesktopQueryFingerprint) { this.initialCatalogQueryPending = true; return; }
@@ -3769,7 +4411,6 @@ export class KnomoView extends ItemView {
 		this.catalogDesktopQueryRun += 1;
 		this.catalogDesktopCountRun += 1;
 		this.catalogCursor = null;
-		this.catalogHistoryExpansionPending = false;
 		if (this.viewStateController.search.result === null) this.catalogDesktopTotalCount = null;
 		this.cardFlowError = null;
 		this.filteredMemosCache = null;
@@ -3793,16 +4434,24 @@ export class KnomoView extends ItemView {
 			&& searchVersion === this.viewStateController.search.version;
 	}
 
-	private prepareCatalogResultAcceptance(): (consume?: boolean) => void {
+	private hasBlockingDailyFileChecks(isOutsideRecent?: (path: string) => boolean): boolean {
+		if (!this.confirmedDailyFileChecks?.size) return false;
+		if (!isOutsideRecent) return true;
+		return [...this.confirmedDailyFileChecks.keys()].some(path => !isOutsideRecent(path));
+	}
+
+	private prepareCatalogResultAcceptance(): (consume?: boolean, isOutsideRecent?: (path: string) => boolean) => void {
 		const generation = this.dailyFileValidationGeneration ?? 0;
-		return (consume = true) => {
-			if (generation !== (this.dailyFileValidationGeneration ?? 0) || this.confirmedDailyFileChecks?.size || this.anchorWrites?.isAnchorWritePending()) {
+		return (consume = true, isOutsideRecent) => {
+			if (generation !== (this.dailyFileValidationGeneration ?? 0) || this.hasBlockingDailyFileChecks(isOutsideRecent) || this.anchorWrites?.isAnchorWritePending()) {
 				throw new CatalogDiscoveryInvalidatedError();
 			}
 			// 所有页均已校验，整轮结果接纳后才消费外部覆盖记录。
 			if (consume) {
 				if (this.externallyInvalidatedDailyRevisions?.size) this.discardRevokedFeatureMembers();
-				this.externallyInvalidatedDailyRevisions?.clear();
+				for (const path of this.externallyInvalidatedDailyRevisions?.keys() ?? []) {
+					if (!isOutsideRecent?.(path)) this.externallyInvalidatedDailyRevisions?.delete(path);
+				}
 				this.readonlyMemoPresentation = undefined;
 			}
 		};
@@ -3821,30 +4470,31 @@ export class KnomoView extends ItemView {
 		this.timeBuoyViewController?.applyMemoChanges(changes);
 	}
 
-	private async queryCatalogFeature(request: CatalogFeatureQuery, signal?: AbortSignal): Promise<CatalogMemoPage> {
+	private async queryCatalogFeature(request: CatalogFeatureQuery, signal?: AbortSignal, isOutsideRecent?: (path: string) => boolean): Promise<CatalogMemoPage> {
 		const generation = this.dailyFileValidationGeneration ?? 0;
-		if (this.confirmedDailyFileChecks?.size || this.anchorWrites?.isAnchorWritePending()) throw new CatalogDiscoveryInvalidatedError();
-		const revisions = [...this.externallyInvalidatedDailyRevisions ?? []];
+		if (this.hasBlockingDailyFileChecks(isOutsideRecent) || this.anchorWrites?.isAnchorWritePending()) throw new CatalogDiscoveryInvalidatedError();
+		const revisions = [...this.externallyInvalidatedDailyRevisions ?? []].filter(([path]) => !isOutsideRecent?.(path));
 		const service = this.getCatalogReadService();
 		const page = await service.query(request, signal);
+		if (isOutsideRecent && page.items.some(item => isOutsideRecent(item.sourcePath))) throw new CatalogDiscoveryInvalidatedError();
 		// 已知磁盘覆盖不能重新接纳旧 Catalog 的可操作绑定，等当前源分区被索引后再交接。
-		for (const [path, revision] of revisions) {
+		for (const [path, source] of revisions) {
 			const indexed = await service.getFileSourceRevision(path, page.catalogRevision, signal);
 			signal?.throwIfAborted();
-			if (indexed !== revision || this.externallyInvalidatedDailyRevisions?.get(path) !== revision
-				|| page.items.some(item => item.sourcePath === path && item.observationHandle.sourceRevision !== revision)) {
+			if (indexed !== source.revision || this.externallyInvalidatedDailyRevisions?.get(path) !== source
+				|| page.items.some(item => item.sourcePath === path && item.observationHandle.sourceRevision !== source.revision)) {
 				throw new CatalogDiscoveryInvalidatedError();
 			}
 		}
-		if (generation !== (this.dailyFileValidationGeneration ?? 0) || this.confirmedDailyFileChecks?.size
+		if (generation !== (this.dailyFileValidationGeneration ?? 0) || this.hasBlockingDailyFileChecks(isOutsideRecent)
 			|| this.anchorWrites?.isAnchorWritePending()) throw new CatalogDiscoveryInvalidatedError();
 		return page;
 	}
 
 	private async assertExternalDailyFilesIndexed(): Promise<void> {
 		const generation = this.dailyFileValidationGeneration;
-		for (const [path, revision] of this.externallyInvalidatedDailyRevisions ?? []) {
-			if (await this.catalogReadService.getFileSourceRevision(path) !== revision) throw new CatalogDiscoveryInvalidatedError();
+		for (const [path, source] of this.externallyInvalidatedDailyRevisions ?? []) {
+			if (await this.catalogReadService.getFileSourceRevision(path) !== source.revision) throw new CatalogDiscoveryInvalidatedError();
 		}
 		if (generation !== this.dailyFileValidationGeneration || this.confirmedDailyFileChecks?.size) throw new CatalogDiscoveryInvalidatedError();
 	}
@@ -3872,16 +4522,20 @@ export class KnomoView extends ItemView {
 		if (page.readState === "storage_unavailable") throw new Error(t("empty.cardFlowFailed"));
 	}
 
-	private beginCatalogDesktopQuery(): AbortController {
-		this.cancelCatalogDesktopQuery();
+	private beginCatalogDesktopQuery(cancelToday = true): AbortController {
+		this.cancelCatalogDesktopQuery(cancelToday);
 		this.initialCatalogQueryPending = true;
 		const controller = new AbortController();
 		this.catalogDesktopQueryController = controller;
 		return controller;
 	}
 
-	private cancelCatalogDesktopQuery(): void {
+	private cancelCatalogDesktopQuery(cancelToday = true): void {
 		this.initialCatalogQueryPending = false;
+		if (cancelToday) {
+			this.catalogTodayRequest?.abort();
+			this.catalogTodayRequest = undefined;
+		}
 		if (this.catalogDesktopQueryController != null) {
 			this.catalogDesktopQueryController.abort();
 			this.catalogLoadingNextPage = false;
@@ -3892,84 +4546,7 @@ export class KnomoView extends ItemView {
 	}
 
 	private async loadInitialMobileMemos(): Promise<void> {
-		let loadAll = false;
-		const queryDate = new Date();
-		let queryFingerprint = this.getCatalogQueryFingerprint(loadAll, queryDate);
-		this.prepareCatalogDesktopQuery(queryFingerprint);
-		const controller = this.beginCatalogDesktopQuery();
-		const queryRun = ++this.catalogDesktopQueryRun;
-		const sourceGeneration = this.memoSourceGeneration;
-		const searchVersion = this.viewStateController.search.version;
-		const coverageKey = catalogCoverageKey(this.catalogCoverage);
-		try {
-			const load = await this.loadCatalogMemos(loadAll, controller.signal, queryDate);
-			controller.signal.throwIfAborted();
-			if (
-				!this.isCatalogQueryRunCurrent(queryRun, sourceGeneration, searchVersion)
-				|| !this.isCatalogQueryCurrent(queryFingerprint, loadAll)
-				|| this.cardFlowEl === null
-				|| !this.cardFlowEl.isConnected
-			) {
-				return;
-			}
-			if (load.fullHistoryLoaded) {
-				loadAll = true;
-				queryFingerprint = this.getCatalogQueryFingerprint(true, queryDate);
-				this.catalogDesktopQueryFingerprint = queryFingerprint;
-			}
-			if (coverageKey !== catalogCoverageKey(this.catalogCoverage) && catalogCoverageKey(load.coverage) !== catalogCoverageKey(this.catalogCoverage)) throw new CatalogDiscoveryInvalidatedError();
-			this.applyCatalogMemoLoad(load);
-			// 两端使用相同的首批提交条件，不将构建中的空结果或子集视为已加载。
-			if (this.shouldWaitForInitialCatalogLoad(load)) {
-				this.memos = [];
-				this.cardFlowError = null;
-				this.filteredMemosCache = null;
-				this.renderUiState();
-				return;
-			}
-			this.catalogHistoryExpansionPending = !load.fullHistoryLoaded && this.isDefaultListState();
-			this.memos = load.memos;
-			this.beyondTodayContext = this.activeNav === "review" ? createBeyondTodayContext(queryDate) : null;
-			this.commitDesktopSearchResult(this.buildCatalogActiveQuery(loadAll, queryDate), load.catalogRevision, catalogCoverageKey(load.coverage), queryDate);
-			this.hasCommittedCatalogDesktopQuery = true;
-			this.cardFlowError = null;
-			this.pageRefreshError = null;
-			this.syncPageFeedback();
-			this.filteredMemosCache = null;
-			this.retainMemoCardPreviews();
-			this.resetVisibleMemos();
-			this.renderUiState();
-		} catch (error) {
-			if (controller.signal.aborted || error instanceof CatalogQueryCancelledError
-				|| error instanceof CatalogDiscoveryInvalidatedError || error instanceof TimeBuoyIndexPendingError) {
-				if (!this.trashViewClosed && this.isCatalogQueryRunCurrent(queryRun, sourceGeneration, searchVersion)) {
-					this.initialCatalogQueryPending = false;
-					this.clearLoadingIndicators("cards");
-					if (!this.hasCommittedCatalogDesktopQuery && !this.hasConfirmedMemoPresentation) this.renderUiState();
-				}
-				return;
-			}
-			if (
-				!this.isCatalogQueryRunCurrent(queryRun, sourceGeneration, searchVersion)
-				|| !this.isCatalogQueryCurrent(queryFingerprint, false)
-				|| this.cardFlowEl === null
-				|| !this.cardFlowEl.isConnected
-			) {
-				return;
-			}
-			const message = formatServiceError(error, t("empty.cardFlowFailed"));
-			if (!this.confirmedDailyMemos?.pending && this.memos.length === 0) {
-				this.retainMemoCardPreviews();
-				this.cardFlowError = message;
-			}
-			if (!this.cardFlowError) this.reportViewRefreshFailure(error, "initial-query");
-			this.renderUiState();
-		} finally {
-			if (this.catalogDesktopQueryController === controller) {
-				this.catalogDesktopQueryController = null;
-				this.initialCatalogQueryPending = false;
-			}
-		}
+		await this.runMemoLoad(this.getCatalogQueryFingerprint(true), () => this.reloadMemos(true));
 	}
 
 	private renderUiState(options: RenderUiStateOptions = {}): void {
@@ -4275,6 +4852,8 @@ export class KnomoView extends ItemView {
 		focusInput?: boolean;
 		changeIntent?: CardFlowChangeIntent;
 	} = {}): void {
+		if (!this.mobileSearchPageOpen) this.mobileSearchOpeningFavoriteSort = this.getMainFavoriteSort();
+		this.mobileMenuController?.close("favorite-sort");
 		this.recordStatsCountsController?.clear();
 		if (this.activeNav === "things" || this.activeNav === "favorites") {
 			this.mobileSearchController.searchQuery = this.searchQuery;
@@ -4293,10 +4872,20 @@ export class KnomoView extends ItemView {
 	}
 
 	private closeMobileSearchPage(): void {
+		this.mobileMenuController?.close("favorite-sort");
 		this.mobileSearchController.closePage();
 	}
 
 	private async restoreCardFlowAfterMobileSearch(): Promise<void> {
+		const changedSort = this.mobileSearchOpeningFavoriteSort !== this.getMainFavoriteSort();
+		this.mobileSearchOpeningFavoriteSort = undefined;
+		if (changedSort && this.getMainFavoriteSort() !== undefined) {
+			this.favoriteWindow = undefined;
+			this.cancelCardFlowScrollRestore();
+			this.resetVisibleMemos();
+			this.renderCardFlow(null, "view-scope-change");
+			this.restoreCardFlowScrollTop(0);
+		}
 		// 仍读取当前查询并更新 occurrence；未变化的显示沿用增量比较，不强制重建卡片。
 		await this.reloadMemos(false, false, true);
 	}
@@ -4338,7 +4927,7 @@ export class KnomoView extends ItemView {
 			this.scheduleTagIndexWarmup();
 			if (this.app.workspace.getActiveViewOfType(KnomoView) === this) this.recoverMobileViewFocus();
 			this.handleLocalDateChange();
-			if (this.libraryTagFacets === null) this.renderTags();
+			if (this.getPublishedLibraryIndexes() === null) this.renderTags();
 			if (this.mobileSearchController.isOpen) this.mobileSearchController.renderResults("content-change", true, true);
 		};
 		win.addEventListener("resize", measure);
@@ -4398,6 +4987,7 @@ export class KnomoView extends ItemView {
 		const previousLayout = this.currentLayout;
 		this.currentLayout = resolveLayout(Platform.isMobile, this.containerEl.getBoundingClientRect().width, previousLayout);
 		if (previousLayout === this.currentLayout) return;
+		this.closeDesktopFavoriteSort?.();
 		const active = this.containerEl.ownerDocument.activeElement;
 		const searchFocused = active === this.desktopSearchInputEl || active === this.compactInlineSearchInputEl || active === this.compactSearchInputEl;
 		const selection = searchFocused && active ? { start: (active as HTMLInputElement).selectionStart, end: (active as HTMLInputElement).selectionEnd } : null;
@@ -4410,6 +5000,10 @@ export class KnomoView extends ItemView {
 		this.closeTimeBuoyPicker(false);
 		this.closeCardMenu();
 		this.syncRootState();
+		if (this.currentLayout === "desktop-wide") {
+			this.renderStats();
+			this.renderTags();
+		}
 		if (searchFocused && active) {
 			const input = this.currentLayout === "desktop-wide" ? this.desktopSearchInputEl : this.compactInlineSearchInputEl;
 			// 保留尚未经过查询 debounce 的输入，不触发新的 Catalog 查询。
@@ -4427,7 +5021,9 @@ export class KnomoView extends ItemView {
 	}
 
 	private renderStats(): void {
-		const stats = this.librarySummary;
+		if (!this.statsEls?.length || !this.isSidebarPresentationVisible()) return;
+		const stats = this.getPublishedLibraryIndexes()?.summary ?? null;
+		const waiting = stats === null && !this.libraryIndexError && this.getSidebarCatalogBlocker() === null;
 		const metrics: [string, string][] = [
 			[stats === null ? "—" : String(stats.memoCount), t("stats.notes")],
 			[stats === null ? "—" : String(stats.tagCount), t("stats.tags")],
@@ -4435,54 +5031,73 @@ export class KnomoView extends ItemView {
 				stats !== null && stats.imageCount > 0 ? t("stats.images") : t("stats.words")],
 		];
 		for (const statsEl of this.statsEls) {
-			statsEl.toggleClass("is-loading", stats === null);
-			statsEl.removeClass("is-updating");
-			statsEl.toggleClass("knomo-sidebar-stats-updating", stats !== null && this.libraryIndexesUpdating);
-			if (stats === null || this.libraryIndexesUpdating) statsEl.setAttr("aria-busy", "true");
-			else statsEl.removeAttribute("aria-busy");
-			renderSidebarStats(statsEl, metrics, stats !== null && this.libraryIndexesUpdating);
+			statsEl.toggleClass("is-loading", waiting);
+			if (waiting && !statsEl.hasAttribute("aria-busy")) statsEl.setAttr("aria-busy", "true");
+			else if (!waiting) statsEl.removeAttribute("aria-busy");
+			renderSidebarStats(statsEl, metrics);
 		}
+	}
+
+	private isSidebarPresentationVisible(): boolean {
+		return !this.trashViewClosed && !this.isSidebarViewHidden() && (!this.isDrawerLayout() || this.mobileDrawerOpen);
+	}
+
+	private isSidebarViewHidden(): boolean {
+		if (this.presentationVisibilityReady) return this.isPresentationHidden();
+		const container = this.containerEl;
+		return container?.doc !== undefined && (container.doc.visibilityState === "hidden" || !container.isShown());
+	}
+
+	private getSidebarCatalogBlocker() {
+		if (this.libraryIndexScope == null || !this.getDailyNotesStatus().enabled) {
+			return [{ type: "summary" as const, text: t("service.dailyNotesDisabled") }];
+		}
+		const coverage = this.catalogCoverage;
+		const status = coverage != null && this.catalogReadService
+			? this.catalogReadService.getDefaultFeedWaitStatus(coverage) : this.catalogStatus;
+		return hasCatalogReadBlocker(status, coverage) ? getCatalogReadStatusHeaders({ status, coverage }) : null;
 	}
 
 	private renderPublishedSidebarTags(): void {
 		// 等待回调与订阅帧可能先后到达，同一快照只补绘一次。
-		if (this.rootEl === null || this.trashViewClosed
+		if (this.rootEl === null || !this.isSidebarPresentationVisible()
 			|| (this.isDrawerLayout() ? !this.mobileDrawerOpen : this.desktopSidebarStateController.getSnapshot().collapsed)
 			|| this.renderedTagRevision === this.vaultTagIndex.getSnapshot().revision) return;
 		this.renderTags();
 	}
 
 	private renderTags(): void {
-		if (Platform.isMobile && !this.mobileDrawerOpen) {
-			this.clearLoadingIndicators("tags");
-			return;
-		}
+		if (!this.allTagsEl || !this.isSidebarPresentationVisible()) return;
 		if (!Platform.isMobile && this.vaultTagIndex.getSnapshot().status === "idle") {
 			void this.vaultTagIndex.ensureReady().catch((error: unknown) => {
 				if (!this.trashViewClosed) console.error("[Knomo] Sidebar tag index could not be loaded", error);
 			});
 		}
-		if (this.allTagsEl === null) return;
 		const snapshot = this.vaultTagIndex.getSnapshot();
 		this.renderedTagRevision = snapshot.revision;
-		const blocked = !this.getDailyNotesStatus().enabled || hasCatalogReadBlocker(this.catalogStatus, this.catalogCoverage);
-		const visible = this.libraryTagFacets === null && !this.libraryIndexError && !blocked
-			? this.revealLoadingAfterDelay("tags", `tags:${this.memoSourceGeneration}`, () => this.renderTags()) : false;
-		if (this.libraryTagFacets !== null || this.libraryIndexError || blocked) this.clearLoadingIndicators("tags");
-		const key = JSON.stringify([this.libraryTagFacets, snapshot.revision, this.activeTagKey,
-			[...this.expandedTagGroups], this.libraryIndexesUpdating, this.libraryIndexError, blocked, visible,
-			blocked ? this.catalogStatus : null, getKnomoLocale()]);
+		const facets = this.getPublishedLibraryIndexes()?.facets;
+		const blocker = facets === undefined ? this.getSidebarCatalogBlocker() : null;
+		const waiting = facets === undefined && !this.libraryIndexError && blocker === null;
+		const visible = waiting && this.revealLoadingAfterDelay("tags", `tags:${this.libraryIndexRun}`, () => this.renderTags());
+		if (!waiting) this.clearLoadingIndicators("tags");
+		if (facets !== undefined && (this.sidebarTagContent?.facets !== facets || this.sidebarTagContent.revision !== snapshot.revision)) {
+			const tags = collectTagsFromCounts(
+				new Map(facets.map(facet => [facet.key, facet.count])), snapshot.displayByKey,
+				new Map(facets.map(facet => [facet.key, facet.label])),
+			);
+			this.sidebarTagContent = { facets, revision: snapshot.revision, tags, key: JSON.stringify(tags) };
+		}
+		const content = facets === undefined ? null : this.sidebarTagContent;
+		const key = JSON.stringify([this.activeTagKey, [...this.expandedTagGroups], this.libraryIndexError, blocker, visible, getKnomoLocale()]);
 		const previous = this.sidebarTagRender;
-		if (previous?.container === this.allTagsEl && previous.key === key
+		if (previous?.container === this.allTagsEl && previous.key === key && previous.contentKey === content?.key
 			&& previous.firstChild === this.allTagsEl.firstChild) return;
-		if (this.libraryTagFacets === null) {
-			if (this.libraryIndexError || blocked) this.allTagsEl.removeAttribute("aria-busy");
+		if (content == null) {
+			if (!waiting) this.allTagsEl.removeAttribute("aria-busy");
 			else this.allTagsEl.setAttr("aria-busy", "true");
-			this.allTagsEl?.empty();
-			if (blocked) {
-				if (!this.getDailyNotesStatus().enabled) this.allTagsEl.createDiv({ cls: "knomo-muted-text", text: t("service.dailyNotesDisabled") });
-				else renderKnomoCardFlowHeaders(this.allTagsEl, getCatalogReadStatusHeaders({ status: this.catalogStatus, coverage: this.catalogCoverage }));
-			} else if (this.libraryIndexError) this.renderTagIndexFailure();
+			this.allTagsEl.empty();
+			if (blocker !== null) renderKnomoCardFlowHeaders(this.allTagsEl, blocker);
+			else if (this.libraryIndexError) this.renderTagIndexFailure();
 			else if (visible) {
 				const skeleton = this.allTagsEl.createDiv({ cls: "knomo-tag-loading", attr: { role: "status", "aria-live": "polite", "aria-label": t("loading.label") } });
 				for (let index = 0; index < 3; index++) skeleton.createDiv({ cls: "knomo-loading-line is-short", attr: { "aria-hidden": "true" } });
@@ -4490,14 +5105,8 @@ export class KnomoView extends ItemView {
 			this.sidebarTagRender = { container: this.allTagsEl, key, firstChild: this.allTagsEl.firstChild };
 			return;
 		}
-		if (this.libraryIndexesUpdating) this.allTagsEl?.setAttr("aria-busy", "true");
-		else this.allTagsEl?.removeAttribute("aria-busy");
-		const displayTags = new Map(snapshot.displayByKey);
-		const allTags = collectTagsFromCounts(
-			new Map(this.libraryTagFacets.map((facet) => [facet.key, facet.count])),
-			displayTags,
-			new Map(this.libraryTagFacets.map((facet) => [facet.key, facet.label])),
-		);
+		this.allTagsEl.removeAttribute("aria-busy");
+		const allTags = content.tags;
 		if (this.activeTagKey !== null) {
 			const activeTag = allTags.find((tag) => tag.key === this.activeTagKey);
 			if (activeTag !== undefined) {
@@ -4510,7 +5119,7 @@ export class KnomoView extends ItemView {
 			emptyText: t("tags.empty"),
 		});
 		if (this.libraryIndexError) this.renderTagIndexFailure();
-		this.sidebarTagRender = { container: this.allTagsEl, key, firstChild: this.allTagsEl.firstChild };
+		this.sidebarTagRender = { container: this.allTagsEl, key, contentKey: content.key, firstChild: this.allTagsEl.firstChild };
 	}
 
 	private renderTagIndexFailure(): void {
@@ -4614,6 +5223,7 @@ export class KnomoView extends ItemView {
 			searchQuery: this.searchQuery,
 			searchDateFilter: this.searchDateFilter,
 			recordStatsSearchFilter: this.recordStatsSearchFilter,
+			favoriteSort: this.getMainFavoriteSort(),
 		});
 	}
 
@@ -4625,6 +5235,7 @@ export class KnomoView extends ItemView {
 			searchQuery: this.searchQuery,
 			searchDateFilter: this.searchDateFilter,
 			recordStatsSearchFilter: this.recordStatsSearchFilter,
+			favoriteSort: this.getMainFavoriteSort(),
 		});
 	}
 
@@ -4640,7 +5251,7 @@ export class KnomoView extends ItemView {
 		const lifecycleKey = this.getCardFlowDecorationLifecycleKey();
 		const presentationChanged = this.recentLifecycleKey !== "" && this.recentLifecycleKey !== lifecycleKey;
 		this.recentLifecycleKey = lifecycleKey;
-		if (presentationChanged) {
+		if (presentationChanged && this.getMainFavoriteSort() === undefined) {
 			this.clearMobileCardBatchContinuation();
 			this.renderGeneration += 1;
 			this.forceRebuildCardFlow(changeIntent);
@@ -4673,7 +5284,6 @@ export class KnomoView extends ItemView {
 			this.renderEmptyCardFlow(presentation);
 			return;
 		}
-		this.clearLoadingIndicators("cards");
 		this.syncCardFlowPresentation(presentation, preserveCardMemoId);
 	}
 
@@ -5037,7 +5647,10 @@ export class KnomoView extends ItemView {
 			this.renderEmptyCardFlow(presentation);
 			return;
 		}
-		this.clearLoadingIndicators("cards");
+		if (presentation.loading && changeIntent === "content-change") {
+			this.syncCardFlowPresentation(presentation, null);
+			return;
+		}
 		const generation = this.renderGeneration + 1;
 		this.renderGeneration = generation;
 		const seedPlaceholder = createMemoRenderPlaceholders(this.getDirectCardElements(this.cardFlowEl).flatMap(card => {
@@ -5057,6 +5670,7 @@ export class KnomoView extends ItemView {
 		this.renderedCardMemos.clear();
 		this.cardFlowCoordinator.setPendingScrollRestore({ generation, scrollTop, visibleCount: initialBatchSize, anchor });
 		this.renderCardFlowPresentation(presentation, generation, initialBatchSize, seedPlaceholder);
+		this.syncCardFlowLoading(this.cardFlowEl, presentation.loading);
 	}
 
 	private deferMobileCardFlowRender(
@@ -5082,15 +5696,17 @@ export class KnomoView extends ItemView {
 
 	private handleFavoritesChanged(refresh: boolean, paths?: readonly string[]): void {
 		if (this.trashViewClosed) return;
+		if (this.favoriteWindow && this.favoriteWindow.identity !== this.favoriteService?.identity) {
+			this.cancelFavoriteRequest();
+			this.favoriteWindow = undefined;
+		}
+		if (refresh) this.favoriteQueryError = false;
 		const desktopSelection = this.desktopFavoriteSelection;
 		if (desktopSelection) {
 			const current = this.getMemoFavoriteState(desktopSelection.memo);
 			if (!desktopSelection.card.isConnected || current?.favoriteId !== desktopSelection.state.favoriteId
+				|| current?.selection !== desktopSelection.state.selection
 				|| current?.disabled !== desktopSelection.state.disabled) this.closeCardMenu();
-		}
-		if (this.mobileMenuController?.kind === "card" && this.activeMenuMemoId !== null) {
-			const openMenuMemo = this.findMemoById(this.activeMenuMemoId, this.mobileSearchPageOpen ? "mobile-search" : undefined);
-			if (!openMenuMemo || this.getMemoFavoriteState(openMenuMemo)?.disabled) this.closeCardMenu();
 		}
 		this.queueFavoriteRefresh(refresh, paths);
 	}
@@ -5112,7 +5728,7 @@ export class KnomoView extends ItemView {
 			this.favoriteRefresh = undefined;
 			if (this.trashViewClosed) return;
 			this.syncFavoriteCards(next.paths);
-			if (!next.refreshList || (this.activeNav !== "favorites" && this.activeNav !== "record-stats")) return;
+			if (!next.refreshList) return;
 			if (this.isPresentationHidden()) { this.pendingViewRefresh ??= false; return; }
 			if (this.mobileSearchPageOpen && this.getMobileSearchCollection() === "favorites") {
 				void this.mobileSearchController.refreshAppliedResults();
@@ -5122,61 +5738,63 @@ export class KnomoView extends ItemView {
 				if (this.isRecordStatsPageVisible()) this.renderRecordStatsPage(true);
 				return;
 			}
-			this.renderCardFlow();
-			void this.loadFavorites();
+			if (this.activeNav === "favorites") {
+				this.renderCardFlow();
+				void this.loadFavorites();
+			}
 		});
 		this.favoriteRefresh = next;
 	}
 
 	private syncFavoriteCards(paths?: ReadonlySet<string>): void {
-		const sync = (card: HTMLElement, memo: MemoRecord | null | undefined, inCollection: boolean) => {
+		if (!this.favoriteService) return;
+		const sync = (card: HTMLElement, memo: MemoRecord | null | undefined) => {
 			if (!memo?.catalog || (paths && !paths.has(memo.dailyRef.path))) return;
 			this.favoriteService?.checkVisible(memo.dailyRef.path);
-			this.syncFavoriteCard(card, memo, inCollection);
+			syncMemoCardFavorite(card, this.getMemoFavoriteState(memo));
 		};
-		const inCollection = this.activeNav === "favorites";
 		for (const card of this.cardFlowEl?.findAll(".knomo-card") ?? []) {
 			const key = card.getAttr("data-memo-render-key");
-			if (key) sync(card, this.renderedCardMemos.get(key), inCollection);
+			if (key) sync(card, this.renderedCardMemos.get(key));
 		}
-		this.mobileSearchController?.forEachRenderedCard((card, memo) => sync(card, memo, this.getMobileSearchCollection() === "favorites"));
+		this.mobileSearchController?.forEachRenderedCard(sync);
 		for (const card of this.relationsPage?.el?.findAll(".knomo-card") ?? []) {
 			const id = card.getAttr("data-memo-id");
-			if (id) sync(card, this.relationsPage?.findMemo(id), false);
+			if (id) sync(card, this.relationsPage?.findMemo(id));
 		}
-	}
-
-	private syncFavoriteCard(card: HTMLElement, memo: MemoRecord, inCollection: boolean): void {
-		if (!this.favoriteService) return;
-		const state = this.getMemoFavoriteState(memo);
-		// 已接纳的旧结果可供阅读。绑定未确认时，原节点暂停交互。
-		const marker = "data-knomo-favorite-pending";
-		if (inCollection && !state?.favoriteId) {
-			if (!card.hasAttribute("inert")) {
-				card.setAttribute(marker, "");
-				card.setAttribute("inert", "");
-			}
-			return;
-		}
-		if (card.hasAttribute(marker)) {
-			card.removeAttribute(marker);
-			card.removeAttribute("inert");
-		}
-		syncMemoCardFavorite(card, state);
 	}
 
 	private getCurrentFavoriteWindow() {
 		const current = this.favoriteWindow;
-		return current?.key === this.getCatalogQueryFingerprint(true) ? current : undefined;
+		return this.favoriteService?.isCurrent?.() !== false && current?.identity === this.favoriteService?.identity
+			&& current?.key === this.getFavoriteWindowKey() ? current : undefined;
+	}
+
+	private getFavoriteWindowKey(filter = this.buildCatalogActiveQuery(true)): string {
+		return JSON.stringify([getCatalogQueryKey(filter), this.getMainFavoriteSort() ?? "stats"]);
 	}
 
 	private getVisibleFavorites(): MemoRecord[] {
-		return this.hasFavoriteStoreError() ? [] : this.getCurrentFavoriteWindow()?.memos ?? [];
+		const window = this.getCurrentFavoriteWindow();
+		return !window ? [] : this.hasCurrentFavoriteWindow() ? window.memos : window.memos.filter(memo => this.canReadFavorite(memo));
 	}
 
-	private hasFavoriteStoreError(): boolean {
-		const status = this.favoriteService?.status;
-		return status === "error" || status === "conflict";
+	private hasCurrentFavoriteWindow(): boolean {
+		const window = this.getCurrentFavoriteWindow();
+		return this.favoriteService?.status === "ready" && !!window && window.version === this.favoriteService.revision && !window.waiting
+			&& !this.favoriteQueryError;
+	}
+
+	private canReadFavorite(memo: MemoRecord): boolean {
+		return !!memo.catalog && !this.isDailyMemoRevoked(memo)
+			&& this.favoriteService?.canRead?.(memo.catalog.observationHandle, memo.catalog.favorite?.favoriteId) !== false;
+	}
+
+	private confirmFavoriteMemo(before: MemoRecord, after: MemoRecord): MemoRecord | undefined {
+		const favorite = before.catalog?.favorite;
+		if (!favorite || !after.catalog) return undefined;
+		const current = this.favoriteService?.getConfirmedTime(after.catalog.observationHandle, favorite.favoriteId);
+		return current?.starredAt === favorite.starredAt ? { ...after, catalog: { ...after.catalog, favorite: current } } : undefined;
 	}
 
 	private cancelFavoriteRequest(): void {
@@ -5190,17 +5808,20 @@ export class KnomoView extends ItemView {
 	private async loadFavorites(append = false, retries = 2): Promise<boolean> {
 		const service = this.favoriteService;
 		if (!service || this.activeNav !== "favorites" || this.trashViewClosed || this.isPresentationHidden() || this.mobileSearchPageOpen) return false;
-		if (service.status === "loading") {
+		if (service.isCurrent?.() === false || service.status !== "ready") {
 			this.cancelFavoriteRequest();
 			return true;
 		}
 		const today = new Date();
 		const filter = this.buildCatalogActiveQuery(true, today);
-		const key = getCatalogQueryKey(filter), version = service.revision;
+		const key = this.getFavoriteWindowKey(filter), version = service.revision, identity = service.identity;
+		const sort = this.getMainFavoriteSort();
 		const session = this.viewStateController.search;
 		const draftVersion = session.version;
 		const previous = this.getCurrentFavoriteWindow();
-		if (append && (!previous?.cursor || previous.version !== version || previous.waiting || this.favoriteRequest)) return false;
+		const continuation = getFavoriteRefreshContinuation(previous?.continuation, key, service);
+		const extend = append && !continuation;
+		if (append && (this.favoriteRequest || (extend && (!previous?.cursor || !this.hasCurrentFavoriteWindow())))) return false;
 		const pending = this.favoriteRequest;
 		if (!append && pending && !pending.append && pending.key === key && pending.version === version
 			&& pending.draftVersion === draftVersion) return true;
@@ -5209,27 +5830,38 @@ export class KnomoView extends ItemView {
 		const request = this.favoriteRequest = { controller, key, version, append, draftVersion };
 		const acceptSource = this.prepareCatalogResultAcceptance();
 		const current = () => !controller.signal.aborted && !this.trashViewClosed && this.activeNav === "favorites"
-			&& !this.mobileSearchPageOpen && key === this.getCatalogQueryFingerprint(true) && version === service.revision && draftVersion === session.version;
+			&& !this.mobileSearchPageOpen && key === this.getFavoriteWindowKey() && service.isCurrent?.() !== false
+			&& version === service.revision && identity === service.identity && draftVersion === session.version;
 		session.beginRequest();
-		this.favoriteQueryError = false;
 		try {
-			let cursor = append ? previous?.cursor : null;
-			const memos = append ? [...previous!.memos] : [];
-			const pageBudget = append ? 1 : Math.max(1, previous?.pagesRead ?? 1);
+			let cursor = continuation?.cursor ?? (extend ? previous?.cursor : null);
+			const memos = [...(extend ? previous!.memos : continuation?.memos ?? [])];
+			const pageBudget = append || continuation ? 1 : Math.max(1, previous?.pagesRead ?? 1);
 			const target = Math.max(1, previous?.memos.length ?? 0);
 			let pages = 0;
 			let page: CatalogMemoPage;
 			do {
-				page = await queryFavorites(this.catalogReadService, service, { ...filter, limit: CATALOG_PAGE_SIZE, cursor }, controller.signal);
+				page = await queryFavorites(this.catalogReadService, service, { ...filter, limit: CATALOG_PAGE_SIZE, cursor }, controller.signal, sort);
 				if (!current() || !page.favoriteProgress) return false;
+				if (page.readState === "storage_unavailable" && page.favoriteProgress.persisted) throw new Error("Favorites query storage unavailable.");
 				if (page.invalidated) throw new CatalogDiscoveryInvalidatedError();
 				memos.push(...page.items.map(toCatalogMemoView));
 				cursor = page.nextCursor;
 				pages++;
 			} while (cursor && pages < pageBudget && memos.length < target);
-			if (!append && previous?.memos.length && page.favoriteProgress.waiting > 0) {
+			if (!extend && previous?.memos.length && page.favoriteProgress.waiting > 0) {
 				// 索引和 Daily 尚未对齐时，部分结果不能把已读窗口缩短。
-				this.favoriteWindow = { ...previous, waiting: page.favoriteProgress };
+				this.favoriteQueryError = false;
+				this.favoriteWindow = { ...previous, waiting: page.favoriteProgress, continuation: undefined };
+				return true;
+			}
+			const pagesRead = (extend ? previous!.pagesRead : continuation?.pagesRead ?? 0) + pages;
+			if (!extend && sort && previous && cursor?.favorites && memos.length < target
+				&& hasReadableFavoritesOutsideWindow(previous.memos, memos, memo => this.canReadFavorite(memo))) {
+				// 本轮游标只接续新结果，已读窗口保留原时间和标题。
+				this.favoriteQueryError = false;
+				this.favoriteWindow = { ...previous, cursor: null, waiting: page.favoriteProgress,
+					continuation: { key, cursor, memos, pagesRead } };
 				return true;
 			}
 			if (this.externallyInvalidatedDailyRevisions?.size) {
@@ -5239,15 +5871,17 @@ export class KnomoView extends ItemView {
 				this.pageRefreshError = null;
 				this.syncPageFeedback();
 			} else acceptSource(false);
-			this.favoriteWindow = { key, version, memos, cursor, progress: page.favoriteProgress,
-				pagesRead: (append ? previous!.pagesRead : 0) + pages, count: append ? previous?.count : undefined };
+			this.favoriteQueryError = false;
+			this.favoriteWindow = { key, version, identity, memos, cursor, progress: page.favoriteProgress,
+				pagesRead, count: extend ? previous?.count : undefined,
+				timeContext: sort ? createFavoriteTimeContext() : undefined };
 			this.commitDesktopSearchResult(filter, page.catalogRevision, catalogCoverageKey(page.coverage), today);
-			if (!append && cursor && !page.favoriteProgress.waiting && !page.favoriteProgress.missing) {
+			if (!extend && cursor && !page.favoriteProgress.waiting && !page.favoriteProgress.missing) {
 				const controller = new AbortController();
 				const count: { value: number | null; request?: AbortController } = { value: null, request: controller };
 				this.favoriteWindow.count = count;
 				void countFavorites(this.catalogReadService, service, filter, page, controller.signal).then(value => {
-					if (!controller.signal.aborted) count.value = value;
+					if (!controller.signal.aborted && current()) count.value = value;
 				}).catch(error => {
 					if (!controller.signal.aborted && !(error instanceof CatalogDiscoveryInvalidatedError)) logContinuationFailure("view", "favorites-count", error);
 				}).finally(() => {
@@ -5257,11 +5891,13 @@ export class KnomoView extends ItemView {
 			}
 			return true;
 		} catch (error) {
-			if (current() && error instanceof CatalogDiscoveryInvalidatedError && retries > 0) {
+			const stillCurrent = current();
+			if (stillCurrent && continuation && previous?.continuation === continuation) previous.continuation = undefined;
+			if (stillCurrent && error instanceof CatalogDiscoveryInvalidatedError && retries > 0) {
 				this.favoriteRequest = undefined;
 				return this.loadFavorites(false, retries - 1);
 			}
-			if (current() && !(error instanceof CatalogDiscoveryInvalidatedError) && !(error instanceof CatalogQueryCancelledError)) {
+			if (stillCurrent && !(error instanceof CatalogDiscoveryInvalidatedError) && !(error instanceof CatalogQueryCancelledError)) {
 				this.favoriteQueryError = true;
 				logContinuationFailure("view", "favorites-query", error);
 			}
@@ -5278,42 +5914,50 @@ export class KnomoView extends ItemView {
 	private getFavoritePresentation(): CardFlowPresentation {
 		const window = this.getCurrentFavoriteWindow();
 		const memos = this.getVisibleFavorites();
-		const progress = window?.waiting ?? (window?.version === this.favoriteService?.revision ? window?.progress : undefined);
-		const status = this.favoriteService?.status ?? "loading";
-		const feedback = getFavoriteFeedback(status === "ready" && this.favoriteQueryError ? "error" : status,
-			progress, memos.length > 0, !!window?.cursor);
+		const continuation = window?.continuation && getFavoriteRefreshContinuation(window.continuation, window.key, this.favoriteService);
+		const progress = window?.continuation && !continuation ? undefined
+			: window?.waiting ?? (window?.version === this.favoriteService?.revision ? window?.progress : undefined);
+		const feedback = getFavoriteFeedback(this.favoriteService, progress, memos.length > 0,
+			!!(window?.cursor || continuation), this.favoriteQueryError);
 		const count = this.getFavoriteResultCount();
 		const pending = !!feedback?.loading || (progress !== undefined && window?.count?.request !== undefined && !this.favoriteQueryError);
 		const copy = getRegularFilterCopy({
 			...this.viewStateController.getSearchSourceContext(),
 			searchQuery: this.searchQuery, searchDateFilter: this.searchDateFilter,
-		}, count, pending, window ? this.viewStateController.search.result : null, this.canApplySearchDateAction());
+		}, count, pending, window ? this.viewStateController.search.result : null, this.canApplySearchDateAction(),
+			this.getMainFavoriteSort() === "starred");
 		const headers: CardFlowHeader[] = copy ? [{ type: "result-summary", summary: copy.summary }] : [];
-		if (memos.length === 0 && feedback) return { type: "empty", ...feedback, headers };
-		if (feedback && !feedback.loading) headers.push({ type: "summary", text: `${feedback.title} ${feedback.description}`.trim(), feedback: true });
+		if (memos.length === 0 && feedback) return { type: "empty", title: feedback.title, description: feedback.description,
+			loading: feedback.loading, headers };
+		if (feedback && !feedback.loading) {
+			headers.push({ type: "summary", text: `${feedback.title} ${feedback.description}`.trim(), feedback: true });
+		}
 		return { type: "items", mode: "memo", headers, memos };
 	}
 
 	private getFavoriteResultCount(): number | null {
 		const window = this.getCurrentFavoriteWindow();
 		const accepted = window?.progress;
-		return !this.hasFavoriteStoreError() && !this.favoriteQueryError && !window?.waiting
-			&& window?.version === this.favoriteService?.revision && accepted && !accepted.missing && !accepted.waiting
+		return window && this.hasCurrentFavoriteWindow() && accepted && !accepted.missing && !accepted.waiting
 			? window.cursor ? window.count?.value ?? null : accepted.matched : null;
 	}
 
 	private getCurrentCardFlowPresentation(): CardFlowPresentation {
 		if (this.activeNav === "favorites") return this.getFavoritePresentation();
 		// 焦点和可见性检查也会重绘；首批结果未确认时不能按空数组显示空库。
+		const defaultFeed = this.isDefaultListState();
 		if (["all", "things", "review"].includes(this.activeNav)
-			&& !this.hasCommittedCatalogDesktopQuery && !this.hasVisibleConfirmedMemoPresentation() && this.cardFlowError === null) {
+			&& (!this.hasCommittedCatalogDesktopQuery || (defaultFeed && this.catalogDefaultWaiting))
+			&& (defaultFeed || !this.hasVisibleConfirmedMemoPresentation()) && this.cardFlowError === null) {
 			if (!this.getDailyNotesStatus().enabled) return { type: "empty", title: t("service.dailyNotesDisabled"), description: "" };
 			const headers = getCatalogReadStatusHeaders({ status: this.catalogStatus, coverage: this.catalogCoverage });
-			if (hasCatalogReadBlocker(this.catalogStatus, this.catalogCoverage)) return { type: "items", memos: [], mode: "memo", headers };
-			if (!this.initialCatalogQueryPending && this.catalogReadState !== "history_building") return { type: "items", memos: [], mode: "memo", headers };
-			return {
-				type: "empty", title: "", description: "", loading: true, headers,
-			};
+			const loading = !hasCatalogReadBlocker(this.catalogStatus, this.catalogCoverage)
+				&& (this.initialCatalogQueryPending || this.catalogReadState === "history_building");
+			const confirmed = defaultFeed && this.hasConfirmedMemoPresentation ? this.getFilteredMemos() : [];
+			const today = defaultFeed && (this.catalogTodayTimeBuoys || this.confirmedTodayTimeBuoys?.length) ? this.getTodayTimeBuoyItems() : [];
+			const memos = mergeTodayTimeBuoyFeed(confirmed, today);
+			if (memos.length > 0 || !loading) return { type: "items", memos, mode: "memo", headers, loading };
+			return { type: "empty", title: "", description: "", loading, headers };
 		}
 		const randomSnapshot = this.randomReunionController.getSnapshot();
 		// 普通列表的读取错误不能遮住随机批次自己的结果与错误。
@@ -5324,10 +5968,7 @@ export class KnomoView extends ItemView {
 			&& this.activeNav !== "trash"
 			&& this.activeNav !== "shuffleDay";
 		const todayItems = this.getTodayTimeBuoyItems();
-		const memos = shouldLoadListMemos
-			? mergeTodayTimeBuoyFeed(this.catalogTodayTimeBuoys?.todayCursor != null && this.shouldShowTodayTimeBuoys()
-				? [] : this.getFilteredMemos(), todayItems)
-			: [];
+		const memos = shouldLoadListMemos ? mergeTodayTimeBuoyFeed(this.getFilteredMemos(), todayItems) : [];
 		const matchedTotalCount = this.getCatalogPresentationTotalCount();
 		const countPending = this.catalogDesktopCountController != null || this.catalogDesktopQueryController != null;
 		let presentation = getCardFlowPresentation({
@@ -5374,7 +6015,9 @@ export class KnomoView extends ItemView {
 			if (this.catalogStatus.relations?.complete === false && this.isReferrerQuery()
 				&& presentation.type === "empty") presentation = { type: "items", memos: [], mode: "memo", headers: [] };
 			if (headers.length === 0) return presentation;
-			if (presentation.type === "empty" && this.activeNav === "random" && !this.randomDayOpen) {
+			const keepHistoryStatus = (this.activeNav === "random" && !this.randomDayOpen)
+				|| (this.activeNav === "shuffleDay" && shuffleDaySnapshot.status === "waiting-for-catalog");
+			if (presentation.type === "empty" && keepHistoryStatus) {
 				return { ...presentation, headers: [...headers, ...(presentation.headers ?? [])] };
 			}
 			return presentation.type === "items"
@@ -5417,31 +6060,33 @@ export class KnomoView extends ItemView {
 
 	private prepareRecentTimeFlow(): void {
 		this.recentTimeFlowContext = this.getRecentTimeFlowContext();
+		this.favoriteRenderTimeContext = this.getCurrentFavoriteTimeContext();
 		this.recentLifecycleKey = this.getCardFlowDecorationLifecycleKey();
 		this.recentDecorations = new RecentTimeFlowDecorations(this.recentTimeFlowContext);
 		this.beyondTodayDecorations = new BeyondTodayDecorations(this.getBeyondTodayContext());
 	}
 
 	private getBeyondTodayContext(): BeyondTodayContext | null {
-		return this.activeNav === "review" ? this.beyondTodayContext ?? null : null;
+		return this.activeNav === "review" ? this.beyondTodayContext ?? null : this.getCurrentFavoriteTimeContext()?.calendar ?? null;
+	}
+
+	private getCurrentFavoriteTimeContext(): FavoriteTimeContext | undefined {
+		return this.getMainFavoriteSort() ? this.getCurrentFavoriteWindow()?.timeContext : undefined;
 	}
 
 	private getCardFlowDecorationLifecycleKey(): string {
 		const context = this.getRecentTimeFlowContext();
-		return JSON.stringify([context.enabled, context.enabled ? context.dates : [], this.getBeyondTodayContext(), getKnomoLocale()]);
+		return JSON.stringify([context.enabled, context.enabled ? context.dates : [], this.getBeyondTodayContext(), getKnomoLocale(),
+			this.getCurrentFavoriteTimeContext()?.key]);
 	}
 
 	private renderMemoDecoration(container: HTMLElement, memo: MemoRecord): HTMLElement | null {
 		if (this.isTopBeacon(memo)) return null;
-		const group = this.beyondTodayDecorations?.next(memo);
-		if (group) {
-			// 分组从属于视图标题；使用扁平同级标题，保留卡片复用与读屏阅读顺序。
-			return container.createDiv({
-				cls: "knomo-recent-flow-decoration knomo-recent-flow-history knomo-beyond-today-group",
-				text: t(`beyondToday.${group.period}`, { year: group.year }),
-				attr: { role: "heading", "aria-level": "2" },
-			});
-		}
+		const sort = this.getMainFavoriteSort();
+		const group = sort
+			? this.beyondTodayDecorations?.nextDate(getFavoriteTimePresentation(memo, sort, this.favoriteRenderTimeContext)?.date)
+			: this.beyondTodayDecorations?.next(memo);
+		if (group) return renderBeyondTodayGroup(container, group);
 		const decoration = this.recentDecorations.next(memo);
 		return decoration === null ? null : this.renderRecentDecoration(container, decoration);
 	}
@@ -5457,19 +6102,32 @@ export class KnomoView extends ItemView {
 		return header;
 	}
 
+	private getCurrentCatalogTodayTimeBuoys(): TodayTimeBuoySnapshot | undefined {
+		const snapshot = this.catalogTodayTimeBuoys;
+		if (snapshot?.todayValid && this.shouldShowTodayTimeBuoys()
+			&& (this.catalogTodayIsCurrent?.() !== false || this.getAcceptedDefaultHistoryWindow()?.paginationPause)
+			&& snapshot.todayDate === formatTimeBuoyDate(new Date()) && snapshot.todayRevision === this.catalogRevision) return snapshot;
+	}
+
 	private getTodayTimeBuoyItems() {
 		if (!this.shouldShowTodayTimeBuoys()) {
 			return [];
 		}
-		const snapshot = this.catalogTodayTimeBuoys;
-		const items = snapshot?.todayValid
-			&& snapshot.todayDate === formatTimeBuoyDate(new Date())
-			&& snapshot.todayRevision === this.catalogRevision ? snapshot.today : [];
+		const paused = this.getPausedTodayTimeBuoys();
+		if (paused) return paused;
+		const snapshot = this.getCurrentCatalogTodayTimeBuoys();
+		const items = snapshot?.today ?? [];
 		const confirmed = buildTimeBuoyTabItems([...(this.confirmedTodayTimeBuoys ?? []).map(item => item.memo)], "today", formatTimeBuoyDate(new Date()));
 		const combined = [...new Map([...items, ...confirmed].map(item => [item.memo.id, item])).values()];
 		return this.confirmedDailyMemos?.pending ? this.projectTodayTimeBuoys({ ...snapshot,
 			today: combined, todayDate: formatTimeBuoyDate(new Date()), todayRevision: this.catalogRevision,
 			todayValid: snapshot?.todayValid ?? false, todayError: snapshot?.todayError ?? null }).today : combined;
+	}
+
+	private getPausedTodayTimeBuoys(): TimeBuoyTabItem[] | undefined {
+		const window = this.getAcceptedDefaultHistoryWindow();
+		const page = window?.paginationPause ? window.todayPage : undefined;
+		return page?.hasMore && page.date === formatTimeBuoyDate(new Date()) ? page.items : undefined;
 	}
 
 	private projectTodayTimeBuoys(snapshot: TodayTimeBuoySnapshot, inserted: readonly MemoRecord[] = []): TodayTimeBuoySnapshot {
@@ -5524,6 +6182,23 @@ export class KnomoView extends ItemView {
 		this.renderHistoryLoadMore();
 	}
 
+	private syncCardFlowLoading(container: HTMLElement, loading?: boolean): void {
+		this.pendingCardFlowKey = null;
+		const previous = container.querySelector<HTMLElement>(":scope > .knomo-loading-placeholder");
+		if (loading) {
+			const visible = this.revealLoadingAfterDelay("cards", `${this.memoSourceGeneration}:${this.getCardFlowViewStateKey()}`, () => this.renderCardFlow());
+			if (previous && !!previous.querySelector(".knomo-loading-skeleton") === visible) {
+				if (previous !== container.lastElementChild) container.append(previous);
+			} else {
+				previous?.remove();
+				renderKnomoLoadingPlaceholder(container, visible);
+			}
+		} else {
+			previous?.remove();
+			this.clearLoadingIndicators("cards");
+		}
+	}
+
 	private syncCardFlowPresentation(
 		presentation: Extract<CardFlowPresentation, { type: "items" }>,
 		preserveCardMemoId: string | null,
@@ -5565,6 +6240,7 @@ export class KnomoView extends ItemView {
 		this.cardFlowCoordinator.removeSentinel();
 		const headers = this.renderCardFlowHeaders(cardFlow, presentation.headers);
 		for (const child of Array.from(cardFlow.children)) {
+			if (presentation.loading && child.classList.contains("knomo-loading-placeholder")) continue;
 			if (child.instanceOf(HTMLElement) && !child.hasClass("knomo-card") && !headers.includes(child)) {
 				for (const card of child.findAll(".knomo-card")) this.removeCardImageTargets(card);
 				child.remove();
@@ -5572,12 +6248,14 @@ export class KnomoView extends ItemView {
 		}
 		const renderedCards: HTMLElement[] = [];
 		const syncTimeBuoy = presentation.mode === "memo" && this.isDefaultListState();
-		const inFavorites = !!this.favoriteService && this.activeNav === "favorites";
+		const syncFavorites = this.favoriteService && this.activeNav === "favorites";
 
 		for (const [index, memo] of visibleMemos.entries()) {
 			const renderKey = getMemoRenderKey(memo);
 			const existingCard = existingCards.get(renderKey) ?? null;
 			const previousMemo = this.renderedCardMemos.get(renderKey) ?? null;
+			const topBeacon = this.isTopBeacon(memo);
+			const favoriteTime = getFavoriteTimePresentation(memo, this.getMainFavoriteSort(), this.favoriteRenderTimeContext);
 			let card: HTMLElement;
 			if (existingCard !== null && (this.beaconPlaceholder?.memo.id === memo.id || this.getReadonlyMemoPresentation()?.cards.has(memo.id)
 				|| this.isRandomReunionMemoPending(memo) || this.isDailyMemoRevoked(memo))) {
@@ -5586,14 +6264,16 @@ export class KnomoView extends ItemView {
 				existingCard !== null
 				&& !existingCard.hasAttribute("data-knomo-readonly-transition")
 				&& !existingCard.hasAttribute("data-beacon-placeholder")
-				&& existingCard.hasAttribute("data-beacon-top") === this.isTopBeacon(memo)
-				&& (presentation.mode !== "memo" || existingCard.getAttr("data-time-presentation") === JSON.stringify(getRecentMemoPresentation(memo, this.recentTimeFlowContext).time))
+				&& existingCard.hasAttribute("data-beacon-top") === topBeacon
+				&& (presentation.mode !== "memo" || favoriteTime || existingCard.getAttr("data-time-presentation") === JSON.stringify(
+					topBeacon ? { mode: "full" } : getRecentMemoPresentation(memo, this.recentTimeFlowContext).time))
 				&& (
 					preserveCardMemoId === memo.id
 					|| this.canReuseRenderedMemo(previousMemo, memo)
 				)
 			) {
 				card = existingCard;
+				if (favoriteTime) syncMemoCardFavoriteTime(card, memo, favoriteTime);
 				if (syncTimeBuoy) syncMemoCardTimeBuoy(card, this.getVisibleMemoTimeBuoy(memo));
 				if (card.hasAttribute("data-beacon-top")) this.syncBeaconMotion(card);
 				const content = card.querySelector<HTMLElement>(".knomo-card-content") ?? card.querySelector<HTMLElement>(".knomo-card-body");
@@ -5606,7 +6286,7 @@ export class KnomoView extends ItemView {
 				if (presentation.mode === "memo") seedPlaceholder(memo, card);
 			}
 			if (this.isDailyMemoRevoked(memo)) card = this.keepReadonlyCard(card);
-			if (inFavorites) this.syncFavoriteCard(card, memo, true);
+			if (syncFavorites) syncMemoCardFavorite(card, this.getMemoFavoriteState(memo));
 			this.renderedCardMemos.set(renderKey, memo);
 			renderedCards.push(card);
 		}
@@ -5634,6 +6314,7 @@ export class KnomoView extends ItemView {
 			cardFlow.prepend(intro);
 		}
 		this.cardFlowCoordinator.syncBatch(presentation.memos, presentation.mode, visibleMemos.length);
+		this.syncCardFlowLoading(cardFlow, presentation.loading);
 		this.renderCardFlowSentinelIfNeeded();
 		this.renderHistoryLoadMore();
 		this.syncCardMenuState();
@@ -5757,7 +6438,6 @@ export class KnomoView extends ItemView {
 		initialBatchSize = this.getInitialCardBatchSize(),
 		seedPlaceholder?: (memo: MemoRecord, card: HTMLElement) => void,
 	): void {
-		if (!(presentation.type === "empty" && presentation.loading)) this.clearLoadingIndicators("cards");
 		if (presentation.type === "empty") {
 			this.renderEmptyCardFlow(presentation);
 			this.restorePendingCardFlowScrollTop(generation);
@@ -5774,7 +6454,12 @@ export class KnomoView extends ItemView {
 	private renderCardFlowHeaders(container: HTMLElement, headers: CardFlowHeader[]): HTMLElement[] {
 		this.cardFlowFeedback ??= { key: "", context: "" };
 		this.cardFlowFeedback.context = headers.some(header => header.type === "summary" && header.feedback) ? this.getPageFeedbackContext() : "";
-		const elements = syncKnomoCardFlowHeaders(container, headers, this.getPageFeedbackContext(), this.cardFlowFeedback);
+		const sort = this.getMainFavoriteSort();
+		const rendered = syncKnomoCardFlowHeaders(container, sort ? headers.filter(header => header.type !== "result-summary") : headers,
+			this.getPageFeedbackContext(), this.cardFlowFeedback);
+		const sortSummary = headers.find(header => header.type === "result-summary")?.summary ?? null;
+		const toolbar = syncFavoriteSortSummary(container, sort, sortSummary, button => this.openFavoriteSortMenu(button, false));
+		const elements = toolbar ? [toolbar, ...rendered] : [...rendered];
 		const previous = container.querySelector<HTMLElement>(".knomo-beacon-status");
 		const snapshot = this.isDefaultListState() ? this.getBeaconRecovery() : undefined;
 		if (!snapshot) { previous?.remove(); return elements; }
@@ -5929,13 +6614,15 @@ export class KnomoView extends ItemView {
 		reusedImagesEl: HTMLElement | null = null,
 		timeBuoy?: MemoCardTimeBuoy,
 		handoff?: ReadyCardImageHandoff,
+		favoriteTime?: FavoriteTimePresentation,
 	): HTMLElement {
 		const snapshot = surface === "card-flow" ? this.getReadonlyMemoPresentation()?.cards.get(memo.id) : undefined;
 		if (snapshot) { container.appendChild(snapshot.card); return snapshot.card; }
 		if (surface === "card-flow" && this.beaconPlaceholder?.memo.id === memo.id) { container.appendChild(this.beaconPlaceholder.card); return this.beaconPlaceholder.card; }
-		const readonly = surface === "card-flow" && this.isRandomReunionMemoPending(memo);
+		const retainedOld = surface === "card-flow" && this.isDailyMemoRevoked(memo) && this.getAcceptedDefaultHistoryWindow() !== undefined;
+		const readonly = retainedOld || (surface === "card-flow" && this.isRandomReunionMemoPending(memo));
 		const effectiveTimeBuoy = timeBuoy ?? this.getVisibleMemoTimeBuoy(memo);
-		if (memo.catalog) this.favoriteService?.checkVisible(memo.dailyRef.path);
+		if (memo.catalog && !retainedOld) this.favoriteService?.checkVisible(memo.dailyRef.path);
 		const card = renderKnomoMemoCard(container, memo, {
 			generation,
 			renderIndex,
@@ -5943,6 +6630,8 @@ export class KnomoView extends ItemView {
 			randomCard,
 			timeBuoy: effectiveTimeBuoy,
 			favorite: this.getMemoFavoriteState(memo),
+			favoriteTime: favoriteTime ?? (surface === "card-flow"
+				? getFavoriteTimePresentation(memo, this.getMainFavoriteSort(), this.favoriteRenderTimeContext) : undefined),
 			beacon: this.isCurrentBeacon(memo) ? { selection: this.beaconService!.getSnapshot().selection, top: surface === "card-flow" && this.isTopBeacon(memo) } : undefined,
 			timePresentation: surface === "card-flow" && this.isDefaultListState() && !this.isTopBeacon(memo)
 				? getRecentMemoPresentation(memo, this.recentTimeFlowContext).time : { mode: "full" },
@@ -5965,8 +6654,6 @@ export class KnomoView extends ItemView {
 			reusedImagesEl,
 		});
 		if (readonly) return makeReadonlyMemoCard(card);
-		const inFavorites = surface === "mobile-search" ? this.getMobileSearchCollection() === "favorites" : this.activeNav === "favorites";
-		if (surface !== "relations" && inFavorites) this.syncFavoriteCard(card, memo, true);
 		if (card.hasAttribute("data-beacon-top")) this.syncBeaconMotion(card);
 		const content = card.find(".knomo-card-content") ?? card.find(".knomo-card-body");
 		if (content && (reusedBodyEl !== null || !card.find(".knomo-card-content"))) this.memoMarkdownRenderer.refreshSearchHits(memo, content, surface);
@@ -6434,7 +7121,7 @@ export class KnomoView extends ItemView {
 			const expectedAction = selection?.state.favoriteId ? "unstar" : "star";
 			if (selection?.card.isConnected && !selection.state.disabled && action === expectedAction && memoId === this.activeMenuMemoId
 				&& sourceEl?.closest(".knomo-card") === selection.card) {
-				await this.handleMemoAction(action, selection.memo, focusVisible, undefined, selection.state.favoriteId);
+				await this.handleMemoAction(action, selection.memo, focusVisible, undefined, selection.state.favoriteId, selection.state.selection);
 			}
 			return;
 		}
@@ -6608,6 +7295,7 @@ export class KnomoView extends ItemView {
 		if (type === "things" || type === "favorites") {
 			const source = this.getRecordStatsCountSource();
 			if (!selected || source === null) return;
+			if (type === "favorites" && this.favoriteService?.isCurrent?.() === false) return;
 			const revision = this.favoriteService?.status === "ready" ? this.favoriteService.revision : undefined;
 			count = this.recordStatsCountsController?.getCount(type, source, selected, revision);
 		}
@@ -6758,20 +7446,26 @@ export class KnomoView extends ItemView {
 		throw new Error("The current memo source changed; refresh and retry.");
 	}
 
-	private async handleMemoAction(action: MemoAction, memo: MemoRecord, focusVisible = true, beaconSelection?: number, favoriteId?: string): Promise<void> {
+	private async handleMemoAction(action: MemoAction, memo: MemoRecord, focusVisible = true, beaconSelection?: number, favoriteId?: string,
+		favoriteSelection?: FavoriteSelection): Promise<void> {
 		this.closeCardMenu();
 		if (action === "star" || action === "unstar") {
 			if (memo.status !== "active" || !memo.catalog || !this.favoriteService) return;
 			const handle = memo.catalog.observationHandle;
 			try {
-				if (action === "star") await this.favoriteService.star(handle);
-				else if (favoriteId) await this.favoriteService.unstar(handle, favoriteId);
+				if (!favoriteSelection) throw new FavoriteUnavailableError("Favorites file unavailable.");
+				if (action === "star") await this.favoriteService.star(handle, favoriteSelection);
+				else if (favoriteId) await this.favoriteService.unstar(handle, favoriteId, favoriteSelection);
 			} catch (error) {
-				const stale = error instanceof FavoriteSelectionChangedError || error instanceof MarkdownMutationStaleError
-					|| error instanceof DailyAnchorChangedError || error instanceof DailyAnchorSourceUnlocatedError;
-				const unconfirmed = action === "star" ? "favorite.starUnconfirmed" : "favorite.unstarUnconfirmed";
-				new Notice(t(error instanceof DailyAnchorNotSavedError ? "favorite.saveDailyFirst"
-					: stale ? "favorite.selectionChanged" : unconfirmed));
+				if (this.trashViewClosed) return;
+				if (error instanceof DailyAnchorNotSavedError) { new Notice(t("favorite.saveDailyFirst")); return; }
+				if (error instanceof FavoriteSelectionChangedError || error instanceof MarkdownMutationStaleError
+					|| error instanceof DailyAnchorChangedError || error instanceof DailyAnchorSourceUnlocatedError) {
+					new Notice(t("favorite.selectionChanged"));
+					return;
+				}
+				new Notice(t(error instanceof FavoriteUnavailableError ? "favorite.fileUnavailable"
+					: action === "star" ? "favorite.starUnconfirmed" : "favorite.unstarUnconfirmed"));
 			}
 			return;
 		}
@@ -6895,7 +7589,8 @@ export class KnomoView extends ItemView {
 					this.randomReunionController.removeMemo(memo.id);
 					this.shuffleDayController.removeMemo(memo.id);
 					this.randomDayController?.removeMemo(memo.id);
-					await this.reloadMemos(false, false, true);
+					if (this.isRegularMemoList()) await this.refresh();
+					else await this.reloadMemos(false, false, true);
 				} catch (error) { this.reportViewRefreshFailure(error, "delete-refresh"); }
 				return;
 			}
@@ -7058,6 +7753,7 @@ export class KnomoView extends ItemView {
 		this.syncManualRefreshButtonState();
 		try {
 			if (this.activeNav === "trash") {
+				void this.refreshCatalogLibraryIndexes();
 				await this.trashMemoController.loadTrashMemos(true);
 				if (this.trashViewClosed) return;
 				if (this.trashMemoController.getSnapshot().trashError === null) {
@@ -7116,67 +7812,71 @@ export class KnomoView extends ItemView {
 		this.renderFilteredListState(true, this.getCardFlowChangeIntent(previousViewStateKey));
 	}
 
-	private getLibraryIndexContextKey(): string {
-		return JSON.stringify([this.libraryIndexRun, this.catalogRevision, catalogCoverageKey(this.catalogCoverage)]);
+	updateSidebarDailyScope(scope: string | null): void {
+		if (scope === this.libraryIndexScope) return;
+		this.libraryIndexScope = scope;
+		this.libraryIndexRun += 1;
+		this.libraryIndexRequest = null;
+		this.libraryIndexPending = scope !== null;
+		this.libraryIndexError = false;
+		if (scope !== null && this.libraryIndexSnapshot?.scope !== scope) {
+			this.libraryIndexSnapshot = null;
+			this.sidebarTagContent = null;
+		}
+		this.renderStats();
+		this.renderTags();
 	}
 
-	private refreshCatalogLibraryIndexes(): Promise<void> {
-		if (this.trashViewClosed) return Promise.resolve();
-		this.libraryIndexRequestedKey = this.getLibraryIndexContextKey();
-		if (this.isPresentationHidden()) return Promise.resolve();
+	private getPublishedLibraryIndexes(): NonNullable<CatalogLibraryIndexesResult["value"]> | null {
+		const snapshot = this.libraryIndexSnapshot;
+		return snapshot && snapshot.scope === this.libraryIndexScope ? snapshot.value : null;
+	}
+
+	private ensureLibraryIndexesRequested(): void {
+		if (this.libraryIndexPending || (!this.libraryIndexRequest && (this.getPublishedLibraryIndexes() === null || this.libraryIndexError))) {
+			void this.refreshCatalogLibraryIndexes();
+		}
+	}
+
+	refreshCatalogLibraryIndexes(): Promise<void> {
+		if (this.trashViewClosed || this.libraryIndexScope == null) return Promise.resolve();
+		this.libraryIndexPending = true;
+		if (this.isSidebarViewHidden()) return Promise.resolve();
 		if (this.libraryIndexRequest != null) return this.libraryIndexRequest;
-		const operation = this.refreshCatalogLibraryIndexesUntilCurrent().finally(() => {
+		const operation = this.refreshCatalogLibraryIndexesUntilCurrent(this.libraryIndexScope).finally(() => {
 			if (this.libraryIndexRequest !== operation) return;
 			this.libraryIndexRequest = null;
-			if (this.libraryIndexRequestedKey != null && !this.trashViewClosed && !this.isPresentationHidden()) return this.refreshCatalogLibraryIndexes();
+			if (this.libraryIndexPending && !this.isSidebarViewHidden()) return this.refreshCatalogLibraryIndexes();
 		});
 		this.libraryIndexRequest = operation;
 		return operation;
 	}
 
-	private async refreshCatalogLibraryIndexesUntilCurrent(): Promise<void> {
-		while (this.libraryIndexRequestedKey != null && !this.trashViewClosed) {
-			if (this.isPresentationHidden()) return;
-			const key = this.libraryIndexRequestedKey;
-			this.libraryIndexRequestedKey = null;
-			this.libraryIndexError = false;
-			if (this.librarySummary === null || this.libraryTagFacets === null) {
-				this.renderStats();
-				this.renderTags();
-			}
-			let committed = false;
+	private async refreshCatalogLibraryIndexesUntilCurrent(scope: string): Promise<void> {
+		while (this.libraryIndexPending && !this.trashViewClosed && !this.isSidebarViewHidden()) {
+			const run = this.libraryIndexRun;
+			const canRead = () => run === this.libraryIndexRun && !this.trashViewClosed && !this.isSidebarViewHidden();
+			this.libraryIndexPending = false;
+			let result: CatalogLibraryIndexesResult | null = null;
+			let failed = false;
 			try {
-				const result = await this.getCatalogReadService().getLibraryIndexes();
-				if (!this.trashViewClosed && key === this.getLibraryIndexContextKey()) {
-					if (result.complete && !result.invalidated && result.value !== null
-						&& result.catalogRevision === this.catalogRevision
-						&& catalogCoverageKey(result.coverage) === catalogCoverageKey(this.catalogCoverage)) {
-						this.librarySummary = result.value.summary;
-						this.libraryTagFacets = result.value.facets;
-						this.libraryIndexRevision = result.catalogRevision;
-						this.libraryIndexCoverageKey = catalogCoverageKey(result.coverage);
-						committed = true;
-					} else {
-						this.libraryIndexRevision = -1;
-						this.libraryIndexError = ["degraded", "retrying", "read-only"].includes(result.lifecycle.state);
-					}
-				}
+				result = await this.getCatalogReadService().getLibraryIndexes(canRead);
 			} catch {
-				if (key === this.getLibraryIndexContextKey() && !this.trashViewClosed) {
-					this.libraryIndexRevision = -1;
-					this.libraryIndexError = true;
-				}
-			} finally {
-				if (key === this.getLibraryIndexContextKey() && !this.trashViewClosed) {
-					if (committed || this.libraryIndexError || (this.catalogCoverage !== null && isCompleteCatalogCoverage(this.catalogCoverage))) {
-						this.libraryIndexesUpdating = false;
-					}
-					this.renderStats();
-					this.renderTags();
-				}
+				failed = true;
 			}
-			// 同上下文来访者共享刚完成的请求；只补一次最新上下文的需求。
-			if (this.libraryIndexRequestedKey === key) this.libraryIndexRequestedKey = null;
+			// 交给当前批次的收尾重新读取，旧回调不得消费范围或可见性变化后的需求。
+			if (run !== this.libraryIndexRun || this.trashViewClosed) return;
+			if (this.isSidebarViewHidden()) { this.libraryIndexPending = true; return; }
+			if (result?.complete && !result.invalidated && result.value && isCompleteCatalogCoverage(result.coverage)) {
+				if (result.value === this.libraryIndexSnapshot?.value && !this.libraryIndexError) continue;
+				this.libraryIndexSnapshot = { scope, revision: result.catalogRevision, value: result.value };
+				this.libraryIndexError = false;
+			} else if (failed && !this.libraryIndexPending) {
+				this.libraryIndexError = true;
+			} else if (this.getPublishedLibraryIndexes() !== null) continue;
+			this.renderStats();
+			this.renderTags();
+			// 同一次读取期间的通知合并为一次查验，列表版本可能尚未更新。
 		}
 	}
 
@@ -7264,6 +7964,8 @@ export class KnomoView extends ItemView {
 		this.relationsPage?.close(false);
 		this.rememberHistoryBrowsePosition(nav);
 		if (nav !== this.activeNav) {
+			this.closeDesktopFavoriteSort?.();
+			this.mobileMenuController?.close("favorite-sort");
 			this.cancelFavoriteRequest();
 			const scopedSearch = this.activeNav === "things" || this.activeNav === "favorites";
 			if (this.mobileSearchController?.isOpen) {
@@ -8683,7 +9385,7 @@ export class KnomoView extends ItemView {
 	}
 
 	private scheduleSourceRefreshFeedback(): void {
-		if (!this.pageFeedbackEl) return;
+		if (!this.pageFeedbackEl || this.isDefaultListState()) return;
 		const win = this.pageFeedbackEl.win, context = this.getPageFeedbackContext();
 		if (this.sourceFeedbackTimer?.context === context) return;
 		if (this.sourceFeedbackTimer) this.sourceFeedbackTimer.win.clearTimeout(this.sourceFeedbackTimer.id);
@@ -8694,6 +9396,26 @@ export class KnomoView extends ItemView {
 			}
 		}, 1500);
 		this.sourceFeedbackTimer = { win, id, context };
+	}
+
+	private syncCatalogStorageRestriction(): boolean {
+		const status = this.catalogReadService?.getDefaultFeedWaitStatus?.(this.catalogCoverage ?? DEFAULT_CATALOG_COVERAGE);
+		if (status?.catalog !== "degraded") return false;
+		this.catalogStatus = { ...this.catalogStatus, ...status };
+		return true;
+	}
+
+	private reportDailySourceFailure(error: unknown): void {
+		this.reportViewRefreshFailure(error, "source-validation");
+		this.dailySourceFeedbackRun = this.pageFeedbackRun;
+	}
+
+	private clearRecoveredDailySourceFeedback(): void {
+		if (this.dailySourceFeedbackRun === undefined || this.dailySourceFeedbackRun !== this.pageFeedbackRun
+			|| [...(this.confirmedDailyFileChecks?.values() ?? [])].some(check => check.state !== "checking")) return;
+		this.dailySourceFeedbackRun = undefined;
+		this.pageRefreshError = null;
+		this.syncPageFeedback();
 	}
 
 	private syncPageFeedback(): void {
@@ -8797,7 +9519,8 @@ export class KnomoView extends ItemView {
 		const normalizedQuery = getCatalogQueryKey(filter);
 		const cache = this.filteredMemosCache;
 		if (cache?.memos === this.memos && cache.searchQuery === normalizedQuery) return cache.result;
-		const filteredMemos = this.confirmedDailyMemos?.merge(this.memos, filter) ?? filterCatalogMemos(this.memos, filter);
+		const matches = this.confirmedDailyMemos?.merge(this.memos, filter) ?? filterCatalogMemos(this.memos, filter);
+		const filteredMemos = this.catalogRecentPreview && this.isDefaultListState() ? matches.slice(0, CATALOG_PAGE_SIZE) : matches;
 		this.filteredMemosCache = {
 			memos: this.memos,
 			searchQuery: normalizedQuery,
@@ -8900,7 +9623,12 @@ export class KnomoView extends ItemView {
 			if (!button && this.rootEl?.contains(target)) button = target.closest<HTMLElement>("button[data-action='open-composer'], button[data-action='toggle-sidebar'], button[data-action='toggle-compact-search']");
 			if (!button && this.rootEl?.contains(target)) button = target.closest<HTMLElement>("button[data-action='random-day-back'], button[data-action='refresh-random-reunion'], button[data-action='retry-random-day']");
 			if (!button && this.rootEl?.contains(target) && canFocusSurface(this.rootEl)) button = target.closest<HTMLElement>(".knomo-referrer-preview, .knomo-relations-back");
-			if (!button && this.rootEl?.contains(target) && canFocusSurface(this.rootEl)) button = target.closest<HTMLElement>(".knomo-card-time[data-memo-time-open='daily']");
+			if (!button) {
+				const results = this.mobileSearchController?.results;
+				const owner = results?.contains(target) ? results : this.rootEl;
+				if (owner?.contains(target) && canFocusSurface(owner))
+					button = target.closest<HTMLElement>("[data-memo-time-open='daily'], .knomo-favorite-sort");
+			}
 			if (!button && this.relationsPage?.isOpen && this.mobileRecordStatsBackActionEl?.contains(target)
 				&& this.rootEl && canFocusSurface(this.rootEl)) button = this.mobileRecordStatsBackActionEl;
 			return button?.closest("[inert], [hidden], [aria-hidden='true'], :disabled, [aria-disabled='true']") ? null : button;
@@ -8941,7 +9669,9 @@ export class KnomoView extends ItemView {
 					menu.addItem(item => {
 						item.setSection(section).setTitle(createTitle(getMemoActionLabel(action), action === "edit" || action === "reference"))
 							.setIcon(MEMO_ACTION_ICONS[action]).setWarning(action === "delete")
-							.onClick(event => { const focusVisible = isKeyboardActivation(event); select(() => { void this.handleMemoAction(action, memo, focusVisible, beaconSelection, favorite?.favoriteId); }, focus); });
+							.onClick(event => { const focusVisible = isKeyboardActivation(event); select(() => {
+								void this.handleMemoAction(action, memo, focusVisible, beaconSelection, favorite?.favoriteId, favorite?.selection);
+							}, focus); });
 						if (favorite?.disabled && (action === "star" || action === "unstar")) item.setDisabled(true);
 					});
 				}
@@ -9044,12 +9774,9 @@ export class KnomoView extends ItemView {
 	private async ensureSidebarIndexes(): Promise<void> {
 		if (this.trashViewClosed) return;
 		// 打开动作负责首次绘制，不依赖已就绪索引再次发布通知。
+		this.renderStats();
 		this.renderTags();
-		if (this.libraryTagFacets === null || this.librarySummary === null
-			|| this.libraryIndexRevision !== this.catalogRevision
-			|| this.libraryIndexCoverageKey !== catalogCoverageKey(this.catalogCoverage)) {
-			void this.refreshCatalogLibraryIndexes();
-		}
+		this.ensureLibraryIndexesRequested();
 		// 桌面侧栏在普通首屏常驻，数量保持未知，直到共享回收站状态就绪。
 		if (Platform.isMobile) void this.trashMemoController.ensureLoaded();
 		try {
@@ -9325,11 +10052,23 @@ export class KnomoView extends ItemView {
 	}
 
 	private renderHistoryLoadMore(): void {
-		this.cardFlowEl?.querySelector(".knomo-history-load-more")?.remove();
-		if (this.cardFlowEl === null || !this.canLoadOlderMemoPeriods() || this.cardFlowCoordinator.remainingCount > 0) {
+		const previous = this.cardFlowEl?.querySelector(".knomo-history-load-more");
+		const pause = this.getAcceptedDefaultHistoryWindow()?.paginationPause;
+		if (pause?.label && previous?.getAttribute("data-action") === "load-more" && this.cardFlowCoordinator.remainingCount === 0) {
+			previous.setAttribute("aria-disabled", "true");
 			return;
 		}
-		const label = t(this.activeNav === "favorites" ? "list.loadMoreUnknown" : this.catalogTodayTimeBuoys?.todayCursor != null && this.shouldShowTodayTimeBuoys() ? "list.loadMoreUnknown" : "list.loadOlder");
+		previous?.remove();
+		if (this.cardFlowEl === null || this.cardFlowCoordinator.remainingCount > 0) return;
+		if (this.catalogRecentPreview && this.isDefaultListState()) {
+			if (!hasCatalogReadBlocker(this.catalogStatus, this.catalogCoverage)) {
+				this.cardFlowEl.createDiv({ cls: "knomo-history-load-more knomo-list-summary", text: t("list.historyBuilding"), attr: { role: "status" } });
+			}
+			return;
+		}
+		if (!this.canLoadOlderMemoPeriods()) return;
+		const label = t(pause?.label ?? (this.getMainFavoriteSort() && this.getVisibleFavorites().length === 0 ? "favorite.continueSearching"
+			: this.activeNav === "favorites" || this.getPageableTodayTimeBuoys() ? "list.loadMoreUnknown" : "list.loadOlder"));
 		this.cardFlowEl.createEl("button", {
 			cls: "knomo-load-more knomo-history-load-more",
 			text: label,
@@ -9337,6 +10076,7 @@ export class KnomoView extends ItemView {
 				type: "button",
 				"data-action": "load-more",
 				"aria-label": label,
+				...(pause ? { "aria-disabled": "true" } : {}),
 			},
 		});
 	}
@@ -9344,16 +10084,23 @@ export class KnomoView extends ItemView {
 	private canLoadOlderMemoPeriods(): boolean {
 		if (this.activeNav === "favorites") {
 			const window = this.getCurrentFavoriteWindow();
-			return this.favoriteService?.status === "ready" && window?.version === this.favoriteService.revision
-				&& !!window.cursor && !window.waiting && !this.favoriteRequest;
+			if (!window || this.favoriteRequest || this.favoriteQueryError) return false;
+			return !!getFavoriteRefreshContinuation(window.continuation, window.key, this.favoriteService)
+				|| (!!window.cursor && this.hasCurrentFavoriteWindow());
 		}
 		if (this.activeNav === "trash") return this.trashMemoController.hasMore();
-		return (this.catalogCursor !== null || this.catalogHistoryExpansionPending
-			|| (this.catalogTodayTimeBuoys?.todayCursor != null && this.shouldShowTodayTimeBuoys()))
+		const pause = this.getAcceptedDefaultHistoryWindow()?.paginationPause;
+		if (pause) return pause.label !== undefined;
+		return (this.hasOrdinaryCatalogPage() || this.getPageableTodayTimeBuoys() !== undefined)
 			&& this.activeNav !== "random"
 			&& this.activeNav !== "shuffleDay"
 			&& this.activeNav !== "time-buoy"
 			&& this.activeNav !== "record-stats";
+	}
+
+	private hasOrdinaryCatalogPage(): boolean {
+		return this.hasCommittedCatalogDesktopQuery && !this.catalogRecentPreview && this.catalogCursor != null
+			&& this.viewStateController.search.requestStatus !== "pending";
 	}
 
 	private async loadOlderMemoPeriods(): Promise<boolean> {
@@ -9497,8 +10244,8 @@ export class KnomoView extends ItemView {
 
 	private isDailyMemoRevoked(memo: MemoRecord): boolean {
 		const handle = memo.catalog?.observationHandle;
-		return !!handle && this.externallyInvalidatedDailyRevisions?.has(handle.sourcePath) === true
-			&& this.externallyInvalidatedDailyRevisions.get(handle.sourcePath) !== handle.sourceRevision;
+		const source = handle && this.externallyInvalidatedDailyRevisions?.get(handle.sourcePath);
+		return !!source && source.revision !== handle.sourceRevision;
 	}
 
 	private findDisplayedMemoById(memoId: string, surface?: CardRenderSurface): MemoRecord | null {
@@ -9514,17 +10261,15 @@ export class KnomoView extends ItemView {
 			const relationMemo = this.relationsPage.findMemo(memoId); if (relationMemo) return relationMemo;
 		}
 		if (surface === "mobile-search") {
-			const memo = this.mobileSearchController.getDisplayedMemos().find(item => item.id === memoId);
-			return memo && (this.getMobileSearchCollection() !== "favorites" || this.getMemoFavoriteState(memo)?.favoriteId) ? memo : null;
+			return this.mobileSearchController.getDisplayedMemos().find(item => item.id === memoId) ?? null;
 		}
 		if (this.randomDayOpen) return this.randomDayController.getSnapshot().memos.find(memo => memo.id === memoId) ?? null;
 		if (this.activeNav === "favorites") {
-			const memo = this.getVisibleFavorites().find(item => item.id === memoId);
-			return memo && this.getMemoFavoriteState(memo)?.favoriteId ? memo : null;
+			return this.getVisibleFavorites().find(item => item.id === memoId) ?? null;
 		}
 		return this.memos.find((memo) => memo.id === memoId)
 			?? (this.beaconService?.getSnapshot().memo?.id === memoId ? this.beaconService.getSnapshot().memo! : null)
-			?? this.catalogTodayTimeBuoys?.today.find((item) => item.memo.id === memoId)?.memo
+			?? this.getCurrentCatalogTodayTimeBuoys()?.today.find((item) => item.memo.id === memoId)?.memo
 			?? this.randomReunionController.getSnapshot().memos?.find((memo) => memo.id === memoId)
 			?? this.shuffleDayController.getSnapshot().memos.find((memo) => memo.id === memoId)
 			?? this.timeBuoyViewController.getMemos().find((memo) => memo.id === memoId)
@@ -9550,7 +10295,20 @@ export class KnomoView extends ItemView {
 		this.stopDateChangeWatcher();
 		this.startDateChangeWatcher();
 		if (this.isPresentationHidden()) return;
-		const nextDate = formatTimeBuoyDate(new Date());
+		const now = new Date();
+		const nextDate = formatTimeBuoyDate(now);
+		const favorite = this.getMainFavoriteSort() !== undefined;
+		if (this.mobileSearchPageOpen && this.getMobileFavoriteSort()) this.mobileSearchController.refreshFavoriteLocalDate();
+		if (favorite && !this.mobileSearchPageOpen) {
+			const window = this.getCurrentFavoriteWindow();
+			const key = this.favoriteRequest?.key ?? this.favoriteWindow?.key;
+			if (key !== undefined && key !== this.getFavoriteWindowKey()) {
+				void this.loadFavorites();
+			} else if (window && !this.favoriteRequest && this.hasCurrentFavoriteWindow()) {
+				const context = createFavoriteTimeContext(now);
+				if (window.timeContext?.key !== context.key) window.timeContext = context;
+			}
+		}
 		if (nextDate === this.lastKnownLocalDate) {
 			this.renderCardFlow();
 			return;
@@ -9563,8 +10321,9 @@ export class KnomoView extends ItemView {
 			void this.refresh();
 			return;
 		}
-		if (this.mobileSearchPageOpen) { void this.mobileSearchController.refreshAppliedResults(); }
-		else if (this.activeNav === "favorites" || this.activeNav === "review" || this.scopeFilter !== "all" || this.searchDateFilter !== null) {
+		if (this.mobileSearchPageOpen) {
+			if (!this.getMobileFavoriteSort()) void this.mobileSearchController.refreshAppliedResults();
+		} else if (!favorite && (this.activeNav === "favorites" || this.activeNav === "review" || this.scopeFilter !== "all" || this.searchDateFilter !== null)) {
 			void this.reloadCurrentCatalogQuery();
 		}
 		if (this.activeNav === "time-buoy") {

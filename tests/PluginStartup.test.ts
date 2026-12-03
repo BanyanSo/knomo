@@ -15,8 +15,12 @@ let Daily: typeof import("../src/services/DailyNotesProvider").DailyNotesProvide
 let Indexed: typeof import("../src/services/IndexedDbMemoCatalogStore").IndexedDbMemoCatalogStore;
 let Memory: typeof import("../src/services/MemoCatalogStore").InMemoryMemoCatalogStore;
 let Coordinator: typeof import("../src/services/CatalogIndexCoordinator").CatalogIndexCoordinator;
+let initializeCatalogCoordinator: InstanceType<typeof Coordinator>["initialize"];
 let Current: typeof import("../src/services/KnomoCurrentConfigService").KnomoCurrentConfigService;
 let Monthly: typeof import("../src/services/MonthlyProjectionCoordinator").MonthlyProjectionCoordinator;
+let initializeMonthly: InstanceType<typeof Monthly>["initialize"];
+let configureMonthly: InstanceType<typeof Monthly>["handleConfigurationChanged"];
+let startMonthly: InstanceType<typeof Monthly>["start"];
 let Bootstrap: typeof import("../src/services/KnomoStartupBootstrapService").KnomoStartupBootstrapService;
 
 before(async () => {
@@ -27,8 +31,12 @@ before(async () => {
 	({ IndexedDbMemoCatalogStore: Indexed } = await import("../src/services/IndexedDbMemoCatalogStore"));
 	({ InMemoryMemoCatalogStore: Memory } = await import("../src/services/MemoCatalogStore"));
 	({ CatalogIndexCoordinator: Coordinator } = await import("../src/services/CatalogIndexCoordinator"));
+	initializeCatalogCoordinator = Coordinator.prototype.initialize;
 	({ KnomoCurrentConfigService: Current } = await import("../src/services/KnomoCurrentConfigService"));
 	({ MonthlyProjectionCoordinator: Monthly } = await import("../src/services/MonthlyProjectionCoordinator"));
+	initializeMonthly = Monthly.prototype.initialize;
+	configureMonthly = Monthly.prototype.handleConfigurationChanged;
+	startMonthly = Monthly.prototype.start;
 	({ KnomoStartupBootstrapService: Bootstrap } = await import("../src/services/KnomoStartupBootstrapService"));
 });
 
@@ -136,7 +144,7 @@ for (const degraded of [false, true]) test(`首次生成灯标锚点后文件通
 	const h = harness(t, "ready", true);
 	const loading = h.plugin.onload(); h.release(); await loading;
 	t.after(() => h.monthly.resolve());
-	const { TFile } = await import("obsidian"), { DiaryMemoParser } = await import("../src/services/DiaryMemoParser");
+	const { TFile, TFolder } = await import("obsidian"), { DiaryMemoParser } = await import("../src/services/DiaryMemoParser");
 	const { parseBeaconReference } = await import("../src/utils/pluginData");
 	const file = Object.assign(new TFile(), { path: "Daily/2026-10-13.md", extension: "md", stat: { mtime: 1, size: 0 } });
 	let content = "- 09:00 before\n", indexUnavailable = false;
@@ -146,7 +154,8 @@ for (const degraded of [false, true]) test(`首次生成灯标锚点后文件通
 	const source = async () => ({ path: file.path, logicalDate: "2026-10-13", content,
 		...await parser.parse({ sourcePath: file.path, logicalDate: "2026-10-13", bytes: Buffer.from(content) }) });
 	Object.assign(h.plugin.app.workspace, { getActiveViewOfType: () => null });
-	Object.assign(h.plugin.app.vault, { getAbstractFileByPath: (path: string) => path === file.path ? file : null,
+	const dailyFolder = Object.assign(new TFolder(), { path: "Daily", children: [file] });
+	Object.assign(h.plugin.app.vault, { getAbstractFileByPath: (path: string) => path === file.path ? file : path === "Daily" ? dailyFolder : null,
 		read: async () => content, readBinary: async () => {
 			await beforeBinaryRead?.();
 			if (lateFileNotice) {
@@ -237,6 +246,7 @@ for (const degraded of [false, true]) test(`首次生成灯标锚点后文件通
 for (const mode of ["not-ready", "disabled", "settings-failed"] as const) {
 	test(`生产装配的 Monthly 事件在 ${mode} 时保留待协调状态，卸载后不再发布`, async t => {
 		const h = harness(t, mode === "disabled" ? "disabled" : "ready", true);
+		h.plugin.app.workspace.layoutReady = true;
 		const listeners = new Map<string, (...args: unknown[]) => void>();
 		const start = Monthly.prototype.start;
 		t.mock.method(Monthly.prototype, "start", function (this: InstanceType<typeof Monthly>, owner: import("obsidian").Component) {
@@ -399,8 +409,11 @@ function harness(t: TestContext, dailyState: "ready" | "disabled" | "unavailable
 			adapter: { read: async () => { throw new Error("Daily unavailable"); } },
 			getConfig: () => [], setConfig: async () => undefined },
 		metadataCache: { on: () => ({}) },
-		workspace: { containerEl: { win: { setTimeout, clearTimeout }, doc: { visibilityState: "visible", body: { removeClass() {}, findAll: () => [] } } },
-			on: () => ({}), getLeavesOfType: () => [], onLayoutReady: (callback: () => void) => layouts.push(callback) },
+		workspace: { layoutReady: false, containerEl: { win: { setTimeout, clearTimeout }, doc: { visibilityState: "visible", body: { removeClass() {}, findAll: () => [] } } },
+			on: () => ({}), getLeavesOfType: () => [], onLayoutReady: (callback: () => void) => {
+				if (app.workspace.layoutReady) callback();
+				else layouts.push(callback);
+			} },
 		...(dailyState === "unavailable" ? {} : { internalPlugins: { plugins: {
 			"daily-notes": { enabled: dailyState === "ready", instance: dailyState === "ready" ? { options: { folder: "Daily", format: "YYYY-MM-DD" } } : undefined },
 		} } }),
@@ -476,8 +489,13 @@ function harness(t: TestContext, dailyState: "ready" | "disabled" | "unavailable
 		close.call(this);
 	});
 	// 受控 inventory，不依赖真实文件扫描耗时。
-	t.mock.method(Coordinator.prototype, "initialize", () => background.promise);
+	const fakeInitialize = t.mock.method(Coordinator.prototype, "initialize", () => background.promise);
+	const confirmed = Coordinator.prototype.isDailyInventoryConfirmed;
+	t.mock.method(Coordinator.prototype, "isDailyInventoryConfirmed", function (this: InstanceType<typeof Coordinator>) {
+		return this.initialize === fakeInitialize || confirmed.call(this);
+	});
 	t.mock.method(Coordinator.prototype, "refreshLocalCatalog", async () => {
+		calls.push("inventory");
 		await background.promise;
 		return { scannedFiles: 0, created: 0, updated: 0, deleted: 0, skipped: 0, failed: 0, errors: [] };
 	});
@@ -660,6 +678,277 @@ test("P2 Catalog inventory 失败不阻断独立配置和 Bootstrap 就绪", asy
 	assert.equal(h.calls.includes("monthly"), false);
 });
 
+test("布局前可打开视图、保存草稿并记录 Daily，首轮清点完成后才放行 Monthly 和 prime", { timeout: 5000 }, async t => {
+	const h = harness(t);
+	t.mock.method(Coordinator.prototype, "initialize", initializeCatalogCoordinator);
+	const { InMemoryVault } = await import("./helpers/InMemoryVault");
+	const { emptyComposerDraft, LocalComposerDraftStore } = await import("../src/ui/LocalComposerDraftStore");
+	const { CatalogReadService } = await import("../src/services/CatalogReadService");
+	const vault = new InMemoryVault();
+	const app = h.plugin.app;
+	Object.assign(app.vault, vault.app.vault);
+	const enumerate = t.mock.method(app.vault, "getMarkdownFiles");
+	const prime = t.mock.method(CatalogReadService.prototype, "prime", async () => undefined);
+	const monthlyStarted = deferred();
+	t.mock.method(Monthly.prototype, "initialize", async () => { monthlyStarted.resolve(); });
+	const state = new Map<string, unknown>();
+	Object.assign(app, { loadLocalStorage: (key: string) => state.get(key), saveLocalStorage: (key: string, value: unknown) => state.set(key, value) });
+	const leaf = { view: null, setViewState: t.mock.fn(async () => undefined) };
+	Object.assign(app.workspace, { getLeaf: () => leaf, revealLeaf: async () => undefined, setActiveLeaf: () => undefined, getActiveViewOfType: () => null });
+	const loading = h.plugin.onload(); h.release(); await loading;
+	const runtime = h.plugin as unknown as {
+		memoCommandService: MemoCommandService; catalogIndexCoordinator: InstanceType<typeof Coordinator>;
+		runtimeInitializationPromise: Promise<boolean>;
+	};
+	await h.plugin.activateView();
+	assert.deepEqual(leaf.setViewState.mock.calls[0]?.arguments, [{ type: "knomo-view", active: true }]);
+	const drafts = new LocalComposerDraftStore(app, () => assert.fail("draft persistence failed"));
+	const draft = emptyComposerDraft();
+	draft.active.content = "startup draft";
+	drafts.update(draft);
+	assert.equal(drafts.draft.active.content, "startup draft");
+	assert.equal(state.size, 1);
+	await h.getCurrent().initialize();
+	const record = runtime.memoCommandService.startCreate(drafts.draft.active.content);
+	await record.dailyCommitted;
+	assert.equal((await record.settled).localRefreshPending, false);
+	assert.ok(Object.values(vault.snapshot()).some(content => content.includes("startup draft")));
+	assert.equal(enumerate.mock.callCount(), 0);
+	assert.equal(prime.mock.callCount(), 0);
+	assert.equal(runtime.catalogIndexCoordinator.captureDefaultFeedInventory(), null);
+
+	h.layout();
+	assert.equal(await runtime.runtimeInitializationPromise, true);
+	await monthlyStarted.promise;
+	await runtime.catalogIndexCoordinator.waitForIdle();
+	assert.equal(prime.mock.callCount(), 1);
+	assert.ok(enumerate.mock.callCount() > 0);
+	assert.equal(runtime.catalogIndexCoordinator.captureDefaultFeedInventory()?.coverage, "full");
+});
+
+test("真实 Catalog 首次清单读取失败，窗口可见后的自动恢复启动 Monthly", { timeout: 5000 }, async t => {
+	const h = harness(t);
+	const { InMemoryVault } = await import("./helpers/InMemoryVault");
+	const vault = new InMemoryVault();
+	await vault.app.vault.createFolder("Daily");
+	Object.assign(h.plugin.app.vault, vault.app.vault);
+	let reads = 0;
+	const firstInventory = deferred();
+	t.mock.method(Coordinator.prototype, "initialize", async function (this: InstanceType<typeof Coordinator>) {
+		const runtime = this as unknown as { getDailyConfig: () => Promise<import("../src/services/DailyNoteService").DailyNotesConfig> };
+		const getConfig = runtime.getDailyConfig;
+		runtime.getDailyConfig = async () => {
+			if (++reads === 1) throw new Error("temporary inventory read failure");
+			return getConfig();
+		};
+		await initializeCatalogCoordinator.call(this);
+		firstInventory.resolve();
+	});
+	const doc = new EventTarget();
+	const container = h.plugin.app.workspace.containerEl;
+	Object.assign(container.doc, { addEventListener: doc.addEventListener.bind(doc), removeEventListener: doc.removeEventListener.bind(doc) });
+	const started = deferred();
+	t.mock.method(Monthly.prototype, "initialize", async () => { started.resolve(); });
+	const loading = h.plugin.onload(); h.release(); await loading;
+	const catalog = (h.plugin as unknown as { catalogIndexCoordinator: InstanceType<typeof Coordinator> }).catalogIndexCoordinator;
+	await h.getCurrent().initialize(); h.layout();
+	await firstInventory.promise;
+	assert.equal(catalog.getScanSnapshot().failedFileCount, 1);
+	assert.equal((h.plugin as unknown as { monthlyProjectionCoordinator: InstanceType<typeof Monthly> }).monthlyProjectionCoordinator.getProjectionState(), "stale");
+	Object.assign(container.doc, { visibilityState: "hidden" });
+	doc.dispatchEvent(new Event("visibilitychange"));
+	Object.assign(container.doc, { visibilityState: "visible" });
+	doc.dispatchEvent(new Event("visibilitychange"));
+	await catalog.waitForIdle();
+	assert.equal(catalog.getScanSnapshot().failedFileCount, 0);
+	await started.promise;
+	assert.equal(reads, 2);
+});
+
+test("仅调整 Monthly 排序时更新投影和视图，不重验 Catalog inventory", async t => {
+	const h = harness(t);
+	const loading = h.plugin.onload(); h.release(); await loading;
+	h.layout(); h.background.resolve(); await turn();
+	let views = 0;
+	t.mock.method(h.plugin as unknown as { queueRefreshOpenViews(): Promise<void> }, "queueRefreshOpenViews", async () => { views++; });
+	const current = h.getCurrent();
+	const previous = current.getEffectiveConfig().monthly.dateOrder;
+	const next = previous === "asc" ? "desc" : "asc";
+	const orders: string[] = [];
+	const projection = deferred();
+	t.mock.method(Monthly.prototype, "handleConfigurationChanged", async () => {
+		orders.push(current.getEffectiveConfig().monthly.dateOrder);
+		await projection.promise;
+	});
+	await h.plugin.settingsService.updateSettings({ monthlyDateOrder: next });
+	let refreshed = false;
+	const refresh = current.refreshLocalConfig().then(() => { refreshed = true; });
+	await turn();
+	assert.equal(h.calls.includes("inventory"), false);
+	assert.deepEqual(orders, [next]);
+	assert.equal(refreshed, false);
+	projection.resolve(); await refresh;
+	assert.ok(views > 0);
+});
+
+test("Daily 写入标题变化不重验 Catalog 或重排 Monthly，模板变化重新确认范围", async t => {
+	const h = harness(t);
+	const loading = h.plugin.onload(); h.release(); await loading;
+	h.layout(); h.background.resolve(); await turn();
+	const daily = h.plugin.app as unknown as { internalPlugins: { plugins: {
+		"daily-notes": { instance: { options: { template?: string } } };
+	} } };
+	await h.plugin.settingsService.updateSettings({ dailyHeading: "## New heading" });
+	await h.getCurrent().refreshLocalConfig();
+	assert.equal(h.getCurrent().getEffectiveConfig().daily.headings[0], "## New heading");
+	assert.equal(h.calls.includes("inventory"), false);
+	assert.equal(h.calls.includes("monthly-change"), false);
+	daily.internalPlugins.plugins["daily-notes"].instance.options.template = "Templates/Journal";
+	await h.getDaily().loadConfig();
+	await h.getCurrent().refreshLocalConfig();
+	assert.equal(h.calls.includes("inventory"), true);
+	assert.equal(h.getDaily().getConfig()?.template, "Templates/Journal");
+});
+
+for (const inFlight of [false, true]) test(`Daily 标题核验期间删除 Monthly，${inFlight ? "旧通知仍在执行时" : "同配置空闲时"}恢复后自动重建`,
+	{ timeout: 6500 }, async t => {
+	const h = harness(t);
+	t.mock.method(Coordinator.prototype, "initialize", initializeCatalogCoordinator);
+	const { InMemoryVault } = await import("./helpers/InMemoryVault");
+	const vault = new InMemoryVault({ "Daily/2026-08-03.md": "## Memos\n- 09:00 archived memo\n" });
+	Object.assign(h.plugin.app.vault, vault.app.vault);
+	const listeners = new Map<string, (...args: unknown[]) => void>();
+	t.mock.method(Monthly.prototype, "start", function (this: InstanceType<typeof Monthly>, owner: import("obsidian").Component) {
+		const hostVault = h.plugin.app.vault;
+		const on = hostVault.on;
+		hostVault.on = ((name: string, listener: (...args: unknown[]) => void) => {
+			listeners.set(name, listener);
+			return on.call(hostVault, name as never, listener as never);
+		}) as never;
+		try { startMonthly.call(this, owner); } finally { hostVault.on = on; }
+	});
+	const initialized = deferred();
+	t.mock.method(Monthly.prototype, "initialize", async function (this: InstanceType<typeof Monthly>) {
+		await initializeMonthly.call(this);
+		initialized.resolve();
+	});
+	t.mock.method(Monthly.prototype, "handleConfigurationChanged", configureMonthly);
+	const loading = h.plugin.onload(); h.release(); await loading;
+	h.layout(); h.background.resolve(); await initialized.promise;
+	const monthly = (h.plugin as unknown as { monthlyProjectionCoordinator: InstanceType<typeof Monthly> }).monthlyProjectionCoordinator;
+	await monthly.rebuildPeriod("2026-08");
+	const path = vault.paths().find(name => name.startsWith("Knomo/") && name.includes("2026-08"));
+	assert.ok(path);
+	assert.match(vault.read(path)!, /archived memo/u);
+	const previousChange = deferred(), releasePrevious = deferred();
+	if (inFlight) {
+		const { MonthlyProjectionInputBuilder } = await import("../src/services/MonthlyProjectionInputBuilder");
+		const getConfiguration = MonthlyProjectionInputBuilder.prototype.getConfigurationSnapshot;
+		let first = true;
+		t.mock.method(MonthlyProjectionInputBuilder.prototype, "getConfigurationSnapshot", async function (this: InstanceType<typeof MonthlyProjectionInputBuilder>) {
+			const snapshot = await getConfiguration.call(this);
+			if (first) { first = false; previousChange.resolve(); await releasePrevious.promise; }
+			return snapshot;
+		});
+		await h.plugin.settingsService.updateSettings({ monthlyDateOrder: "desc" });
+		await previousChange.promise;
+	}
+	const verification = deferred(), release = deferred(), restored = deferred();
+	const verify = h.plugin.settingsService.verifyCurrentSettings.bind(h.plugin.settingsService);
+	t.mock.method(h.plugin.settingsService, "verifyCurrentSettings", async (...args: Parameters<typeof verify>) => {
+		verification.resolve(); await release.promise; await verify(...args);
+	});
+	const create = h.plugin.app.vault.create.bind(h.plugin.app.vault);
+	t.mock.method(h.plugin.app.vault, "create", async (name: string, text: string) => {
+		const file = await create(name, text);
+		if (name === path) restored.resolve();
+		return file;
+	});
+	const changed = h.plugin.settingsService.updateSettings({ dailyHeading: "## Changed write heading" });
+	await verification.promise;
+	assert.equal(h.getCurrent().isMonthlyProjectionAllowed(), false);
+	const file = h.plugin.app.vault.getAbstractFileByPath(path);
+	vault.remove(path);
+	listeners.get("delete")!(file);
+	await turn();
+	assert.equal(monthly.getProjectionState(), "stale");
+	assert.equal(monthly.needsConfigurationRecovery(), true);
+	release.resolve();
+	await changed;
+	if (inFlight) {
+		await h.getCurrent().initialize(); await turn();
+		releasePrevious.resolve();
+	}
+	await restored.promise;
+	assert.match(vault.read(path)!, /archived memo/u);
+	assert.equal(h.calls.includes("inventory"), false);
+});
+
+test("外部 Daily 范围变化时重验 Catalog，并等待最新范围完成后再更新 Monthly", async t => {
+	const h = harness(t);
+	const loading = h.plugin.onload(); h.release(); await loading;
+	h.layout(); h.background.resolve(); await turn();
+	const inventory = deferred();
+	const scopes: unknown[] = [];
+	t.mock.method(Coordinator.prototype, "refreshLocalCatalog", async () => {
+		scopes.push(h.getDaily().getConfig());
+		if (scopes.length === 1) await inventory.promise;
+	});
+	const changeDaily = async (folder: string, format: string) => {
+		Object.assign(h.plugin.app, { internalPlugins: { plugins: {
+			"daily-notes": { enabled: true, instance: { options: { folder, format } } },
+		} } });
+		await h.getDaily().loadConfig();
+	};
+	const before = h.calls.filter(call => call === "monthly-change").length;
+	await changeDaily("Journal", "YYYY-MM-DD");
+	await turn();
+	await changeDaily("Journal", "DD-MM-YYYY");
+	assert.equal(scopes.length, 1);
+	assert.equal(h.calls.filter(call => call === "monthly-change").length, before);
+	inventory.resolve(); await turn();
+	assert.deepEqual(scopes, [
+		{ folder: "Journal", format: "YYYY-MM-DD" },
+		{ folder: "Journal", format: "DD-MM-YYYY" },
+	]);
+	assert.equal(h.calls.filter(call => call === "monthly-change").length, before + 1);
+});
+
+test("外部设置读取失败后，同一 Daily 范围恢复时重验 Catalog", async t => {
+	const h = harness(t);
+	const loading = h.plugin.onload(); h.release(); await loading;
+	h.layout(); h.background.resolve(); await turn();
+	const read = h.plugin.loadData;
+	h.plugin.loadData = async () => { throw new Error("settings unreadable"); };
+	await h.plugin.onExternalSettingsChange(); await turn();
+	assert.equal(h.getCurrent().isMonthlyProjectionAllowed(), false);
+	assert.equal(h.calls.includes("inventory"), false);
+	h.plugin.loadData = read;
+	await h.plugin.onExternalSettingsChange(); await turn();
+	assert.equal(h.getCurrent().isMonthlyProjectionAllowed(), true);
+	assert.equal(h.calls.filter(call => call === "inventory").length, 1);
+});
+
+test("IndexedDB 从降级状态恢复后，对同一 Daily 范围执行完整核验", async t => {
+	const open = Indexed.prototype.open;
+	const h = harness(t);
+	let unavailable = true;
+	t.mock.method(Indexed.prototype, "open", async function (this: InstanceType<typeof Indexed>) {
+		if (unavailable) throw new Error("IndexedDB unavailable");
+		await open.call(this);
+	});
+	let retryRuntimeState!: () => Promise<void>;
+	Object.assign(h.plugin, { addSettingTab: (tab: { retryRuntimeState(): Promise<void> }) => {
+		retryRuntimeState = () => tab.retryRuntimeState();
+	} });
+	const loading = h.plugin.onload(); h.release(); await loading;
+	h.layout(); h.background.resolve(); await turn();
+	assert.equal((await h.queries[0])!.lifecycle.state, "degraded");
+	unavailable = false;
+	await retryRuntimeState();
+	assert.equal(h.calls.filter(call => call === "inventory").length, 1);
+});
+
 for (const recovery of ["configuration", "manual"] as const) {
 	test(`P2 首次 inventory 失败后 ${recovery} 刷新恢复 Catalog 和 Monthly`, async t => {
 		const h = harness(t, "disabled", true);
@@ -696,7 +985,7 @@ for (const recovery of ["configuration", "manual"] as const) {
 	});
 }
 
-test("P2 Monthly 初始化失败不阻断配置触发的 Catalog 和视图刷新，后续可以重试", async t => {
+test("P2 Monthly 单独初始化失败后可以重试并刷新视图", async t => {
 	const h = harness(t, "ready", true);
 	let refreshes = 0, views = 0, attempts = 0;
 	t.mock.method(Coordinator.prototype, "refreshLocalCatalog", async () => { refreshes++; });
@@ -711,7 +1000,7 @@ test("P2 Monthly 初始化失败不阻断配置触发的 Catalog 和视图刷新
 	assert.equal(attempts, 1);
 	h.layout();
 	await h.getCurrent().reloadConfiguration();
-	assert.ok(refreshes > 0);
+	assert.equal(refreshes, 0);
 	assert.ok(views > 0);
 	assert.equal(h.calls.includes("monthly"), false);
 	await h.getCurrent().reloadConfiguration();
@@ -807,4 +1096,170 @@ test("P2 Monthly 默认值等待中卸载，后到结果不再核验或发布就
 	assert.equal(h.calls.includes("verify"), false);
 	assert.notEqual(h.getCurrent().getStatus(), "ready");
 	assert.notEqual(h.getBootstrap().getSnapshot().status, "ready");
+});
+
+test("生产入口保留未确认的目录变动和单条缺口，Catalog 清理失败仍可更新 Monthly", { timeout: 12000 }, async t => {
+	const h = harness(t);
+	const { InMemoryVault } = await import("./helpers/InMemoryVault");
+	const oldFolder = "Daily/2026/09", newFolder = "Daily/2026/10";
+	const oldPath = oldFolder + "/07.md", newPath = newFolder + "/07.md";
+	const body = "- 09:00:42 from archived Daily\n";
+	const vault = new InMemoryVault({ [oldPath]: body });
+	const app = h.plugin.app;
+	Object.assign(app.vault, vault.app.vault);
+	Object.assign(app.metadataCache, { getFileCache: () => null });
+	const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+	Object.assign(app.vault, { on: (name: string, callback: (...args: unknown[]) => void) => {
+		const stored = listeners.get(name) ?? [];
+		stored.push(callback);
+		listeners.set(name, stored);
+		return {};
+	} });
+	const emit = (name: string, ...args: unknown[]) => listeners.get(name)?.forEach(listener => listener(...args));
+	const settings = app as unknown as { internalPlugins: { plugins: { "daily-notes": { instance: { options: { format: string } } } } } };
+	settings.internalPlugins.plugins["daily-notes"].instance.options.format = "YYYY/MM/DD";
+	t.mock.method(Coordinator.prototype, "initialize", initializeCatalogCoordinator);
+	t.mock.method(Monthly.prototype, "handleConfigurationChanged", configureMonthly);
+	const initialized = deferred();
+	t.mock.method(Monthly.prototype, "initialize", async function (this: InstanceType<typeof Monthly>) {
+		await initializeMonthly.call(this);
+		initialized.resolve();
+	});
+	const loading = h.plugin.onload(); h.release(); await loading;
+	h.layout(); h.background.resolve();
+	await initialized.promise;
+	const runtime = h.plugin as unknown as {
+		monthlyProjectionCoordinator: InstanceType<typeof Monthly>;
+		catalogIndexCoordinator: InstanceType<typeof Coordinator>;
+		memoCatalogService: import("../src/services/MemoCatalogService").MemoCatalogService;
+		memoCommandService: MemoCommandService;
+	};
+	const { monthlyProjectionCoordinator: monthly, catalogIndexCoordinator: catalog, memoCatalogService: store } = runtime;
+	const archive = (period: string) => vault.paths().find(path => path.startsWith("Knomo/") && path.includes(period));
+	await monthly.rebuildPeriod("2026-09");
+	await catalog.waitForIdle();
+	assert.match(vault.read(archive("2026-09")!)!, /09:00:42 from archived Daily/u);
+
+	const old = app.vault.getAbstractFileByPath(oldFolder);
+	assert.ok(old);
+	vault.remove(oldPath);
+	vault.remove(oldFolder);
+	await app.vault.createFolder(newFolder);
+	const oldArchive = vault.read(archive("2026-09")!);
+	const disk = t.mock.method(app.vault.adapter, "exists", async (path: string) => path === newPath || vault.paths().includes(path));
+	emit("rename", app.vault.getAbstractFileByPath(newFolder), oldFolder);
+	await catalog.waitForIdle();
+	await monthly.rebuildPeriod("2026-09");
+	assert.equal(vault.read(archive("2026-09")!), oldArchive);
+	assert.ok((await store.listFileHeaders()).some(header => header.sourcePath === oldPath));
+	const moved = await app.vault.create(newPath, body);
+	disk.mock.restore();
+	emit("create", moved);
+	await catalog.waitForIdle();
+	await monthly.run(true);
+	const headers = await store.listFileHeaders();
+	assert.ok(headers.some(header => header.sourcePath === newPath));
+	assert.ok(!headers.some(header => header.sourcePath === oldPath));
+	assert.doesNotMatch(vault.read(archive("2026-09")!)!, /from archived Daily/u);
+	assert.match(vault.read(archive("2026-10")!)!, /09:00:42 from archived Daily/u);
+
+	vault.replace(newPath, "<!-- knomo:monthly-archive -->\n" + body);
+	emit("modify", moved);
+	await catalog.waitForIdle();
+	await monthly.run(true);
+	assert.ok(!(await store.listFileHeaders()).some(header => header.sourcePath === newPath));
+	assert.doesNotMatch(vault.read(archive("2026-10")!)!, /from archived Daily/u);
+	vault.replace(newPath, body);
+	emit("modify", moved);
+	await catalog.waitForIdle();
+	await monthly.run(true);
+	assert.ok((await store.listFileHeaders()).some(header => header.sourcePath === newPath));
+	assert.match(vault.read(archive("2026-10")!)!, /from archived Daily/u);
+
+	const octoberArchive = vault.read(archive("2026-10")!);
+	const november = await app.vault.create("Daily/2026/11/01.md", "- 09:00 November before\n");
+	emit("create", november);
+	await catalog.waitForIdle();
+	await monthly.rebuildPeriod("2026-11");
+	assert.match(vault.read(archive("2026-11")!)!, /November before/u);
+	const finishCheck = deferred();
+	let probeFails = false;
+	const probing = t.mock.method(app.vault.adapter, "exists", async (path: string) => {
+		if (path !== newPath) return vault.paths().includes(path);
+		await finishCheck.promise;
+		if (probeFails) throw new Error("disk probe failed");
+		return true;
+	});
+	try {
+		vault.remove(newPath);
+		emit("delete", moved);
+		vault.replace(november.path, "- 09:00 healthy month\n");
+		emit("modify", november);
+		await monthly.rebuildPeriod("2026-10");
+		await monthly.run(true);
+		assert.equal(vault.read(archive("2026-10")!), octoberArchive);
+		assert.match(vault.read(archive("2026-11")!)!, /healthy month/u);
+		assert.ok((await store.listFileHeaders()).some(header => header.sourcePath === newPath));
+		assert.deepEqual(probing.mock.calls.map(call => call.arguments[0]), [newPath]);
+		finishCheck.resolve();
+		await catalog.waitForIdle();
+		await monthly.rebuildPeriod("2026-10");
+		assert.equal(vault.read(archive("2026-10")!), octoberArchive);
+		assert.ok((await store.listFileHeaders()).some(header => header.sourcePath === newPath));
+		probeFails = true;
+		emit("delete", moved);
+		await catalog.waitForIdle();
+		await monthly.rebuildPeriod("2026-10");
+		assert.equal(vault.read(archive("2026-10")!), octoberArchive);
+		assert.ok((await store.listFileHeaders()).some(header => header.sourcePath === newPath));
+		assert.deepEqual(probing.mock.calls.map(call => call.arguments[0]), [newPath, newPath]);
+	} finally {
+		finishCheck.resolve();
+		probing.mock.restore();
+	}
+
+	const restored = await app.vault.create(newPath, "- 10:00 restored from sync\n");
+	emit("create", restored);
+	await catalog.waitForIdle();
+	await monthly.run(true);
+	assert.match(vault.read(archive("2026-10")!)!, /10:00 restored from sync/u);
+	assert.ok((await store.listFileHeaders()).some(header => header.sourcePath === newPath));
+
+	const beforeQueuedDelete = vault.read(archive("2026-10")!);
+	const deleteEntered = deferred(), continueDelete = deferred();
+	let diskRestored = false;
+	const existsDuringDelete = t.mock.method(app.vault.adapter, "exists", async (path: string) =>
+		path === newPath ? diskRestored : vault.paths().includes(path));
+	const catalogStore = store.getStore();
+	const deletePartition = catalogStore.deleteFilePartition.bind(catalogStore);
+	const gatedDeletion = t.mock.method(catalogStore, "deleteFilePartition", async (...args: Parameters<typeof deletePartition>) => {
+		if (args[0] === newPath) {
+			deleteEntered.resolve();
+			await continueDelete.promise;
+		}
+		return deletePartition(...args);
+	});
+	try {
+		vault.remove(newPath);
+		emit("delete", restored);
+		await deleteEntered.promise;
+		diskRestored = true;
+		continueDelete.resolve();
+		await catalog.waitForIdle();
+		await monthly.run(true);
+		assert.equal(vault.read(archive("2026-10")!), beforeQueuedDelete);
+		assert.ok((await store.listFileHeaders()).some(header => header.sourcePath === newPath));
+		assert.deepEqual(existsDuringDelete.mock.calls.map(call => call.arguments[0]), [newPath, newPath]);
+	} finally {
+		continueDelete.resolve();
+		gatedDeletion.mock.restore();
+		existsDuringDelete.mock.restore();
+	}
+
+	vault.remove(newPath);
+	emit("delete", restored);
+	await catalog.waitForIdle();
+	await monthly.run(true);
+	assert.doesNotMatch(vault.read(archive("2026-10")!)!, /restored from sync/u);
+	assert.ok(!(await store.listFileHeaders()).some(header => header.sourcePath === newPath));
 });

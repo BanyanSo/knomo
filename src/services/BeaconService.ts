@@ -15,6 +15,7 @@ export { DailyAnchorSourceUnavailableError as BeaconSourceUnavailableError, Dail
 
 export interface BeaconServiceOptions {
 	readSource: (path: string) => Promise<BeaconSource>;
+	getFileIdentity?: (path: string) => object | null;
 	isSourceCurrent: (source: BeaconSource) => Promise<boolean>;
 	createBlockReference: (handle: ObservationHandle) => Promise<MarkdownBlockReferenceResult>;
 	fromObservation: (observation: MemoObservation) => CatalogMemoItem;
@@ -30,6 +31,7 @@ export class BeaconService {
 	private readonly renamedSources = new Map<string, { sourcePath: string; sourceRevision: string }>();
 	private presentedSource: Pick<BeaconSource, "path" | "sourceRevision"> | null = null;
 	private renamedPath: string | null = null;
+	private renamedFile: object | null = null;
 	private source: BeaconSource | null = null;
 	private queue: Promise<unknown> = Promise.resolve();
 	private generation = 0;
@@ -178,7 +180,8 @@ export class BeaconService {
 		}
 	}
 
-	sourceChanged(path: string, kind: "change" | "delete" | "rename" = "change", newPath?: string): void {
+	sourceChanged(path: string, kind: "change" | "delete" | "rename" = "change", newPath?: string,
+		getMovedFile?: (target: string) => object | null): void {
 		const matches = (target: string) => target === path || target.startsWith(path + "/");
 		if (this.settingSource && matches(this.settingSource.path)) {
 			this.settingSource.events++;
@@ -202,6 +205,7 @@ export class BeaconService {
 				{ sourcePath: selectedPath, sourceRevision: previous.sourceRevision });
 			// 只有明确 rename 能改变查找路径；旧路径重建不能在过渡中接管。
 			this.renamedPath = newPath + selectedPath.slice(path.length);
+			this.renamedFile ??= getMovedFile?.(this.renamedPath) ?? this.options.getFileIdentity?.(this.renamedPath) ?? null;
 		}
 		// 普通扫描随后会交付同轮解析；索引失败由 settle/可见恢复入口定向重试。
 	}
@@ -265,16 +269,16 @@ export class BeaconService {
 		if (this.raw === undefined) { this.publish("unset"); return; }
 		const ref = this.reference, path = this.selectedPath();
 		if (!ref || !path) { this.publish("unavailable", "unlocated"); return; }
-		if (this.deleted) { this.publish("unavailable", "unlocated"); return; }
+		if (this.deleted || !this.isRenamedFileCurrent()) { this.publish("unavailable", "unlocated"); return; }
 		try {
 			let source = this.source ?? await this.options.readSource(path);
 			if (!current()) return;
 			if (source.blockAnchors === undefined) source = await this.options.readSource(path);
 			if (!current()) return;
-			if (source.path !== path) throw new BeaconSourceUnavailableError();
+			if (source.path !== path || !this.isRenamedFileCurrent()) throw new BeaconSourceUnavailableError();
 			const sourceCurrent = await this.options.isSourceCurrent(source);
 			if (!current()) return;
-			if (!sourceCurrent) { this.source = null; this.publish("locating"); return; }
+			if (!sourceCurrent || !this.isRenamedFileCurrent()) { this.source = null; this.publish("locating"); return; }
 			const observation = findDailyAnchor(source, ref.blockId);
 			this.source = source;
 			const next = referenceFor(observation);
@@ -295,7 +299,7 @@ export class BeaconService {
 		return this.serial(async () => {
 			const raw = this.raw;
 			const current = () => !this.closed && this.readable && this.pending === pending && this.intent === pending.intent
-				&& this.selection === pending.selection && (pending.reference === null || this.generation === pending.generation);
+				&& this.selection === pending.selection && (pending.reference === null || (this.generation === pending.generation && this.isRenamedFileCurrent()));
 			if (!current()) return;
 			try {
 				const result = await this.store.mutate(data => {
@@ -320,6 +324,11 @@ export class BeaconService {
 		});
 	}
 
+	private isRenamedFileCurrent(): boolean {
+		return this.renamedPath === null || this.options.getFileIdentity === undefined
+			|| (this.renamedFile !== null && this.options.getFileIdentity(this.renamedPath) === this.renamedFile);
+	}
+
 	private selectedPath(): string | null { return this.reference ? this.renamedPath ?? this.reference.sourcePath : null; }
 	private accept(raw: unknown, explicitSet?: { interrupted: boolean }): void {
 		const next = parseBeaconReference(raw);
@@ -330,7 +339,7 @@ export class BeaconService {
 		if (sameSelection && !explicitSet) return;
 		this.selection++;
 		this.pending = null; this.source = null; this.presentedSource = null;
-		this.deleted = explicitSet?.interrupted ?? false; this.renamedPath = null; this.renamedSources.clear();
+		this.deleted = explicitSet?.interrupted ?? false; this.renamedPath = null; this.renamedFile = null; this.renamedSources.clear();
 	}
 	private invalidate(): void {
 		this.generation++; this.source = null;

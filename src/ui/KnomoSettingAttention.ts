@@ -12,7 +12,6 @@ export function getKnomoSettingAttentionKinds(
 	const kinds: KnomoSettingAttentionKind[] = [];
 	if (runtime.currentConfiguration !== "ready") kinds.push("current-config");
 	if (runtime.catalogLifecycle.state === "degraded"
-		|| runtime.catalogLifecycle.state === "retrying"
 		|| runtime.catalogLifecycle.state === "read-only") kinds.push("catalog");
 	if (runtime.monthly === "failed") kinds.push("monthly");
 	return kinds;

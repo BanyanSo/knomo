@@ -112,29 +112,20 @@ export function renderSidebarStat(container: HTMLElement, value: string, label: 
 	};
 }
 
-const sidebarStats = new WeakMap<HTMLElement, {
-	items: Array<{ value: HTMLElement; label: HTMLElement }>;
-	updating: HTMLElement;
-}>();
+const sidebarStats = new WeakMap<HTMLElement, Array<{ value: HTMLElement; label: HTMLElement }>>();
 
-export function renderSidebarStats(container: HTMLElement, metrics: readonly [string, string][], updating: boolean): void {
-	let rendered = sidebarStats.get(container);
-	if (!rendered || !container.contains(rendered.updating)) {
+export function renderSidebarStats(container: HTMLElement, metrics: readonly [string, string][]): void {
+	const items = sidebarStats.get(container);
+	if (!items || items.length !== metrics.length || !items.every(item => container.contains(item.value) && container.contains(item.label))) {
 		container.empty();
-		rendered = {
-			items: metrics.map(([value, label]) => renderSidebarStat(container, value, label)),
-			updating: container.createDiv({ cls: "knomo-sidebar-updating" }),
-		};
-		sidebarStats.set(container, rendered);
+		sidebarStats.set(container, metrics.map(([value, label]) => renderSidebarStat(container, value, label)));
+		return;
 	}
-	const items = rendered.items;
 	metrics.forEach(([value, label], index) => {
 		const item = items[index];
 		if (item.value.getText() !== value) item.value.setText(value);
 		if (item.label.getText() !== label) item.label.setText(label);
 	});
-	rendered.updating.hidden = !updating;
-	if (updating) rendered.updating.setText(t("status.updating"));
 }
 
 export function renderSidebarTags(container: HTMLElement | null, tags: TagSummary[], options: RenderSidebarTagsOptions): void {

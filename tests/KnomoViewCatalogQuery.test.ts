@@ -123,12 +123,13 @@ test("当前查询仅默认流使用近期窗口；标签、搜索、汇总筛�
 	context.mock.timers.enable({ apis: ["Date"], now: new Date(2026, 2, 2, 12).getTime() });
 	const state = new KnomoViewStateController();
 	const view = Object.assign(Object.create(KnomoView.prototype) as {
-		buildCatalogActiveQuery(all: boolean): CatalogFeatureFilter;
+		buildCatalogActiveQuery(all: boolean, date?: Date, fromDate?: string): CatalogFeatureFilter;
 	}, { viewStateController: state });
-	assert.deepEqual(view.buildCatalogActiveQuery(false), { fromDate: "2026-02-01" });
+	assert.deepEqual(view.buildCatalogActiveQuery(false), {});
+	assert.deepEqual(view.buildCatalogActiveQuery(false, undefined, "2026-03-01"), { fromDate: "2026-03-01" });
 	assert.deepEqual(view.buildCatalogActiveQuery(true), {});
 	state.activeTagKey = "project";
-	assert.deepEqual(view.buildCatalogActiveQuery(false), { tags: ["project"] });
+	assert.deepEqual(view.buildCatalogActiveQuery(false, undefined, "2026-03-01"), { tags: ["project"] });
 	state.activeTagKey = null;
 	state.recordStatsSearchFilter = { type: "tag", tagKey: "project/a", tagLabel: "Project/A", startDate: "2026-03-01", endDateExclusive: "2026-04-01" };
 	state.searchQuery = "20260302 needle";
@@ -161,25 +162,19 @@ test("全历史查询结果不变时立即移除旧加载按钮，保留已渲�
 		const root = dom.window.document.querySelector("div")!;
 		const card = root.querySelector("article");
 		const view = Object.create(KnomoView.prototype) as {
-			catalogHistoryExpansionPending: boolean;
 			loadNextCatalogPage(): Promise<boolean>;
 			renderCardFlowIfChanged(key: string): void;
 		};
 		Object.assign(view, {
-			cardFlowEl: root, catalogCursor: null, catalogHistoryExpansionPending: true,
+			cardFlowEl: root, catalogCursor: null, hasCommittedCatalogDesktopQuery: true,
 			catalogLoadingNextPage: false,
 			cardFlowCoordinator: { remainingCount: 0, deferredForAllMemos: false },
 			viewStateController: Object.assign(new KnomoViewStateController(), { activeNav: "all" }),
 			getCardFlowStateKey: () => "same-memos", isDefaultListState: () => true,
 			renderCardFlow: () => assert.fail("分页状态变化不应重建卡片"),
-			renderNextCardBatch: () => undefined,
-			reloadMemos: async () => {
-				view.catalogHistoryExpansionPending = false;
-				view.renderCardFlowIfChanged("same-memos");
-				return true;
-			},
+			reloadMemos: async () => assert.fail("游标已读完，不应再查询"),
 		});
-		assert.equal(await view.loadNextCatalogPage(), true);
+		view.renderCardFlowIfChanged("same-memos");
 		assert.equal(root.querySelector(".knomo-history-load-more"), null);
 		assert.equal(root.querySelector("article"), card);
 		assert.equal(await view.loadNextCatalogPage(), false);
@@ -321,114 +316,150 @@ test("首次 Catalog 仍在构建时不把已知子集提交为完整历史", as
 	assert.equal(view.hasCommittedCatalogDesktopQuery, true);
 });
 
-test("MOBILE-CAT-PAGE-001：近月首查即使无 cursor 也保留全历史展开能力", async () => {
-	await ensureObsidianStub();
-	const { KnomoView } = await import("../src/ui/KnomoView");
-	const view = Object.create(KnomoView.prototype) as InitialMobileView;
-	Object.assign(view, { viewStateController: new KnomoViewStateController() });
-	Object.assign(view, {
-		catalogDesktopQueryRun: 0, getCatalogQueryFingerprint: () => "all",
-		prepareCatalogDesktopQuery: () => undefined, isCatalogQueryCurrent: () => true,
-	});
-	view.memoSourceGeneration = 0;
-	view.catalogHistoryExpansionPending = false;
-	view.cardFlowEl = { isConnected: true } as HTMLElement;
-	view.loadCatalogMemos = async (loadAll) => {
-		assert.equal(loadAll, false);
-		return makeCatalogLoad(1, completeCoverage());
-	};
-	view.applyCatalogMemoLoad = () => undefined;
-	view.isDefaultListState = () => true;
-	view.memos = [];
-	view.hasCommittedCatalogDesktopQuery = false;
-	view.cardFlowError = null;
-	view.filteredMemosCache = null;
-	view.retainMemoCardPreviews = () => undefined;
-	view.resetVisibleMemos = () => undefined;
-	view.renderUiState = () => undefined;
-
-	await view.loadInitialMobileMemos();
-
-	assert.equal(view.catalogHistoryExpansionPending, true);
-	view.loadCatalogMemos = async () => ({
-		...makeCatalogLoad(1, completeCoverage()),
-		memos: [makeMemo("only-memo", "2026-09-08T21:49:01")],
-		fullHistoryLoaded: true,
-	});
-	await view.loadInitialMobileMemos();
-	assert.equal(view.catalogHistoryExpansionPending, false);
-	await view.loadInitialMobileMemos();
-	assert.equal(view.catalogHistoryExpansionPending, false);
-});
-
-test("桌面和移动端近月无下一页时确认全历史，保留真实历史 cursor 且限制查询大小", async () => {
-	await ensureObsidianStub();
-	const { Platform } = await import("obsidian");
-	const { KnomoView } = await import("../src/ui/KnomoView");
-	const view = Object.create(KnomoView.prototype) as {
-		buildCatalogActiveQuery: (all: boolean) => object;
-		isDefaultListState: () => boolean;
-		queryCatalogFeature: (request: { limit: number; cursor: unknown; fromDate?: string }) => Promise<object>;
-		loadCatalogMemos: (all: boolean) => Promise<{ fullHistoryLoaded: boolean; nextCursor: unknown }>;
-	};
-	view.buildCatalogActiveQuery = (all) => all ? {} : { fromDate: "2026-08-01" };
-	Object.assign(view, { shouldShowTodayTimeBuoys: () => false });
-	view.isDefaultListState = () => true;
-	const previousMobile = Platform.isMobile;
+test("暖索引完整覆盖的通知直接唤醒可见首页，并合并重复通知", async () => {
+	const h = await transitionSummaryHarness();
+	const gate = createDeferred<void>();
 	try {
-		for (const mobile of [false, true]) {
-			Platform.isMobile = mobile;
-			for (const nextCursor of [null, { catalog: { catalogRevision: 1, createdAtKey: "old", observationKey: "old" } }]) {
-				const requests: Array<{ limit: number; cursor: unknown; fromDate?: string }> = [];
-				view.queryCatalogFeature = async (request) => {
-					requests.push(request);
-					return { ...makeCatalogLoad(1, completeCoverage()), items: [], nextCursor: requests.length === 1 ? null : nextCursor };
-				};
-				const load = await view.loadCatalogMemos(false);
-				assert.equal(load.fullHistoryLoaded, true);
-				assert.equal(load.nextCursor, nextCursor);
-				assert.deepEqual(requests, [
-					{ fromDate: "2026-08-01", limit: 50, cursor: null },
-					{ limit: 50, cursor: null },
-				]);
-			}
-		}
-	} finally {
-		Platform.isMobile = previousMobile;
-	}
+		let confirmed = false, queries = 0;
+		let refresh: Promise<boolean> | undefined;
+		const view = h.view as any;
+		Object.assign(view, {
+			catalogCoverage: null,
+			hasCommittedCatalogDesktopQuery: false,
+			mobileSearchController: { isOpen: false, updateCatalogProgress: () => {} },
+			catalogReadService: { captureDefaultFeedSnapshot: () => confirmed ? { coverage: "full", fromDate: null } : null },
+			refresh: () => refresh = (async () => { queries++; await gate.promise; view.hasCommittedCatalogDesktopQuery = true; return true; })(),
+		});
+		view.updateCatalogProgress(completeCoverage(), { state: "idle", failedFileCount: 0 }, true);
+		await Promise.resolve();
+		assert.equal(queries, 0);
+		confirmed = true;
+		view.updateCatalogProgress(completeCoverage(), { state: "idle", failedFileCount: 0 });
+		view.updateCatalogProgress(completeCoverage(), { state: "idle", failedFileCount: 0 }, true);
+		await waitUntil(() => queries === 1);
+		view.updateCatalogProgress(completeCoverage(), { state: "idle", failedFileCount: 0 }, true);
+		gate.resolve();
+		await refresh;
+		assert.equal(queries, 1);
+	} finally { gate.resolve(); h.close(); }
 });
 
-test("MOBILE-CAT-PAGE-002：近月窗口结束后触底改为全历史查询", async () => {
+test("默认流只接纳范围已校验的近期第一页，历史就绪后重新从起点读取", async t => {
 	await ensureObsidianStub();
 	const { KnomoView } = await import("../src/ui/KnomoView");
-	const view = Object.create(KnomoView.prototype) as HistoryExpansionView;
-	let appended = 0;
-	Object.assign(view, { cardFlowCoordinator: { generation: 1 }, renderNextCardBatch: () => { appended += 1; } });
-	view.catalogCursor = null;
-	view.catalogHistoryExpansionPending = true;
-	view.catalogLoadingNextPage = false;
-	view.viewStateController = Object.assign(new KnomoViewStateController(), { activeNav: "all" as const });
-	view.isDefaultListState = () => true;
-	const reloads: Array<[boolean, boolean | undefined]> = [];
-	view.reloadMemos = async (loadAll, forceRebuild) => {
-		reloads.push([loadAll, forceRebuild]);
-		return true;
-	};
+	const { DiaryMemoParser } = await import("../src/services/DiaryMemoParser");
+	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
+	const { InMemoryMemoCatalogStore } = await import("../src/services/MemoCatalogStore");
+	const { CatalogReadService } = await import("../src/services/CatalogReadService");
+	const { formatDatePart } = await import("../src/utils/date");
+	const date = new Date();
+	const today = formatDatePart(date);
+	const fromDate = today;
+	const scenarios = [0, 1, 50, 51].flatMap(count => [false, true].map(mobile => ({ count, mobile, invalidations: 0, expand: false })));
+	scenarios.push({ count: 1, mobile: false, invalidations: 3, expand: false }, { count: 1, mobile: false, invalidations: 6, expand: false });
+	scenarios.push({ count: 0, mobile: true, invalidations: 0, expand: true });
+	for (const { count, mobile, invalidations, expand } of scenarios) await t.test(`${count} / mobile=${mobile} / invalidations=${invalidations} / expand=${expand}`, async () => {
+		const h = await transitionSummaryHarness();
+		const store = new InMemoryMemoCatalogStore(), catalog = new MemoCatalogService(store);
+		const releaseFirstQuery = createDeferred<void>();
+		await catalog.open();
+		try {
+			let covered: "recent" | "full" | null = null;
+			let currentFromDate = fromDate;
+			const olderDate = "2026-03-01";
+			const read = new CatalogReadService({ catalog, captureDefaultFeedInventory: () => {
+				const coverage = covered;
+				const bound = currentFromDate;
+				return coverage && { coverage, fromDate: coverage === "recent" ? bound : null,
+					isCurrent: () => covered === coverage && currentFromDate <= bound, isOutsideRecent: () => false };
+			} });
+			const requests: CatalogFeatureQuery[] = [];
+			let previewRefresh: Promise<boolean> | undefined;
+			const view = Object.assign(h.view as any, {
+				currentLayout: mobile ? "mobile" : "desktop-wide",
+				cardFlowEl: h.root, catalogReadService: read,
+				memoSourceGeneration: 0, catalogDesktopQueryRun: 0, catalogCoverage: null, memos: [],
+				hasCommittedCatalogDesktopQuery: false, catalogReadState: "history_building",
+				queryCatalogFeature: async (request: CatalogFeatureQuery, signal?: AbortSignal) => {
+					requests.push(request);
+					const page = await read.query(request, signal);
+					if (expand && requests.length === 1) await releaseFirstQuery.promise;
+					if (request.fromDate && requests.length <= invalidations) {
+						// 模拟近期页读取后连续提交范围外分区，使本轮版本校验失效。
+						await addDay("2021-01-01", "");
+					}
+					return page;
+				},
+				renderNextCardBatch: () => {},
+				refresh: () => previewRefresh = view.reloadCurrentCatalogQuery(),
+				mobileSearchController: { isOpen: false, updateCatalogProgress: () => {} },
+			});
+			delete view.loadCatalogMemos;
+			const addDay = async (logicalDate: string, content: string) => {
+				const sourcePath = `Daily/${logicalDate}.md`, bytes = new TextEncoder().encode(content);
+				const parsed = await new DiaryMemoParser().parse({ sourcePath, logicalDate, bytes });
+				await catalog.replaceFile({ inventory: { sourcePath, logicalDate, mtime: 1, size: bytes.length },
+					...parsed, parserVersion: 1, settingsFingerprint: "daily", auditedAt: 1 });
+			};
+			await addDay(today, Array.from({ length: count }, (_, i) => `- 09:00 memo ${i}\n`).join(""));
+			if (expand) await addDay(olderDate, "- 09:00 first memo");
+			const partial = { ...completeCoverage(), kind: "rebuilding" as const, coveredFromDate: today, pendingFileCount: 1 };
+			await store.setCoverage(partial);
+			const open = () => mobile ? view.loadInitialMobileMemos() : view.reloadCurrentCatalogQuery(true);
+			await open();
+			assert.equal(requests.length, 0, "没有范围校验时不读取已知子集");
+			assert.equal(view.hasCommittedCatalogDesktopQuery, false);
+			covered = "recent";
+			view.updateCatalogProgress(partial, { state: "scanning", failedFileCount: 0 });
+			await waitUntil(() => !!previewRefresh);
+			if (expand) {
+				assert.equal(requests[0]?.fromDate, today);
+				currentFromDate = olderDate;
+				view.updateCatalogProgress(partial, { state: "scanning", failedFileCount: 0 }, true);
+				releaseFirstQuery.resolve();
+			}
+			await previewRefresh;
+			if (invalidations === 6) {
+				await waitUntil(() => requests.length === 6 && !view.recentCatalogRefresh);
+				assert.equal(view.hasCommittedCatalogDesktopQuery, false);
+				view.updateCatalogProgress(partial, { state: "scanning", failedFileCount: 0 });
+				view.updateCatalogProgress(partial, { state: "scanning", failedFileCount: 0 });
+			}
+			if (invalidations || expand) await waitUntil(() => view.hasCommittedCatalogDesktopQuery);
+			const previewQueries = invalidations + 1 + Number(expand);
+			assert.deepEqual(requests.map(request => [request.fromDate, request.limit, request.cursor]),
+				Array.from({ length: previewQueries }, (_, index) => [expand && index === 1 ? olderDate : fromDate, 50, null]));
+			const acceptedCount = count + Number(expand);
+			assert.equal(view.hasCommittedCatalogDesktopQuery, acceptedCount > 0);
+			assert.equal(view.memos.length, Math.min(acceptedCount, 50));
+			assert.ok(view.memos.every((memo: MemoViewItem) => memo.catalog?.observationHandle.sourcePath === `Daily/${currentFromDate}.md`));
+			assert.equal(h.state.search.result?.filter.fromDate, acceptedCount ? currentFromDate : undefined);
+			view.renderHistoryLoadMore();
+			assert.equal(!!h.root.querySelector(".knomo-history-load-more[role=status]"), acceptedCount > 0);
+			assert.equal(view.canLoadOlderMemoPeriods(), false);
+			assert.equal(await view.loadNextCatalogPage(), false);
+			view.updateCatalogProgress(partial, { state: "scanning", failedFileCount: 0 });
+			await Promise.resolve();
+			assert.equal(requests.length, previewQueries);
 
-	assert.equal(view.canLoadOlderMemoPeriods(), true);
-	assert.equal(await view.loadNextCatalogPage(), true);
-	assert.deepEqual(reloads, [[true, undefined]]);
-	assert.equal(appended, 1);
-	assert.equal(view.catalogHistoryExpansionPending, false);
-
-	view.catalogHistoryExpansionPending = true;
-	view.reloadMemos = async () => false;
-	assert.equal(await view.loadNextCatalogPage(), false);
-	assert.equal(appended, 1);
-	assert.equal(view.catalogHistoryExpansionPending, true);
-	assert.equal(view.catalogLoadingNextPage, false);
+			await addDay("2022-01-01", "- 08:00 old memo");
+			await store.setCoverage({ ...completeCoverage(), coveredFromDate: "2022-01-01" });
+			covered = "full";
+			await view.reloadCurrentCatalogQuery();
+			assert.equal(requests.length, previewQueries + 1);
+			assert.equal(requests[previewQueries]?.fromDate, undefined);
+			assert.equal(requests[previewQueries]?.cursor, null);
+			assert.equal(view.memos.length, Math.min(acceptedCount + 1, 50));
+			view.renderHistoryLoadMore();
+			assert.equal(h.root.querySelector(".knomo-history-load-more[role=status]"), null);
+			if (count >= 50) {
+				assert.equal(await view.loadNextCatalogPage(), true);
+				assert.equal(view.memos.length, count + 1);
+			}
+			assert.ok(view.memos.some((memo: MemoViewItem) => memo.contentSnapshot === "old memo"));
+		} finally { releaseFirstQuery.resolve(); store.close(); h.close(); }
+	});
 });
-
 test("Catalog revision 变化触发刷新时保留当前随机重逢批次", async () => {
 	await ensureObsidianStub();
 	const { KnomoView } = await import("../src/ui/KnomoView");
@@ -935,9 +966,6 @@ test("统计缓存只随 Catalog 和完整覆盖版本变化而失效", async ()
 	const updatingFlags: boolean[] = [];
 	view.catalogRevision = 0;
 	view.catalogCoverage = null;
-	view.libraryIndexRevision = 7;
-	view.librarySummary = { memoCount: 9, tagCount: 3, imageCount: 1, wordCount: 20 };
-	view.libraryTagFacets = [];
 	view.recordStatsPreparationController = {
 		setSourceKey: (source) => {
 			if (source === currentSource) return false;
@@ -1002,142 +1030,6 @@ test("空库加载占位即使状态键未变化也会渲染暂无内容终态",
 	assert.equal(renderCount, 1);
 });
 
-test("完整 Catalog 的普通 revision 更新静默保留旧侧栏统计直到原子替换", async () => {
-	await ensureObsidianStub();
-	const { KnomoView } = await import("../src/ui/KnomoView");
-	const nextSummary = createDeferred<AggregateSummary>();
-	const nextFacets = createDeferred<AggregateFacets>();
-	const view = Object.create(KnomoView.prototype) as QueryView;
-	Object.assign(view, { viewStateController: new KnomoViewStateController(), mobileSearchController: { isOpen: false, resetState: () => undefined, updateCatalogProgress: () => undefined } });
-	let statsRenderCount = 0;
-	let tagsRenderCount = 0;
-	view.catalogCoverage = completeCoverage();
-	view.catalogRevision = 5;
-	view.libraryIndexRevision = 4;
-	view.libraryIndexRun = 0;
-	view.libraryIndexesUpdating = false;
-	view.librarySummary = { memoCount: 9, tagCount: 3, imageCount: 1, wordCount: 20 };
-	view.libraryTagFacets = [{ key: "old", label: "Old", count: 9 }];
-	view.renderStats = () => { statsRenderCount += 1; };
-	view.renderTags = () => { tagsRenderCount += 1; };
-	view.getCatalogReadService = () => ({
-		getLibraryIndexes: async () => combineIndexes(await nextSummary.promise, await nextFacets.promise, 5),
-	});
-
-	const refreshing = view.refreshCatalogLibraryIndexes();
-	assert.equal(view.libraryIndexesUpdating, false);
-	assert.equal(statsRenderCount, 0);
-	assert.equal(tagsRenderCount, 0);
-	assert.deepEqual(view.librarySummary, { memoCount: 9, tagCount: 3, imageCount: 1, wordCount: 20 });
-
-	nextSummary.resolve({
-		value: { memoCount: 10, tagCount: 4, imageCount: 1, wordCount: 24 },
-		complete: true,
-		coverage: completeCoverage(),
-	});
-	nextFacets.resolve({
-		value: [{ key: "new", label: "New", count: 10 }],
-		complete: true,
-		coverage: completeCoverage(),
-	});
-	await refreshing;
-
-	assert.deepEqual(view.librarySummary, { memoCount: 10, tagCount: 4, imageCount: 1, wordCount: 24 });
-	assert.deepEqual(view.libraryTagFacets, [{ key: "new", label: "New", count: 10 }]);
-	assert.equal(view.libraryIndexRevision, 5);
-	assert.equal(view.libraryIndexesUpdating, false);
-	assert.equal(statsRenderCount, 1);
-	assert.equal(tagsRenderCount, 1);
-});
-
-test("侧栏统计使用 Knomo 作用域更新类，避免触发 Obsidian 通用进度样式", async () => {
-	await ensureObsidianStub();
-	const { KnomoView } = await import("../src/ui/KnomoView");
-	const statsEl = new TestStatsElement();
-	const view = Object.create(KnomoView.prototype) as QueryView;
-	Object.assign(view, { viewStateController: new KnomoViewStateController(), mobileSearchController: { isOpen: false, resetState: () => undefined, updateCatalogProgress: () => undefined } });
-	view.statsEls = [statsEl.asHtml()];
-	view.librarySummary = { memoCount: 9, tagCount: 3, imageCount: 1, wordCount: 20 };
-	view.libraryIndexesUpdating = true;
-
-	view.renderStats();
-
-	assert.equal(statsEl.hasClass("is-updating"), false);
-	assert.equal(statsEl.hasClass("knomo-sidebar-stats-updating"), true);
-	assert.equal(statsEl.getAttr("aria-busy"), "true");
-});
-
-test("coverage 降级保留旧完整统计并标记更新中，恢复后按当前 revision 原子替换", async () => {
-	await ensureObsidianStub();
-	const { KnomoView } = await import("../src/ui/KnomoView");
-	const oldSummary = createDeferred<AggregateSummary>();
-	const oldFacets = createDeferred<AggregateFacets>();
-	const newSummary = createDeferred<AggregateSummary>();
-	const newFacets = createDeferred<AggregateFacets>();
-	const summaryLoads = [oldSummary, newSummary];
-	const facetLoads = [oldFacets, newFacets];
-	const view = Object.create(KnomoView.prototype) as QueryView;
-	Object.assign(view, { viewStateController: new KnomoViewStateController(), mobileSearchController: { isOpen: false, resetState: () => undefined, updateCatalogProgress: () => undefined } });
-	view.catalogCoverage = completeCoverage();
-	view.catalogRevision = 4;
-	view.libraryIndexRevision = 4;
-	view.libraryIndexRun = 0;
-	view.libraryIndexesInvalidatedByCoverage = false;
-	view.libraryIndexesUpdating = false;
-	view.librarySummary = { memoCount: 9, tagCount: 3, imageCount: 1, wordCount: 20 };
-	view.libraryTagFacets = [{ key: "old", label: "Old", count: 9 }];
-	view.renderStats = () => undefined;
-	view.renderTags = () => undefined;
-	view.syncRecordStatsSource = () => undefined;
-	view.getCatalogReadService = () => ({
-		getLibraryIndexes: async () => {
-			const revision = view.catalogRevision;
-			const summary = summaryLoads.shift()!;
-			const facets = facetLoads.shift()!;
-			return combineIndexes(await summary.promise, await facets.promise, revision);
-		},
-	});
-
-	const staleRefresh = view.refreshCatalogLibraryIndexes();
-	view.updateCatalogProgress({ ...completeCoverage(), kind: "partial", pendingFileCount: 1 });
-	assert.deepEqual(view.librarySummary, { memoCount: 9, tagCount: 3, imageCount: 1, wordCount: 20 });
-	assert.deepEqual(view.libraryTagFacets, [{ key: "old", label: "Old", count: 9 }]);
-	assert.equal(view.libraryIndexRevision, -1);
-	assert.equal(view.libraryIndexesUpdating, true);
-
-	oldSummary.resolve({
-		value: { memoCount: 9, tagCount: 3, imageCount: 1, wordCount: 20 },
-		complete: true,
-		coverage: completeCoverage(),
-	});
-	oldFacets.resolve({
-		value: [{ key: "old", label: "Old", count: 9 }],
-		complete: true,
-		coverage: completeCoverage(),
-	});
-	await staleRefresh;
-	assert.deepEqual(view.librarySummary, { memoCount: 9, tagCount: 3, imageCount: 1, wordCount: 20 });
-
-	view.catalogRevision = 5;
-	view.updateCatalogProgress(completeCoverage());
-	assert.equal(view.libraryIndexesUpdating, true);
-	newSummary.resolve({
-		value: { memoCount: 12, tagCount: 4, imageCount: 2, wordCount: 30 },
-		complete: true,
-		coverage: completeCoverage(),
-	});
-	newFacets.resolve({
-		value: [{ key: "new", label: "New", count: 12 }],
-		complete: true,
-		coverage: completeCoverage(),
-	});
-	await waitUntil(() => view.libraryIndexRevision === 5);
-
-	assert.deepEqual(view.librarySummary, { memoCount: 12, tagCount: 4, imageCount: 2, wordCount: 30 });
-	assert.deepEqual(view.libraryTagFacets, [{ key: "new", label: "New", count: 12 }]);
-	assert.equal(view.libraryIndexesUpdating, false);
-});
-
 test("CAT-PAGE-001：分页合并超过旧窗口阈值时不丢失已显示的新记录", async () => {
 	await ensureObsidianStub();
 	const { mergeCatalogMemoPages } = await import("../src/ui/KnomoView");
@@ -1188,12 +1080,11 @@ interface QueryView {
 	catalogCoverage: TestCoverage | null;
 	catalogReadState: "ready" | "history_building";
 	catalogRevision: number;
-	libraryIndexRevision: number;
+	libraryIndexScope: string | null;
 	libraryIndexRun: number;
-	libraryIndexesInvalidatedByCoverage: boolean;
-	libraryIndexesUpdating: boolean;
-	librarySummary: { memoCount: number; tagCount: number; imageCount: number; wordCount: number } | null;
-	libraryTagFacets: Array<{ key: string; label: string; count: number }> | null;
+	libraryIndexError: boolean;
+	libraryIndexSnapshot: { scope: string; revision: number; value: NonNullable<CatalogLibraryIndexesResult["value"]> } | null;
+	updateSidebarDailyScope: (scope: string | null) => void;
 	statsEls: HTMLElement[];
 	cardFlowError?: string | null;
 	filteredMemosCache?: null;
@@ -1248,34 +1139,6 @@ interface QueryView {
 	}) => Promise<void>;
 	reloadCurrentCatalogQuery: (forceReload?: boolean) => Promise<boolean>;
 	updateCatalogProgress: (coverage: TestCoverage) => void;
-}
-
-interface InitialMobileView {
-	memoSourceGeneration: number;
-	catalogHistoryExpansionPending: boolean;
-	cardFlowEl: HTMLElement | null;
-	loadCatalogMemos: (loadAll: boolean) => Promise<TestCatalogMemoLoad>;
-	applyCatalogMemoLoad: (load: TestCatalogMemoLoad) => void;
-	isDefaultListState: () => boolean;
-	memos: QueryMemo[];
-	hasCommittedCatalogDesktopQuery: boolean;
-	cardFlowError: string | null;
-	filteredMemosCache: null;
-	retainMemoCardPreviews: () => void;
-	resetVisibleMemos: () => void;
-	renderUiState: () => void;
-	loadInitialMobileMemos: () => Promise<void>;
-}
-
-interface HistoryExpansionView {
-	catalogCursor: null;
-	catalogHistoryExpansionPending: boolean;
-	catalogLoadingNextPage: boolean;
-	viewStateController: { activeNav: "all" };
-	isDefaultListState: () => boolean;
-	reloadMemos: (loadAll: boolean, forceRebuild?: boolean) => Promise<boolean>;
-	canLoadOlderMemoPeriods: () => boolean;
-	loadNextCatalogPage: () => Promise<boolean>;
 }
 
 interface NavigationView {
@@ -1337,18 +1200,6 @@ type TestCoverage = {
 	pendingFileCount: number;
 	coveredFileCount: number;
 	totalFileCount: number;
-};
-
-type AggregateSummary = {
-	value: { memoCount: number; tagCount: number; imageCount: number; wordCount: number } | null;
-	complete: boolean;
-	coverage: TestCoverage;
-};
-
-type AggregateFacets = {
-	value: Array<{ key: string; label: string; count: number }> | null;
-	complete: boolean;
-	coverage: TestCoverage;
 };
 
 type TestCatalogMemoLoad = {
@@ -1446,158 +1297,105 @@ async function waitUntil(predicate: () => boolean): Promise<void> {
 	throw new Error("Timed out waiting for view state.");
 }
 
-class TestStatsElement {
-	private readonly classes = new Set<string>();
-	private readonly attrs = new Map<string, string>();
-	private text = "";
-
-	asHtml(): HTMLElement {
-		return this as unknown as HTMLElement;
-	}
-
-	empty(): void {}
-
-	getText(): string { return this.text; }
-	setText(value: string): void { this.text = value; }
-
-	toggleClass(name: string, active: boolean): void {
-		if (active) this.classes.add(name);
-		else this.classes.delete(name);
-	}
-
-	removeClass(name: string): void {
-		this.classes.delete(name);
-	}
-
-	hasClass(name: string): boolean {
-		return this.classes.has(name);
-	}
-
-	setAttr(name: string, value: string): void {
-		this.attrs.set(name, value);
-	}
-
-	getAttr(name: string): string | null {
-		return this.attrs.get(name) ?? null;
-	}
-
-	removeAttribute(name: string): void {
-		this.attrs.delete(name);
-	}
-
-	createDiv(): HTMLElement {
-		return new TestStatsElement().asHtml();
-	}
-}
-
-function combineIndexes(summary: AggregateSummary, facets: AggregateFacets, catalogRevision: number): CatalogLibraryIndexesResult {
-	return { value: summary.value && facets.value ? { summary: summary.value, facets: facets.value } : null,
-		complete: summary.complete && facets.complete, coverage: summary.coverage, catalogRevision,
-		lifecycle: { state: "ready", persistent: true, writable: true, reason: null }, invalidated: false };
-}
-
 async function libraryFixture() {
 	await ensureObsidianStub();
 	const { KnomoView } = await import("../src/ui/KnomoView");
 	const view = Object.create(KnomoView.prototype) as QueryView;
-	Object.assign(view, { viewStateController: new KnomoViewStateController(), mobileSearchController: { isOpen: false, resetState: () => undefined, updateCatalogProgress: () => undefined } });
-	const requests: Array<ReturnType<typeof createDeferred<CatalogLibraryIndexesResult>>> = [];
+	const requests: Array<ReturnType<typeof createDeferred<CatalogLibraryIndexesResult | null>>> = [];
 	let renders = 0;
+	const result = (revision: number): CatalogLibraryIndexesResult => ({
+		value: { summary: { memoCount: revision, tagCount: 1, imageCount: 0, wordCount: revision },
+			facets: [{ key: "tag-" + revision, label: "tag-" + revision, count: revision }] },
+		complete: true, coverage: completeCoverage(), catalogRevision: revision,
+		lifecycle: { state: "ready", persistent: true, writable: true, reason: null }, invalidated: false,
+	});
 	Object.assign(view, {
-		catalogCoverage: completeCoverage(), catalogRevision: 1, libraryIndexRevision: 0, libraryIndexRun: 0,
-		libraryIndexesUpdating: false, trashViewClosed: false,
-		librarySummary: { memoCount: 1, tagCount: 1, imageCount: 0, wordCount: 1 },
-		libraryTagFacets: [{ key: "old", label: "old", count: 1 }],
+		viewStateController: new KnomoViewStateController(),
+		mobileSearchController: { isOpen: false, updateCatalogProgress: () => undefined },
+		catalogCoverage: completeCoverage(), catalogRevision: 1, libraryIndexScope: "A", libraryIndexRun: 0, trashViewClosed: false,
+		libraryIndexSnapshot: { scope: "A", revision: 1, value: result(1).value },
 		renderStats: () => { renders++; }, renderTags: () => { renders++; },
 		syncRecordStatsSource: () => false,
 		getCatalogReadService: () => ({ getLibraryIndexes: () => {
-			const request = createDeferred<CatalogLibraryIndexesResult>(); requests.push(request); return request.promise;
+			const request = createDeferred<CatalogLibraryIndexesResult | null>(); requests.push(request); return request.promise;
 		} }),
 	});
-	const result = (revision: number) => combineIndexes({ value: { memoCount: revision, tagCount: 1, imageCount: 0, wordCount: revision }, complete: true, coverage: completeCoverage() },
-		{ value: [{ key: `tag-${revision}`, label: `tag-${revision}`, count: revision }], complete: true, coverage: completeCoverage() }, revision);
 	return { view, requests, result, renders: () => renders };
 }
 
-test("P3 同上下文共享 Promise，多次 revision 变化只补最新读取", async () => {
+test("侧栏在 partial 到 complete 期间保留整份结果，只有 Catalog 刷新通知后才替换", async () => {
+	const h = await libraryFixture();
+	const original = h.view.libraryIndexSnapshot;
+	const stale = h.view.refreshCatalogLibraryIndexes();
+	h.view.updateCatalogProgress({ ...completeCoverage(), kind: "partial", pendingFileCount: 1 });
+	h.requests[0]!.resolve(h.result(2));
+	await stale;
+	h.view.updateCatalogProgress(completeCoverage());
+	assert.equal(h.view.libraryIndexSnapshot, original);
+	assert.equal(h.renders(), 0);
+	assert.equal(h.requests.length, 1, "进度通知不发起聚合");
+	const current = h.view.refreshCatalogLibraryIndexes();
+	h.requests[1]!.resolve(h.result(3));
+	await current;
+	assert.equal(h.view.catalogRevision, 1);
+	assert.deepEqual(h.view.libraryIndexSnapshot?.value, h.result(3).value);
+	assert.equal(h.renders(), 2, "统计和标签在同一轮更新");
+});
+
+test("侧栏合并等待中的通知，即使列表 revision 未变也查验最新版", async () => {
 	const h = await libraryFixture();
 	const first = h.view.refreshCatalogLibraryIndexes();
 	assert.strictEqual(h.view.refreshCatalogLibraryIndexes(), first);
-	h.view.catalogRevision = 2;
 	assert.strictEqual(h.view.refreshCatalogLibraryIndexes(), first);
-	h.view.catalogRevision = 3;
-	h.view.refreshCatalogLibraryIndexes();
 	assert.equal(h.requests.length, 1);
-	h.requests[0]!.resolve(h.result(1));
+	h.requests[0]!.resolve(null);
 	await waitUntil(() => h.requests.length === 2);
-	assert.equal(h.view.librarySummary!.memoCount, 1);
 	assert.equal(h.renders(), 0);
-	assert.strictEqual(h.view.refreshCatalogLibraryIndexes(), first);
 	h.requests[1]!.resolve(h.result(3));
 	await first;
 	assert.equal(h.requests.length, 2);
-	assert.equal(h.view.librarySummary!.memoCount, 3);
-	assert.equal(h.view.libraryTagFacets![0]!.key, "tag-3");
-	assert.equal(h.view.libraryIndexRevision, 3);
+	assert.equal(h.view.libraryIndexSnapshot?.revision, 3);
+	assert.equal(h.renders(), 2);
 });
 
-test("P3 拒绝来源 revision/coverage 不匹配及失效快照，后续刷新可重试", async () => {
-	const h = await libraryFixture();
-	for (const result of [h.result(2), { ...h.result(1), coverage: { ...completeCoverage(), configurationComplete: false } },
-		{ ...h.result(1), invalidated: true }]) {
-		const pending = h.view.refreshCatalogLibraryIndexes();
-		h.requests[h.requests.length - 1]!.resolve(result);
-		await pending;
-		assert.equal(h.view.libraryIndexRevision, -1);
-		assert.equal(h.view.libraryTagFacets![0]!.key, "old");
-	}
-	const retry = h.view.refreshCatalogLibraryIndexes();
-	h.requests[h.requests.length - 1]!.resolve(h.result(1));
-	await retry;
-	assert.equal(h.view.libraryIndexRevision, 1);
-});
-
-test("P3 失败清理进行中请求，保留旧值并允许重试", async () => {
+test("聚合失败保留旧值，后续重试恢复；失效结果不替换", async () => {
 	const h = await libraryFixture();
 	const failed = h.view.refreshCatalogLibraryIndexes();
 	h.requests[0]!.reject(new Error("read failed"));
 	await failed;
-	assert.equal(h.view.librarySummary!.memoCount, 1);
-	assert.equal(h.view.libraryIndexesUpdating, false);
+	assert.equal(h.view.libraryIndexSnapshot?.revision, 1);
+	assert.equal(h.view.libraryIndexError, true);
+	const stale = h.view.refreshCatalogLibraryIndexes();
+	h.requests[1]!.resolve({ ...h.result(2), invalidated: true });
+	await stale;
+	assert.equal(h.view.libraryIndexSnapshot?.revision, 1);
 	const retry = h.view.refreshCatalogLibraryIndexes();
-	assert.notStrictEqual(retry, failed);
-	h.requests[1]!.resolve(h.result(1));
+	h.requests[2]!.resolve(h.result(3));
 	await retry;
-	assert.equal(h.view.libraryIndexRevision, 1);
+	assert.equal(h.view.libraryIndexSnapshot?.revision, 3);
+	assert.equal(h.view.libraryIndexError, false);
 });
 
-test("P3 重绘代次使旧结果失效，关闭后不补读或重绘", async () => {
+test("Daily 范围 A→B→A 后仍拒绝首个 A 的迟到失败，关闭后拒绝新结果", async () => {
 	const h = await libraryFixture();
-	const pending = h.view.refreshCatalogLibraryIndexes();
-	h.view.libraryIndexRun++;
-	h.view.refreshCatalogLibraryIndexes();
-	h.requests[0]!.resolve(h.result(1));
-	await waitUntil(() => h.requests.length === 2);
-	assert.equal(h.renders(), 0);
+	const old = h.view.refreshCatalogLibraryIndexes();
+	h.view.updateSidebarDailyScope("B");
+	assert.equal(h.view.libraryIndexSnapshot?.scope ?? null, null);
+	h.view.updateSidebarDailyScope("A");
+	const current = h.view.refreshCatalogLibraryIndexes();
+	h.requests[1]!.resolve(h.result(3));
+	await current;
+	const renders = h.renders();
+	h.requests[0]!.reject(new Error("late failure"));
+	await old;
+	assert.equal(h.view.libraryIndexSnapshot?.revision, 3);
+	assert.equal(h.view.libraryIndexError, false);
+	assert.equal(h.renders(), renders);
+	const closing = h.view.refreshCatalogLibraryIndexes();
 	h.view.trashViewClosed = true;
-	h.requests[1]!.resolve(h.result(1));
-	await pending;
-	assert.equal(h.renders(), 0);
-	assert.equal(h.view.libraryIndexRevision, 0);
-});
-
-test("P3 同 revision 的 coverage 变化合并为最新请求", async () => {
-	const h = await libraryFixture();
-	const pending = h.view.refreshCatalogLibraryIndexes();
-	const coverage = { ...completeCoverage(), coveredFileCount: 2, totalFileCount: 2 };
-	h.view.updateCatalogProgress(coverage);
-	h.requests[0]!.resolve(h.result(1));
-	await waitUntil(() => h.requests.length === 2);
-	assert.equal(h.renders(), 0);
-	h.requests[1]!.resolve({ ...h.result(1), coverage });
-	await pending;
-	assert.equal(h.view.libraryIndexRevision, 1);
-	assert.equal(h.view.libraryTagFacets![0]!.key, "tag-1");
+	h.requests[2]!.resolve(h.result(4));
+	await closing;
+	assert.equal(h.renders(), renders);
 });
 
 async function searchQueryHarness() {

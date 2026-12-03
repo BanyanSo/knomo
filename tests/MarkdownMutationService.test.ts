@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import MarkdownIt from "markdown-it";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { TFile } from "obsidian";
+import { MarkdownView, TFile } from "obsidian";
 import type { App } from "obsidian";
 import { createDeferred } from "./helpers/deferred";
 import { ensureObsidianStub } from "./helpers/obsidianStub";
@@ -804,6 +804,7 @@ test("新建目标变化通过真实命令链路拒绝保存，Composer 保留�
 interface FixtureOptions {
 	onDailyConfirmed?: import("../src/services/MarkdownMutationService").MarkdownMutationServiceOptions["onDailyConfirmed"];
 	delayEditorDiskWrite?: boolean;
+	initialEditorContent?: string;
 	beforeCommit?: (file: TFile) => void;
 	beforeProcess?: (file: TFile) => void;
 	getLogicalDateForPath?: (path: string) => string;
@@ -826,7 +827,7 @@ function createFixture(options: FixtureOptions = {}) {
 	const writeCalls = { process: 0, editor: 0 };
 	const process = vault.process.bind(vault);
 	vault.process = async (file, update) => { writeCalls.process += 1; options.beforeProcess?.(file); return process(file, update); };
-	let editorContent: string | null = null;
+	let editorContent = options.initialEditorContent ?? null;
 	const editor = {
 		getValue: () => editorContent ?? vault.readText(activePath),
 		offsetToPos: (offset: number) => ({ line: 0, ch: offset }),
@@ -1042,6 +1043,32 @@ test("MemoCommand passes image validation to the actual creation date and preser
 	assert.equal((await fixture.getOnlyObservation("2026-08-22")).content, "original");
 });
 
+
+test("编辑器和选中版本未动时，磁盘同步新增仍会拒绝编辑、勾选和写入锚点", async t => {
+	for (const command of ["edit", "task", "anchor"] as const) await t.test(command, async () => {
+		const path = "Daily/2026-08-22.md";
+		const before = "## Memos\n- 09:00 before\n  - [ ] task\n";
+		const synced = before + "- 10:00 synced\n";
+		let commits = 0;
+		const f = createFixture({ activeEditor: true, initialEditorContent: before, initialFiles: { [path]: before },
+			beforeCommit: () => f.vault.writeText(path, synced), onDailyConfirmed: () => { commits += 1; } });
+		const observation = toHandle((await f.parse("2026-08-22"))[0]!);
+		const apply = () => {
+			switch (command) {
+				case "edit": return f.service.edit({ observation, content: "after", onDailyCommitted: () => { commits += 1; } });
+				case "task": return f.service.toggleTask({ observation, taskIndex: 0, checked: true });
+				case "anchor": return f.service.createBlockReference({ sourcePath: path, observation });
+			}
+		};
+		await assert.rejects(apply, MarkdownMutationStaleError);
+		assert.equal(f.vault.readText(path), synced);
+		assert.deepEqual(f.writeCalls, { editor: 0, process: 0 });
+		assert.deepEqual(f.committedPartitions, []);
+		assert.deepEqual(f.refreshedPaths, [[path]]);
+		assert.equal(commits, 0);
+		assert.equal(f.app.workspace.getActiveViewOfType(MarkdownView)?.editor.getValue(), before);
+	});
+});
 
 test("编辑器事务仅更新内存或磁盘读取失败时，不授权清理持久草稿", async () => {
 	for (const readFailure of [false, true]) {

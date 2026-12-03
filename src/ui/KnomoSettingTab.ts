@@ -956,16 +956,21 @@ export class KnomoSettingTab extends PluginSettingTab {
 			const result = await this.settingsService.migrateMonthlyMemoFolder(value);
 			const notices: string[] = [];
 			if (result.status === "migrated") {
-				notices.push(t(result.trashError || result.favoriteError ? "settings.monthlyFolder.applied" : "settings.monthlyFolder.saved"));
+				notices.push(t("settings.monthlyFolder.saved"));
+				if (result.favorite?.existing) notices.push(t("settings.monthlyFolder.favoriteExisting"));
+			} else {
+				notices.push(t("settings.monthlyFolder.unchanged"));
 			}
 			if (result.trashError) {
 				logContinuationFailure("monthly-folder-setting", "trash-relocation", result.trashError);
 				notices.push(t("settings.monthlyFolder.trashFailed"));
 			}
-			if (result.favoriteError) notices.push(t("settings.monthlyFolder.favoriteFailed", {
-				change: t("settings.monthlyFolder.change"), apply: t("settings.monthlyFolder.apply"),
-			}));
-			if (notices.length === 0) notices.push(t("settings.monthlyFolder.favoriteChecked"));
+			if (result.favorite?.error) {
+				notices.push(t("settings.monthlyFolder.favoriteIncomplete"));
+			}
+			if (result.favorite?.sourcePath) {
+				notices.push(t("settings.monthlyFolder.favoriteSource", { path: result.favorite.sourcePath }));
+			}
 			new Notice(notices.join("\n"));
 			await this.refreshCurrentConfiguration();
 			return true;
@@ -1108,7 +1113,7 @@ export class KnomoSettingTab extends PluginSettingTab {
 		try {
 			this.showAttentionResult(t("settings.rebuild.catalogStatus"), false, session, false);
 			await this.memoCommandService.rebuildLocalCatalog();
-			const status = await this.catalogReadService.getLibraryIndexes();
+			const status = await this.catalogReadService.getLibraryIndexStatus();
 			this.showAttentionResult(t(status.complete && !status.invalidated ? "settings.rebuild.catalogComplete" : "settings.rebuild.incomplete"),
 				!status.complete || status.invalidated, session);
 			try { await this.refreshOpenKnomoViews(); }

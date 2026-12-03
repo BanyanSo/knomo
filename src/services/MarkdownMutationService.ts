@@ -191,6 +191,7 @@ export class MarkdownMutationService implements MarkdownMutationContract {
 				expectedRevision: input.observation.sourceRevision,
 				validateTarget: (path, date) => this.assertDailyTarget(path, date),
 				update: (content, parsed) => {
+					input.validateSelection?.();
 					beforeObservation = findObservation(parsed, input.observation, file.path);
 					if (beforeObservation.existingBlockId !== null) {
 						blockId = beforeObservation.existingBlockId;

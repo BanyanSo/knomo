@@ -32,6 +32,8 @@ import { BeaconService } from "../../src/services/BeaconService";
 import { PluginDataStore } from "../../src/services/PluginDataStore";
 import { toCatalogMemoView } from "../../src/types/memoView";
 import { DailyBodyReadingContinuity } from "../../src/ui/DailyBodyReadingContinuity";
+import { DelayedLoadingIndicator } from "../../src/ui/DelayedLoadingIndicator";
+import { createFavoriteTimeContext } from "../../src/ui/FavoritePresentation";
 
 export function installDomHelpers(): void {
 	Object.assign(HTMLElement.prototype, {
@@ -83,6 +85,53 @@ function prepareBeaconSurface(flow: HTMLElement, options: { mobile: boolean; dar
 	document.body.style.setProperty("--text-normal", options.dark ? "#eee" : "#222");
 	document.body.style.setProperty("--text-muted", options.dark ? "#bbb" : "#666");
 	document.body.style.setProperty("--interactive-accent", "#8468dc");
+}
+
+export async function beaconWhileCatalogWaits(mobile: boolean) {
+	const { view, flow, makeMemo } = fixture(mobile);
+	prepareBeaconSurface(flow, { mobile, dark: false, reduce: true });
+	const beacon = makeMemo(1, 1, false), ordinary = makeMemo(2, 1, false);
+	let reveal: (() => void) | undefined;
+	const indicator = new DelayedLoadingIndicator({
+		scheduleTask: callback => { reveal = callback; return 1; },
+		cancelTask: () => { reveal = undefined; },
+	});
+	Object.assign(view, {
+		containerEl: { win: window, isShown: () => true },
+		viewStateController: new KnomoViewStateController(), memoSourceGeneration: 0,
+		settingsService: { getSettings: () => ({ timeBuoyEnabled: false }) },
+		beaconService: {
+			getSnapshot: (): BeaconSnapshot => ({ state: "ready", selection: 1, memo: beacon }),
+			isSelectedHandle: (handle: ObservationHandle) => sameBeaconHandle(beacon.catalog!.observationHandle, handle),
+		},
+		loadingIndicators: new Map([["cards", indicator]]),
+		getDailyNotesStatus: () => ({ enabled: true }), getFilteredMemos: () => view.memos,
+		catalogStatus: { content: "scanning", catalog: "partial", projection: "ready" },
+		catalogCoverage: null,
+		catalogReadState: "history_building", initialCatalogQueryPending: true, hasCommittedCatalogDesktopQuery: false,
+		catalogCursor: { catalog: { catalogRevision: 1 } }, cardFlowError: null, memos: [],
+		randomReunionController: { getSnapshot: () => ({ status: "idle" }) },
+		shuffleDayController: { getSnapshot: () => ({ status: "idle" }) },
+		trashMemoController: { getSnapshot: () => ({}) },
+		renderCardFlow: () => view.syncCardFlowPresentation(view.retainReadonlyMemoPresentation(view.getCurrentCardFlowPresentation()), null),
+	});
+	view.renderCardFlow();
+	const top = flow.querySelector("[data-beacon-top]")!;
+	const menu = top.querySelector<HTMLElement>(".knomo-card-menu")!;
+	menu.focus();
+	const before = { skeleton: !!flow.querySelector(".knomo-loading-skeleton"), more: view.canLoadOlderMemoPeriods() };
+	const paged = await view.loadNextCatalogPage();
+	reveal?.();
+	const placeholder = flow.querySelector(".knomo-loading-placeholder");
+	const waiting = { afterBeacon: top.nextElementSibling === placeholder, live: placeholder?.getAttribute("aria-live"),
+		focused: document.activeElement === menu, usable: !top.hasAttribute("inert") };
+	Object.assign(view, { hasCommittedCatalogDesktopQuery: true, initialCatalogQueryPending: false,
+		catalogCursor: null, memos: [beacon, ordinary], catalogReadState: "ready" });
+	view.renderCardFlow();
+	const ready = { focused: document.activeElement === menu, count: flow.querySelectorAll(".knomo-card").length,
+		sameBeacon: top === flow.querySelector("[data-beacon-top]"), skeleton: !!flow.querySelector(".knomo-loading-placeholder") };
+	view.syncBeaconMotion(undefined);
+	return { before, paged, waiting, ready };
 }
 
 function hydrateKnomoIcons(flow: HTMLElement) {
@@ -760,7 +809,10 @@ export async function pagedEditGeometry(options: { surface: "feed" | "buoy"; mob
 export async function favoriteRefreshGeometry(mobile: boolean) {
 	const h = fixture(mobile, true), { view, flow } = h;
 	h.context.enabled = false;
-	const memos = Array.from({ length: 24 }, (_, index) => h.makeMemo(index, 1, true));
+	const memos = Array.from({ length: 24 }, (_, index) => {
+		const memo = h.makeMemo(index, 1, true);
+		return { ...memo, catalog: { ...memo.catalog!, favorite: { favoriteId: String(index), starredAt: "2026-10-04T12:11:10.000Z" } } };
+	});
 	const readingIndex = 12;
 	const removedHandle = memos[readingIndex].catalog!.observationHandle;
 	let removed = false;
@@ -772,8 +824,9 @@ export async function favoriteRefreshGeometry(mobile: boolean) {
 		}) };
 	const progress = { persisted: memos.length, located: memos.length, matched: memos.length, waiting: 0, missing: 0 };
 	const state = new KnomoViewStateController(); state.activeNav = "favorites";
-	Object.assign(view, { viewStateController: state, favoriteService, getCatalogQueryFingerprint: () => "favorites",
-		favoriteWindow: { key: "favorites", version: 1, memos, pagesRead: 2, cursor: null, progress } });
+	Object.assign(view, { viewStateController: state, favoriteService });
+	view.favoriteWindow = { key: view.getFavoriteWindowKey(), version: 1, memos, pagesRead: 2, cursor: null, progress,
+		timeContext: createFavoriteTimeContext(new Date(2026, 10, 30)) };
 	const render = () => view.syncCardFlowPresentation(view.getFavoritePresentation(), null);
 	const cards = () => Array.from(flow.querySelectorAll<HTMLElement>(".knomo-card"));
 	const offset = (card: HTMLElement) => card.getBoundingClientRect().top - flow.getBoundingClientRect().top;
@@ -787,7 +840,9 @@ export async function favoriteRefreshGeometry(mobile: boolean) {
 	render(); await frames();
 	const reloading = cards();
 	const retained = reloading.length === before.length && reloading.every((card, index) => card === before[index]);
-	const paused = reloading.every(card => card.hasAttribute("inert"));
+	const actionsAvailable = reloading.every(card => !card.hasAttribute("inert"))
+		&& view.findMemoById(memos[readingIndex].id) === memos[readingIndex];
+	const countUnconfirmed = view.getFavoriteResultCount() === null;
 	const waitingScroll = flow.scrollTop;
 	// 用户可以在等待期间继续向下读。以查询接纳前的位置为准。
 	flow.scrollTop += 18;
@@ -796,7 +851,7 @@ export async function favoriteRefreshGeometry(mobile: boolean) {
 	favoriteService.status = "ready"; favoriteService.revision++; removed = true;
 	view.favoriteWindow = { ...view.favoriteWindow, version: favoriteService.revision, memos: memos.filter((_, index) => index !== readingIndex) };
 	render(); await frames();
-	return { retained, paused, start, waitingScroll, interactiveAgain: !neighbor.hasAttribute("inert"),
+	return { retained, actionsAvailable, countUnconfirmed, start, waitingScroll, neighborInteractive: !neighbor.hasAttribute("inert"),
 		count: cards().length, neighborOffset, finalOffset: offset(neighbor), sameImage: !!image && image === neighbor.querySelector("img") && neighbor.isConnected };
 }
 
@@ -854,6 +909,75 @@ export async function referrerRefreshGeometry(options: { mobile: boolean; remain
 		const next = await view.loadNextCatalogPage(); await h.settle();
 		return { samples, next, nextCount: view.memos.length, unique: new Set(view.memos.map((memo: MemoViewItem) => memo.id)).size };
 	} finally { unsubscribe(); read.relations.dispose(); }
+}
+
+export async function defaultFeedPageBoundaryGeometry(readToEnd: boolean) {
+	const h = fixture(), { view, flow } = h;
+	h.context.enabled = false;
+	const store = new InMemoryMemoCatalogStore(), catalog = new MemoCatalogService(store), parser = new DiaryMemoParser();
+	await catalog.open();
+	const date = "2026-11-08", recentPath = `Daily/${date}.md`;
+	const body = (prefix: string) => Array.from({ length: 100 }, (_, i) => `- 09:00 ${prefix} ${i}\n`).join("");
+	const original = body("Recent"), older = body("History");
+	let pending = false, content = original;
+	const seed = async (sourcePath: string, logicalDate: string, text: string) => {
+		const parsed = await parser.parse({ sourcePath, logicalDate, bytes: new TextEncoder().encode(text) });
+		await catalog.replaceFile({ inventory: { sourcePath, logicalDate, mtime: 1, size: text.length },
+			...parsed, parserVersion: 19, settingsFingerprint: "test", auditedAt: 1 });
+	};
+	await seed(recentPath, date, original);
+	await seed("Daily/2026-08-08.md", "2026-08-08", older);
+	const coverage = { kind: "complete" as const, coveredFromDate: null, pendingFileCount: 0, coveredFileCount: 2, totalFileCount: 2 };
+	await store.setCoverage(coverage);
+	const read = new CatalogReadService({ catalog, canReadDefaultFeedFile: () => true,
+		captureDefaultFeedInventory: () => pending ? null : { coverage: "full", fromDate: null, isCurrent: () => !pending, isOutsideRecent: () => false },
+		getScanSnapshot: () => ({ state: pending ? "scanning" : "idle", failedFileCount: 0 }) });
+	const file = Object.assign(new TFile(), { path: recentPath, stat: { ctime: 1, mtime: 1, size: content.length } });
+	const render = () => view.syncCardFlowPresentation({ type: "items", mode: "memo", headers: [], memos: view.memos }, null);
+	Object.assign(view, {
+		viewStateController: new KnomoViewStateController(), isDefaultListState: () => true, memos: [], confirmedTodayTimeBuoys: [],
+		catalogDesktopQueryRun: 0, catalogDesktopCountRun: 0, memoSourceGeneration: 0, catalogTodayTimeBuoys: null,
+		catalogReadService: read, shouldShowTodayTimeBuoys: () => false, getInitialCardBatchSize: () => 201,
+		catalogDesktopQueryFingerprint: null, memoLoadingPromise: null, memoLoadingFingerprint: null,
+		app: { vault: { getAbstractFileByPath: () => file, read: async () => content } },
+		mobileSearchController: { isOpen: false, getDisplayedMemos: () => [], applyMemoChanges() {} },
+		randomReunionController: { getSnapshot: () => ({ memos: null }), applyMemoChanges() {} },
+		shuffleDayController: { getSnapshot: () => ({ memos: [] }), applyMemoChanges() {} },
+		timeBuoyViewController: { getMemos: () => [], applyMemoChanges() {} },
+		trashMemoController: { getSnapshot: () => ({ trashMemos: [] }) },
+		settingsService: { getSettings: () => ({ timeBuoyEnabled: false }) }, renderedTimeBuoyEnabled: false,
+		getCardFlowStateKey: () => view.memos.map((memo: MemoViewItem) => memo.id).join(), getMobileSearchStateKey: () => "",
+		syncRecordStatsSource() {}, retainMemoCardPreviews() {}, resetVisibleMemos() {}, clearLoadingIndicators() {},
+		renderCardFlow: render, renderUiState: (request?: { renderCardFlow?: boolean }) => { if (request?.renderCardFlow !== false) render(); },
+		renderAllMemosLoadingState() {}, renderMobileSearchResultsIfChanged() {}, renderNextCardBatch() {},
+	});
+	try {
+		await view.reloadMemos(true);
+		while (view.memos.length < (readToEnd ? 200 : 150)) {
+			if (!await view.loadNextCatalogPage()) throw new Error("打开阅读窗口失败");
+		}
+		await h.settle();
+		const cards = () => [...flow.querySelectorAll<HTMLElement>(".knomo-card")];
+		const reader = cards()[120]!;
+		const offset = () => reader.getBoundingClientRect().top - flow.getBoundingClientRect().top;
+		flow.scrollTop += offset() + 12;
+		await frames();
+		const sample = () => ({ offset: offset(), sameCard: reader.isConnected, count: cards().length, scroll: flow.scrollTop });
+		const before = sample(), oldMemo = view.memos[0] as MemoViewItem;
+		pending = true;
+		content += "- 13:00 New record\n";
+		await view.checkConfirmedDailyFile(recentPath, false, file);
+		await seed(recentPath, date, content);
+		await view.handleCatalogFileCommitted(recentPath, await read.getFileSourceRevision(recentPath));
+		render();
+		await h.settle();
+		const waiting = sample();
+		const revoked = view.findMemoById(oldMemo.id) === null;
+		pending = false;
+		await view.refresh();
+		await h.settle();
+		return { before, waiting, final: sample(), revoked };
+	} finally { catalog.close(); }
 }
 
 export async function mobileRevisionGeometry(options: {

@@ -6,6 +6,7 @@ import type { RecordStatsSearchFilter, ScopeFilter, SearchDateFilter } from "./v
 import { getRecordStatsSearchFilterKey } from "./viewFilters";
 import type { SidebarNav } from "./viewNavigation";
 import type { CatalogCoverage } from "../types/catalog";
+import type { FavoriteSort } from "../types/favorite";
 
 export function catalogCoverageKey(coverage: CatalogCoverage | null): string {
 	return JSON.stringify(coverage == null ? null : [coverage.kind, coverage.configurationComplete, coverage.coveredFromDate, coverage.pendingFileCount, coverage.coveredFileCount, coverage.totalFileCount]);
@@ -20,6 +21,7 @@ interface CardFlowViewStateKeyOptions {
 	searchQuery: string;
 	searchDateFilter: SearchDateFilter | null;
 	recordStatsSearchFilter: RecordStatsSearchFilter | null;
+	favoriteSort?: FavoriteSort;
 }
 
 interface CardFlowStateKeyOptions {
@@ -47,6 +49,7 @@ export function getCardFlowViewStateKey(options: CardFlowViewStateKeyOptions): s
 		options.searchQuery.trim().toLowerCase(),
 		options.searchDateFilter ?? "",
 		getRecordStatsSearchFilterKey(options.recordStatsSearchFilter),
+		options.favoriteSort ?? "",
 	]);
 }
 
@@ -75,12 +78,14 @@ export function getCardFlowStateKey(options: CardFlowStateKeyOptions): string {
 	}
 	if (options.presentation.type === "empty") {
 		return getStateKey(["empty", options.presentation.title, options.presentation.description,
+			String(options.presentation.loading === true),
 			getCardFlowHeadersStateKey(options.presentation.headers ?? [])]);
 	}
 	return getStateKey([
 		"items",
 		options.presentationContextKey ?? "",
 		options.presentation.mode,
+		String(options.presentation.loading === true),
 		getCardFlowHeadersStateKey(options.presentation.headers),
 		getMemoListStateKey(options.presentation.memos),
 	]);

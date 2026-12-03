@@ -1,337 +1,391 @@
-import { TFile, TFolder, Vault, type App } from "obsidian";
+import { TFile, TFolder, type App } from "obsidian";
 import { favoriteLocation, type FavoriteCollection, type FavoriteItem } from "../types/favorite";
 import { assertVaultPath } from "./TrashSnapshotStore";
-import { ensureFolder } from "../utils/vault";
+import { ensureFolder, getParentFolderPath } from "../utils/vault";
 import { logContinuationFailure } from "../utils/continuationDiagnostics";
 
 const FILE_NAME = "knomo-favorite.json";
-const STORAGE_KEY = "knomo.favorites.file";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-type Hint = { path: string; collectionId: string };
 type WorkingCopy = { path: string; file: TFile; text: string; data: FavoriteCollection };
-type StoreState = { status: "loading" | "error" | "conflict" } | { status: "ready"; copy: WorkingCopy | null };
-type Operation = { folder: string; generation: number; copy: WorkingCopy | null };
+type StoreState = { status: "loading" | "error"; path: string | null }
+	| { status: "ready"; path: string; copy: WorkingCopy | null };
+export type FavoriteSelection = { readonly path: string; readonly file: TFile | null; readonly collectionId: string | null };
+export type FavoriteRelocation = { existing?: true; sourcePath?: string; error?: string };
+type FileEvent = "create" | "modify" | "delete" | "rename";
+type ActiveRelocation = { source: string; target: string; changed: boolean; sourceSelection?: FavoriteSelection };
 
-class FavoriteConflict extends Error {}
-class FavoriteDiscoveryChanged extends Error {}
-
+export class FavoriteSelectionChangedError extends Error {}
+export class FavoriteUnavailableError extends Error {
+	constructor(message: string, readonly cause?: unknown) { super(message); }
+}
 export class FavoriteStore {
-	private state: StoreState = { status: "loading" };
-	private hint: Hint | undefined;
-	private readonly listeners = new Set<() => void>();
-	private candidates: Set<string> | undefined;
-	private readonly reads = new Map<string, WorkingCopy>();
+	private state: StoreState = { status: "loading", path: null };
+	private readonly listeners = new Set<(keepAnchorTracking: boolean) => void>();
 	private queue: Promise<unknown> = Promise.resolve();
-	private generation = 0;
-	private fileGeneration = 0;
+	private selection: FavoriteSelection | null = null;
+	private readRevision = 0;
+	private locationRevision = 0;
 	private closed = false;
-	private refreshPending = false;
+	private refreshPending?: Promise<void>;
+	private refreshNeeded = false;
 	private started = false;
+	private relocation?: ActiveRelocation;
 
 	constructor(private readonly app: App, private readonly getFolder: () => string,
-		private readonly isReady = () => app.workspace.layoutReady) {
-		try {
-			const hint = app.loadLocalStorage?.(STORAGE_KEY) as Hint | null;
-			if (hint && typeof hint.path === "string" && typeof hint.collectionId === "string" && UUID.test(hint.collectionId)
-				&& this.validLocation(hint.path)) this.hint = hint;
-		} catch (error) { this.report("hint", error); }
-	}
+		private readonly isReady = () => app.workspace.layoutReady) {}
 
 	getState(): StoreState { return this.state; }
-	subscribe(listener: () => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
-	dispose(): void { this.closed = true; this.generation++; this.reads.clear(); this.listeners.clear(); }
+	get identity(): FavoriteSelection | undefined { return this.selection ?? undefined; }
+	subscribe(listener: (keepAnchorTracking: boolean) => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
+	dispose(): void {
+		this.closed = true;
+		this.selection = null;
+		this.listeners.clear();
+	}
 
 	retry(force = true): Promise<void> {
+		if (this.closed) return Promise.resolve();
+		if (!force) {
+			if (this.refreshPending) return this.refreshPending;
+			if (this.isCurrent() && this.state.status === "ready") return Promise.resolve();
+		}
 		this.started = true;
-		return this.serial(async () => {
-			if (!this.closed && this.isReady() && (force || this.state.status !== "ready")) await this.reconcile(true);
+		this.refreshNeeded = true;
+		return this.refreshPending ??= this.serial(async () => {
+			try { if (this.refreshNeeded) await this.reload(); }
+			finally { this.refreshPending = undefined; }
 		});
 	}
 
-	configurationChanged(): void { this.invalidate(); }
-
-	fileChanged(path: string, oldPath?: string, folder?: TFolder): void {
-		if (this.closed || !this.started) return;
-		const paths = oldPath === undefined ? [path] : [oldPath, path];
-		const related = [...this.candidates ?? [], ...this.reads.keys(), this.hint?.path];
-		try { related.push(this.pathFor(this.getFolder())); } catch { /* 配置故障由发现流程报告。 */ }
-		if (!paths.some(changed => (basename(changed) === FILE_NAME && this.validLocation(changed)
-			&& this.app.vault.getAbstractFileByPath(changed) instanceof TFile)
-			|| related.some(current => current && within(current, changed))) && (!folder || !this.folderHasCandidate(folder))) return;
-		for (const changed of paths) {
-			for (const cached of this.reads.keys()) if (within(cached, changed)) this.reads.delete(cached);
-		}
-		// 父目录事件只重建文件名候选集合，未变化的候选无需重新读盘。
-		if (folder || paths.some(changed => basename(changed) !== FILE_NAME)) this.candidates = undefined;
-		else if (this.candidates) for (const changed of paths) {
-			if (this.validLocation(changed) && this.app.vault.getAbstractFileByPath(changed) instanceof TFile) this.candidates.add(changed);
-			else this.candidates.delete(changed);
-		}
-		this.fileGeneration++;
-		this.invalidate();
+	configurationChanged(): void {
+		this.locationRevision++;
+		this.invalidateSelection(this.currentPath());
+		if (this.started) void this.retry();
 	}
 
-	run<T>(action: (operation: Operation) => Promise<T>): Promise<T> {
-		this.started = true;
+	fileChanged(path: string, event: FileEvent = "modify", oldPath?: string): void {
+		if (this.closed || !this.started) return;
+		const touches = (current: string) => within(current, path) || oldPath !== undefined && within(current, oldPath);
+		const move = this.relocation;
+		// 目标的 create 可能来自本次复制。后续用创建所得的文件对象和字节确认目标。
+		if (move && (touches(move.source) || (event !== "create" && touches(move.target)))) move.changed = true;
+		const configured = this.currentPath();
+		if (!configured || !touches(configured)) return;
+		if (event === "delete" || event === "rename") {
+			this.locationRevision++;
+			this.invalidateSelection(configured);
+		} else {
+			this.readRevision++;
+			this.isCurrent();
+		}
+		void this.retry();
+	}
+
+	select(): FavoriteSelection | undefined {
+		return this.isReady() && this.isCurrent() && this.state.status === "ready" ? this.identity : undefined;
+	}
+
+	isCurrent(): boolean {
+		if (this.closed) return false;
+		const path = this.currentPath();
+		const selected = this.selection;
+		if (path === this.state.path && (!selected || this.app.vault.getAbstractFileByPath(selected.path) === selected.file
+			&& (!selected.file || selected.file.path === selected.path))) return true;
+		if (path !== this.state.path) this.locationRevision++;
+		this.invalidateSelection(path);
+		if (this.started) void this.retry();
+		return false;
+	}
+
+	private assertSelection(selection: FavoriteSelection): void {
+		if (!this.isReady() || !this.isCurrent() || selection !== this.selection || this.state.status === "error") {
+			throw new FavoriteSelectionChangedError("Favorites selection changed.");
+		}
+	}
+
+	run<T>(action: (selection: FavoriteSelection) => Promise<T>, selection = this.select()): Promise<T> {
 		return this.serial(async () => {
 			try {
-				const operation = await this.inspect(true, false);
-				this.accept(operation.copy);
-				return await action(operation);
+				if (!selection) throw new FavoriteUnavailableError("Favorites file unavailable.");
+				this.assertSelection(selection);
+				return await action(selection);
 			} catch (error) {
-				await this.reconcile(true);
-				this.report("operation", error);
+				if (error instanceof FavoriteUnavailableError || error instanceof FavoriteSelectionChangedError) await this.reload();
 				throw error;
 			}
 		});
 	}
 
-	assertOperation(operation: Operation): void {
-		if (this.closed || !this.isReady() || operation.folder !== this.getFolder()) throw new FavoriteDiscoveryChanged("Favorites configuration changed.");
-		if (operation.generation !== this.generation) throw new FavoriteDiscoveryChanged("Favorites file discovery changed.");
-		if (operation.copy && !this.isFile(operation.copy.file, operation.copy.path)) throw new FavoriteDiscoveryChanged("Favorites file moved.");
+	// 拾星会写 Daily 锚点，因此先确认菜单绑定的拾星文件仍可用。
+	async guardAnchor(selection: FavoriteSelection): Promise<() => void> {
+		const revision = this.readRevision;
+		const guard = () => {
+			this.assertSelection(selection);
+			if (revision !== this.readRevision) throw new FavoriteSelectionChangedError("Favorites changed while preparing the anchor.");
+		};
+		const copy = await this.inspect(selection.path);
+		guard();
+		if ((copy?.file ?? null) !== selection.file || (copy?.data.collectionId ?? null) !== selection.collectionId) {
+			throw new FavoriteSelectionChangedError("Favorites selection changed.");
+		}
+		return guard;
 	}
 
-	async commit(operation: Operation, update: (items: FavoriteItem[]) => FavoriteItem[],
-		guard: () => void = () => undefined, verifySource?: () => Promise<void>): Promise<void> {
-		this.assertOperation(operation);
-		let expected: FavoriteCollection | undefined;
-		let file: TFile;
-		if (operation.copy) {
-			const copy = operation.copy;
-			file = copy.file;
-			if (verifySource) await verifySource();
-			this.assertOperation(operation);
-			await this.app.vault.process(file, text => {
-				this.assertOperation(operation);
-				guard();
-				const current = parseFavoriteCollection(text);
-				if (current.collectionId !== copy.data.collectionId) throw new FavoriteConflict("Favorites collection changed.");
-				expected = { ...current, items: update(current.items) };
-				return sameCollection(expected, current) ? text : encode(expected);
-			});
-		} else {
-			const path = this.pathFor(operation.folder);
-			await this.assertVacant(path);
-			await ensureFolder(this.app, operation.folder);
-			const latest = await this.inspect(true);
-			if (latest.folder !== operation.folder || latest.copy) throw new FavoriteDiscoveryChanged("Favorites appeared before first save.");
-			if (verifySource) await verifySource();
-			this.assertOperation(latest);
-			guard();
-			expected = { kind: "knomo-favorite", version: 1, collectionId: crypto.randomUUID(), items: update([]) };
-			file = await this.app.vault.create(path, encode(expected));
-			// 即使读回失败，已创建文件也构成历史证据。
-			this.remember({ path, collectionId: expected.collectionId });
+	async prepareCreation(selection: FavoriteSelection): Promise<void> {
+		if (!selection.file) await this.prepareDestination(selection.path, () => this.assertSelection(selection));
+	}
+
+	async commit(selection: FavoriteSelection, update: (items: FavoriteItem[]) => FavoriteItem[],
+		guard?: () => void): Promise<void> {
+		this.assertSelection(selection);
+		const { path } = selection;
+		const locationRevision = this.locationRevision;
+		let file = selection.file;
+		let expected: string | undefined;
+		try {
+			if (file) {
+				await this.app.vault.process(file, text => {
+					this.assertSelection(selection);
+					guard?.();
+					const current = parseWorkingCopy(text, path);
+					if (current.collectionId !== selection.collectionId) throw new FavoriteSelectionChangedError("Favorites collection changed.");
+					const items = update(current.items);
+					return expected = items === current.items ? text : encode({ ...current, items });
+				});
+			} else {
+				guard?.();
+				this.assertDestinationLoaded(path);
+				expected = encode({ kind: "knomo-favorite", version: 1, collectionId: crypto.randomUUID(), items: update([]) });
+				file = await this.app.vault.create(path, expected);
+			}
+		} catch (error) {
+			if (expected === undefined) throw error;
+			this.report("write", error);
 		}
-		this.reads.delete(file.path);
-		const actual = await this.inspect(true, false);
-		this.assertOperation(actual);
-		if (actual.folder !== operation.folder || actual.copy?.file !== file || !expected || !sameCollection(actual.copy.data, expected)) {
+		// 即使宿主报告写入失败，也只重读当前路径来确认本次结果。
+		await this.reload();
+		const actual = this.state.status === "ready" ? this.state.copy : null;
+		if (!actual || actual.path !== path || actual.file !== file || locationRevision !== this.locationRevision
+			|| !this.isReady() || !this.isCurrent() || expected === undefined
+			|| (actual.text !== expected && JSON.stringify(actual.data) !== JSON.stringify(parseFavoriteCollection(expected)))) {
 			throw new Error("Favorites write could not be confirmed.");
 		}
-		this.accept(actual.copy);
 	}
 
-	relocate(newFolder: string, saveSettings: () => Promise<void>): Promise<{ favoriteError?: string }> {
+	relocate(newFolder: string, saveSettings: () => Promise<void>): Promise<FavoriteRelocation> {
 		this.started = true;
 		return this.serial(async () => {
-			let source: WorkingCopy | null = null;
+			const oldPath = this.currentPath();
+			const oldLocation = this.locationRevision;
+			const result: FavoriteRelocation = {};
 			let target: WorkingCopy | null = null;
-			let copiedFileGeneration: number | undefined;
-			let favoriteError: string | undefined;
+			let source: WorkingCopy | null = null;
+			let confirmedCopy: WorkingCopy | undefined;
+			const fail = (error: unknown) => {
+				delete result.existing;
+				result.error = String(error);
+				this.report("relocate", error);
+			};
 			try {
-				const operation = await this.inspect(true);
-				source = operation.copy;
 				const path = this.pathFor(newFolder);
-				if (source && source.path !== path) {
-					await this.assertVacant(path);
-					await ensureFolder(this.app, newFolder);
-					const latest = await this.inspect(true);
-					if (latest.folder !== operation.folder || latest.copy?.file !== source.file || latest.copy.text !== source.text)
-						throw new Error("Favorites source changed before copying.");
-					await this.assertVacant(path);
-					this.assertOperation(latest);
-					const file = await this.app.vault.create(path, source.text);
-					this.candidates = undefined;
-					const generation = this.generation;
-					target = await this.read(path, true);
-					if (target.file !== file || target.text !== source.text) throw new Error("Favorites copy could not be confirmed.");
-					await this.verifyPair(source, target, operation.folder, generation);
-					copiedFileGeneration = this.fileGeneration;
-				} else if (!source) {
-					await this.assertVacant(path);
-					this.assertOperation(operation);
+				if (oldPath && oldPath !== path) {
+					target = await this.inspect(path);
+					if (target) result.existing = true;
+					else {
+						const move: ActiveRelocation = this.relocation = { source: oldPath, target: path, changed: false };
+						const guard = () => this.assertRelocation(oldPath, oldLocation, move.changed);
+						guard();
+						source = await this.inspect(oldPath);
+						if (source) {
+							await this.prepareDestination(path, guard);
+							const checkSource = await this.verifyCopy(source);
+							guard();
+							checkSource();
+							this.assertDestinationLoaded(path);
+							const file = await this.app.vault.create(path, source.text);
+							const destination = { ...source, path, file };
+							const checkTarget = await this.verifyCopy(destination);
+							guard();
+							checkSource();
+							checkTarget();
+							target = destination;
+							const selection = this.selection;
+							if (selection?.path === source.path && selection.file === source.file && selection.collectionId === source.data.collectionId) {
+								move.sourceSelection = selection;
+							}
+						}
+					}
 				}
 			} catch (error) {
-				favoriteError = String(error);
-				this.report("relocate", error);
+				fail(error);
 			}
-
-			try { await saveSettings(); }
-			catch (error) {
-				await this.reconcile(true);
-				throw error;
+			try {
+				await saveSettings();
+				if (source && target) {
+					try {
+						const revision = this.locationRevision;
+						const checkTarget = await this.verifyCopy(target);
+						const checkSource = await this.verifyCopy(source);
+						this.assertRelocation(target.path, revision, this.relocation?.changed);
+						checkTarget();
+						checkSource();
+						await this.app.fileManager.trashFile(source.file);
+						await this.assertVacant(source.path);
+						if (this.relocation?.sourceSelection) confirmedCopy = target;
+					} catch (error) { fail(error); }
+				}
+			} finally {
+				this.relocation = undefined;
+				await this.reload(confirmedCopy);
 			}
-
-			if (source && target && copiedFileGeneration !== undefined) {
-				try {
-					// 设置保存可触发配置失效，文件变更仍由文件对象和原字节复核。
-					if (this.getFolder() !== newFolder || this.fileGeneration !== copiedFileGeneration) throw new Error("Favorites destination configuration was not saved.");
-					const generation = this.generation;
-					await this.verifyPair(source, target, newFolder, generation);
-					await this.app.fileManager.trashFile(source.file);
-					await this.assertVacant(source.path);
-					this.candidates = undefined;
-					const actual = await this.inspect(true);
-					if (actual.copy?.file !== target.file || actual.copy.text !== target.text) throw new Error("Favorites relocation was not confirmed.");
-					this.accept(actual.copy);
-				} catch (error) {
-					favoriteError = String(error);
-					this.report("relocate", error);
+			if (target && !result.error) {
+				const active = this.state.status === "ready" ? this.state.copy : null;
+				if (!active || active.path !== target.path || (source && (active.file !== target.file || active.text !== target.text))) {
+					fail(new Error("Favorites destination could not be confirmed after relocation."));
 				}
 			}
-			await this.reconcile(true);
-			return { favoriteError };
-		});
-	}
-
-	private async verifyPair(source: WorkingCopy, target: WorkingCopy, folder: string, generation: number): Promise<void> {
-		const paths = this.listCandidates(true);
-		if (paths.length !== 2 || !paths.includes(source.path) || !paths.includes(target.path))
-			throw new FavoriteConflict("Favorites candidates changed during relocation.");
-		for (const copy of [target, source]) {
-			const actual = await this.read(copy.path, true);
-			if (actual.file !== copy.file || actual.text !== copy.text) throw new Error("Favorites source or copy changed.");
-		}
-		if (this.closed || folder !== this.getFolder() || generation !== this.generation
-			|| !this.isFile(source.file, source.path) || !this.isFile(target.file, target.path)) throw new FavoriteDiscoveryChanged("Favorites relocation changed.");
-	}
-
-	private invalidate(): void {
-		this.generation++;
-		if (this.closed || !this.started) return;
-		this.publish({ status: "loading" });
-		if (this.refreshPending) return;
-		this.refreshPending = true;
-		void this.serial(async () => {
-			this.refreshPending = false;
-			if (!this.closed && this.isReady()) await this.reconcile(false);
-		});
-	}
-
-	private async reconcile(force: boolean): Promise<void> {
-		try { this.accept((await this.inspect(force)).copy); }
-		catch (error) {
-			if (this.closed || error instanceof FavoriteDiscoveryChanged) return;
-			this.publish({ status: error instanceof FavoriteConflict ? "conflict" : "error" });
-			this.report("read", error);
-		}
-	}
-
-	private async inspect(force: boolean, rescan = force): Promise<Operation> {
-		if (this.closed || !this.isReady()) throw new FavoriteDiscoveryChanged("Vault file discovery is not ready.");
-		const folder = this.getFolder();
-		const configured = this.pathFor(folder);
-		const generation = this.generation;
-		const paths = new Set(this.listCandidates(rescan));
-		for (const path of new Set([configured, this.hint?.path])) {
-			if (!path) continue;
-			const file = this.app.vault.getAbstractFileByPath(path);
-			if (file) paths.add(path);
-			else if (await this.app.vault.adapter.exists(path)) throw new Error("Favorites file has not loaded: " + path);
-		}
-		const copies: WorkingCopy[] = [];
-		for (const path of paths) copies.push(await this.read(path, force));
-		if (copies.length > 1 || (this.hint && copies[0]?.data.collectionId !== this.hint.collectionId))
-			throw new FavoriteConflict("Favorites collection is missing or conflicts with another file.");
-		if (!copies.length) await this.assertVacant(configured);
-		const operation = { folder, generation, copy: copies[0] ?? null };
-		this.assertOperation(operation);
-		return operation;
-	}
-
-	private listCandidates(force: boolean): string[] {
-		if (force || !this.candidates) {
-			const candidates = new Set<string>();
-			for (const { path } of this.app.vault.getFiles()) {
-				if (basename(path) === FILE_NAME && this.validLocation(path)) candidates.add(path);
+			if (oldPath && oldPath !== this.currentPath() && this.app.vault.getAbstractFileByPath(oldPath) instanceof TFile) {
+				result.sourcePath = oldPath;
 			}
-			this.candidates = candidates;
-		}
-		return [...this.candidates];
-	}
-
-	private folderHasCandidate(folder: TFolder): boolean {
-		let found = false;
-		// 宿主可能只通知父目录，搬入的新候选没有单独的文件事件。
-		Vault.recurseChildren(folder, file => {
-			if (!found && file instanceof TFile && basename(file.path) === FILE_NAME && this.validLocation(file.path)) found = true;
+			return result;
 		});
-		return found;
 	}
 
-	private async read(path: string, force: boolean): Promise<WorkingCopy> {
-		if (!this.validLocation(path)) throw new Error("Invalid Favorites file path.");
+	private assertRelocation(path: string, revision: number, changed = false): void {
+		if (this.closed || !this.isReady() || path !== this.currentPath() || revision !== this.locationRevision || changed) {
+			throw new FavoriteSelectionChangedError("Favorites changed during relocation.");
+		}
+	}
+
+	private async verifyCopy({ path, file, text }: WorkingCopy): Promise<() => void> {
+		const { ctime, mtime, size } = file.stat;
+		const check = () => {
+			if (!this.isFile(file, path) || file.stat.ctime !== ctime || file.stat.mtime !== mtime || file.stat.size !== size) {
+				throw new FavoriteSelectionChangedError("Favorites changed during relocation.");
+			}
+		};
+		check();
+		if (await this.app.vault.read(file) !== text) throw new FavoriteSelectionChangedError("Favorites changed during relocation.");
+		check();
+		return check;
+	}
+
+	private async reload(confirmedCopy?: WorkingCopy): Promise<void> {
+		while (!this.closed) {
+			this.refreshNeeded = false;
+			const revision = this.readRevision;
+			const path = this.currentPath();
+			if (!this.isReady()) { this.publish({ status: "loading", path }); return; }
+			try {
+				if (!path) throw new FavoriteUnavailableError("Favorites path or settings unavailable.");
+				const copy = await this.inspect(path);
+				if (this.closed) return;
+				if (revision !== this.readRevision || path !== this.currentPath()) continue;
+				if (!this.isReady()) { this.publish({ status: "loading", path }); return; }
+				const previous = this.selection;
+				const file = copy?.file ?? null;
+				const collectionId = copy?.data.collectionId ?? null;
+				const selection = previous?.path === path && previous.file === file && previous.collectionId === collectionId
+					? previous : { path, file, collectionId };
+				const keepAnchorTracking = !!confirmedCopy && confirmedCopy.path === path
+					&& copy?.file === confirmedCopy.file && copy.text === confirmedCopy.text;
+				this.publish({ status: "ready", path, copy }, selection, keepAnchorTracking);
+			} catch (error) {
+				if (revision !== this.readRevision || path !== this.currentPath()) continue;
+				const selection = path !== null && this.selection?.path === path
+					&& this.app.vault.getAbstractFileByPath(path) === this.selection.file ? this.selection : null;
+				this.publish({ status: "error", path }, selection);
+				this.report("read", error);
+			}
+			return;
+		}
+	}
+
+	private async inspect(path: string): Promise<WorkingCopy | null> {
 		const file = this.app.vault.getAbstractFileByPath(path);
-		if (!(file instanceof TFile)) throw new Error("Favorites path is occupied: " + path);
-		const cached = this.reads.get(path);
-		if (!force && cached?.file === file) return cached;
-		const generation = this.generation;
-		const text = await this.app.vault.read(file);
-		if (generation !== this.generation || !this.isFile(file, path)) throw new FavoriteDiscoveryChanged("Favorites changed during read.");
-		const copy = { path, file, text, data: parseFavoriteCollection(text) };
-		this.reads.set(path, copy);
-		return copy;
+		if (file instanceof TFile) {
+			let text: string;
+			try { text = await this.app.vault.read(file); }
+			catch (error) { throw new FavoriteUnavailableError("Cannot read Favorites file at " + path, error); }
+			if (!this.isFile(file, path)) throw new FavoriteSelectionChangedError("Favorites file moved.");
+			return { path, file, text, data: parseWorkingCopy(text, path) };
+		}
+		await this.assertVacant(path);
+		return null;
+	}
+
+	private async prepareDestination(path: string, guard: () => void): Promise<void> {
+		guard();
+		const parent = getParentFolderPath(path);
+		try { if (parent) await ensureFolder(this.app, parent); }
+		catch (error) { throw new FavoriteUnavailableError("Cannot prepare Favorites folder: " + parent, error); }
+		await this.assertVacant(path);
+		guard();
+	}
+
+	private async assertVacant(path: string): Promise<void> {
+		const vault = this.app.vault;
+		if (vault.getAbstractFileByPath(path)) throw new FavoriteSelectionChangedError("Favorites path is occupied: " + path);
+		for (const parent of parents(path)) {
+			const file = vault.getAbstractFileByPath(parent);
+			if (!(file instanceof TFolder) && (file || await this.existsOnDisk(parent))) {
+				throw new FavoriteUnavailableError("Favorites folder unavailable: " + parent);
+			}
+		}
+		if (await this.existsOnDisk(path)) throw new FavoriteUnavailableError("Favorites path is not vacant: " + path);
+		if (vault.getAbstractFileByPath(path)) throw new FavoriteSelectionChangedError("Favorites selection changed.");
+	}
+
+	private async existsOnDisk(path: string): Promise<boolean> {
+		try { return await this.app.vault.adapter.exists(path); }
+		catch (error) { throw new FavoriteUnavailableError("Cannot check Favorites path: " + path, error); }
+	}
+
+	private assertDestinationLoaded(path: string): void {
+		if (this.app.vault.getAbstractFileByPath(path)) throw new FavoriteSelectionChangedError("Favorites selection changed.");
+		const parent = getParentFolderPath(path);
+		if (parent && !(this.app.vault.getAbstractFileByPath(parent) instanceof TFolder)) {
+			throw new FavoriteUnavailableError("Favorites folder unavailable: " + parent);
+		}
+	}
+
+	private currentPath(): string | null {
+		try { return this.pathFor(this.getFolder()); }
+		catch { return null; }
 	}
 
 	private pathFor(folder: string): string {
 		const path = folder ? folder + "/" + FILE_NAME : FILE_NAME;
-		if (!this.validLocation(path)) throw new Error("Invalid Favorites folder.");
-		return path;
-	}
-
-	private validLocation(path: string): boolean {
 		assertVaultPath(path);
-		const parts = path.split("/");
-		return parts.pop() === FILE_NAME && !within(path, this.app.vault.configDir)
-			&& !parts.some(part => /^(?:\.trash|\.obsidian|_knomo-system)$/iu.test(part));
+		const configDir = this.app.vault.configDir;
+		if ((configDir && within(path.toLowerCase(), configDir.toLowerCase()))
+			|| folder.split("/").some(part => /^(?:\.trash|\.obsidian|_knomo-system)$/iu.test(part))) {
+			throw new FavoriteUnavailableError("Invalid Favorites path: " + path);
+		}
+		return path;
 	}
 
 	private isFile(file: TFile, path: string): boolean {
 		return file.path === path && this.app.vault.getAbstractFileByPath(path) === file;
 	}
 
-	private async assertVacant(path: string): Promise<void> {
-		if (this.app.vault.getAbstractFileByPath(path) || await this.app.vault.adapter.exists(path))
-			throw new Error("Favorites destination is occupied: " + path);
-		const parts = path.split("/").slice(0, -1);
-		for (let index = 1; index <= parts.length; index++) {
-			const parent = parts.slice(0, index).join("/");
-			const file = this.app.vault.getAbstractFileByPath(parent);
-			if (file ? !(file instanceof TFolder) : await this.app.vault.adapter.exists(parent))
-				throw new Error("Favorites parent is unavailable: " + parent);
-		}
+	private invalidateSelection(path: string | null): void {
+		this.readRevision++;
+		const move = this.relocation;
+		// 本次复制可接续已确认的锚点线索。旧选择仍随路径失效。
+		const keepAnchorTracking = !!move?.sourceSelection && move.sourceSelection === this.selection
+			&& !move.changed && move.target === path;
+		this.publish({ status: "loading", path }, null, keepAnchorTracking);
 	}
 
-	private accept(copy: WorkingCopy | null): void {
-		if (this.closed) return;
-		if (copy) this.remember({ path: copy.path, collectionId: copy.data.collectionId });
-		this.publish({ status: "ready", copy });
-	}
-
-	private remember(hint: Hint): void {
-		if (this.hint?.path === hint.path && this.hint.collectionId === hint.collectionId) return;
-		this.hint = hint;
-		try { this.app.saveLocalStorage?.(STORAGE_KEY, hint); } catch (error) { this.report("hint", error); }
-	}
-
-	private publish(state: StoreState): void {
-		if (this.closed || (this.state.status === state.status && (state.status !== "ready"
-			|| this.state.status === "ready" && this.state.copy?.path === state.copy?.path && this.state.copy?.text === state.copy?.text))) return;
+	private publish(state: StoreState, selection = this.selection, keepAnchorTracking = false): void {
+		const previous = this.state;
+		if (this.closed || (this.selection === selection && previous.status === state.status && previous.path === state.path
+			&& (previous.status !== "ready" || state.status === "ready" && previous.copy?.text === state.copy?.text))) return;
+		this.selection = selection;
 		this.state = state;
 		for (const listener of this.listeners) {
-			try { listener(); } catch (error) { this.report("render", error); }
+			try { listener(keepAnchorTracking); } catch (error) { this.report("render", error); }
 		}
 	}
 
@@ -344,11 +398,18 @@ export class FavoriteStore {
 	private report(operation: string, error: unknown): void { logContinuationFailure("view", "favorites-" + operation, error); }
 }
 
-function basename(path: string): string { return path.slice(path.lastIndexOf("/") + 1); }
-
+function parents(path: string): string[] {
+	const parts = path.split("/").slice(0, -1);
+	return parts.map((_, index) => parts.slice(0, index + 1).join("/"));
+}
 function within(path: string, parent: string): boolean { return path === parent || path.startsWith(parent + "/"); }
 
-export function parseFavoriteCollection(text: string): FavoriteCollection {
+function parseWorkingCopy(text: string, path: string): FavoriteCollection {
+	try { return parseFavoriteCollection(text); }
+	catch (error) { throw new FavoriteUnavailableError("Invalid Favorites file at " + path, error); }
+}
+
+function parseFavoriteCollection(text: string): FavoriteCollection {
 	const value = JSON.parse(text) as Partial<FavoriteCollection> | null;
 	if (!value || value.kind !== "knomo-favorite" || value.version !== 1 || Object.keys(value).length !== 4
 		|| typeof value.collectionId !== "string" || !UUID.test(value.collectionId) || !Array.isArray(value.items))
@@ -378,7 +439,4 @@ function encode(data: FavoriteCollection): string {
 	const text = JSON.stringify(data, null, 2) + "\n";
 	parseFavoriteCollection(text);
 	return text;
-}
-function sameCollection(left: FavoriteCollection, right: FavoriteCollection): boolean {
-	return JSON.stringify(left) === JSON.stringify(right);
 }

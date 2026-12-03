@@ -24,6 +24,7 @@ export const DEFAULT_KNOMO_SETTINGS: KnomoSettings = {
 	legacyDailyHeadings: [],
 	timeBuoyEnabled: false,
 	recentTimeFlowEnabled: true,
+	favoriteSort: "note",
 	timeBuoyIntroDismissed: false,
 	mobileCompactMode: "auto",
 	reduceGlassEffects: false,

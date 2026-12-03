@@ -1153,11 +1153,321 @@ test("多页列表深处编辑经实际保存广播和后台刷新后保留窗�
 	});
 });
 
-test("Things 任务提交在 Daily、Catalog 和真实分页计数接续中保留摘要，连续修改也可收尾", async () => {
+test("删除发布、失败恢复和分栏接续只读取各自仍需的列表页", async t => {
+	for (const publicationFails of [false, true]) await t.test(publicationFails ? "发布失败后恢复" : "发布延迟与连续删除", async () => {
+		const gate = deferred<void>(), confirmed = deferred<void>();
+		const body = "## Memos\n" + Array.from({ length: 160 }, (_, index) => `- 09:00 kept-${index} #keep\n`).join("")
+			+ "- 10:00 other #other\n";
+		const h = await fixture({ immediate: true, deletePresentation: true, catalogGate: gate.promise, body,
+			onConfirmed: () => confirmed.resolve() });
+		const hidden = (await h.createView()).view;
+		let shown = true;
+		const prepare = async (view: TestView, search: string) => {
+			const production = Object.getPrototypeOf(view);
+			view.viewStateController.searchQuery = search;
+			let count: Promise<void> | undefined;
+			Object.assign(view, {
+				reloadMemos: production.reloadMemos, memoSourceGeneration: 0, catalogDesktopCountRun: 0, catalogDesktopTotalCount: null,
+				shouldShowTodayTimeBuoys: () => false, refreshCatalogLibraryIndexes: async () => {}, syncRecordStatsSource: () => {},
+				retainMemoCardPreviews: () => {}, syncSearchControls: () => {}, getCardFlowStateKey: () => "", getMobileSearchStateKey: () => "",
+				renderCardFlowIfChanged: () => {},
+				renderNextCardBatch: () => {}, renderMobileSearchResultsIfChanged: () => {}, renderHistoryLoadMore: () => {},
+				cardFlowCoordinator: { generation: 1 },
+				randomReunionController: { getSnapshot: () => ({ memos: null }), cancelPending() {}, applyMemoChanges() {} },
+				refreshCatalogDesktopTotalCount: (...args: unknown[]) => {
+					count = production.refreshCatalogDesktopTotalCount.apply(view, args) as Promise<void>;
+					return count;
+				},
+			});
+			await production.reloadMemos.call(view, true);
+			return { production, waitForCount: async () => { await count; },
+				total: () => (view as TestView & { catalogDesktopTotalCount: number }).catalogDesktopTotalCount };
+		};
+		const left = await prepare(h.view, "kept"), right = await prepare(hidden, "other");
+		while (h.view.memos.length < 150) assert.equal(await left.production.loadNextCatalogPage.call(h.view), true);
+		assert.equal(h.view.memos.length, 150);
+		Object.assign(hidden, { presentationVisibilityReady: true,
+			containerEl: { isShown: () => shown, doc: { visibilityState: "visible" } } });
+		shown = false;
+		const reads: Array<{ text: string | undefined; revision: number; cursor: unknown }> = [];
+		const query = h.read.query.bind(h.read);
+		h.read.query = async (request, signal) => {
+			const page = await query(request, signal);
+			if (request.limit === 50) reads.push({ text: request.text, revision: page.catalogRevision, cursor: request.cursor });
+			return page;
+		};
+		const sourceChecks = new Map<TestView, ReturnType<TestView["checkConfirmedDailyFile"]>>();
+		for (const view of [h.view, hidden]) {
+			const checkSource = view.checkConfirmedDailyFile.bind(view);
+			view.checkConfirmedDailyFile = (...args) => {
+				const checking = checkSource(...args);
+				sourceChecks.set(view, checking);
+				return checking;
+			};
+		}
+		if (publicationFails) h.failCatalog();
+		const selected = h.view.memos[120]!;
+		const deleting = h.command.delete(selected.catalog!);
+		try {
+			await confirmed.promise;
+			assert.ok(!h.body().includes(selected.contentSnapshot));
+			assert.ok(!h.view.memos.some(memo => memo.contentSnapshot === selected.contentSnapshot));
+			await Promise.all([h.view.refresh(), h.view.refresh(), hidden.refresh()]);
+			assert.equal(reads.length, 0, "发布未接续前不重读旧 Catalog");
+		} finally { gate.resolve(); }
+		const result = await deleting;
+		assert.equal(result.localRefreshPending, publicationFails);
+		assert.equal((await h.trash.store.query()).items.length, 1);
+		if (publicationFails) {
+			await Promise.all(sourceChecks.values());
+			await h.view.refresh();
+			assert.ok(!h.view.memos.some(memo => memo.contentSnapshot === selected.contentSnapshot));
+			await h.externalReplace(h.body());
+			reads.length = 0;
+		}
+		await h.view.refresh(); await left.waitForCount();
+		assert.equal(left.total(), 159);
+		assert.equal(h.view.memos.length, 150);
+		assert.ok(h.view.memos[0]!.contentSnapshot.startsWith("kept-"));
+		assert.equal(reads.length, 3);
+		const accepted = reads.slice();
+		await h.view.refresh(); await h.view.refresh();
+		assert.deepEqual(reads, accepted, "排队通知复用已接纳的三页");
+		assert.deepEqual(hidden.memos.map(memo => memo.contentSnapshot), ["other #other"]);
+		shown = true;
+		await hidden.refresh(); await right.waitForCount();
+		assert.equal(reads.length, 4);
+		assert.equal(right.total(), 1);
+		if (!publicationFails) {
+			const second = h.view.memos[110]!;
+			await h.command.delete(second.catalog!); await h.view.refresh(); await left.waitForCount();
+			assert.equal(left.total(), 158);
+			assert.ok(!h.view.memos.some(memo => memo.contentSnapshot === second.contentSnapshot));
+			assert.equal((await h.trash.store.query()).items.length, 2);
+		}
+		assert.equal(await left.production.loadNextCatalogPage.call(h.view), true);
+		assert.equal(h.view.memos.length, publicationFails ? 159 : 158);
+		assert.equal(new Set(h.view.memos.map(memo => memo.id)).size, h.view.memos.length);
+		await hidden.refresh();
+		const previousRevision = reads.at(-1)!.revision;
+		await h.externalReplace(h.body() + "- 11:00 other-new #other\n");
+		await hidden.refresh(); await right.waitForCount();
+		assert.ok(reads.at(-1)!.revision > previousRevision);
+		assert.deepEqual(hidden.memos.map(memo => memo.contentSnapshot), ["other-new #other", "other #other"]);
+		assert.equal(right.total(), 2);
+		hidden.viewStateController.searchQuery = "other-new";
+		await hidden.refresh();
+		assert.deepEqual(hidden.memos.map(memo => memo.contentSnapshot), ["other-new #other"]);
+		assert.equal(right.total(), 1);
+	});
+});
+
+async function prepareDeleteReviewView(view: TestView, search: string) {
+	const production = Object.getPrototypeOf(view);
+	view.viewStateController.searchQuery = search;
+	const state = Object.assign(view, {
+		reloadMemos: production.reloadMemos, memoSourceGeneration: 0, catalogDesktopCountRun: 0,
+		catalogDesktopTotalCount: null as number | null, catalogDesktopCountController: null,
+		presentationVisibilityReady: true, containerEl: { doc: { visibilityState: "visible" }, isShown: () => true },
+		confirmedTodayTimeBuoys: [], shouldShowTodayTimeBuoys: () => false, syncRecordStatsSource: () => {},
+		libraryIndexRun: 0, libraryIndexError: false, libraryIndexRequest: null as Promise<void> | null,
+		renderStats: () => {}, renderTags: () => {}, retainMemoCardPreviews: () => {}, syncSearchControls: () => {},
+		getCardFlowStateKey: () => "", getMobileSearchStateKey: () => "", renderCardFlowIfChanged: () => {},
+		renderMobileSearchResultsIfChanged: () => {}, cardFlowCoordinator: { generation: 1 }, scheduleSourceRefreshFeedback: () => {},
+		randomReunionController: { getSnapshot: () => ({ memos: null }), cancelPending() {}, applyMemoChanges() {} },
+	});
+	await production.reloadMemos.call(view, true);
+	return state;
+}
+
+for (const observed of [true, false]) test(`删除复审：外部变化${observed ? "已核验" : "未收到通知"}时，仍接续新版卡片并保留快照`,
+	{ timeout: 6000 }, async t => {
+	const body = "## Memos\n- 09:00 deleting target\n- 10:00 retained old\n";
+	const deletedBody = "## Memos\n- 10:00 retained old\n";
+	const newerBody = "## Memos\n- 10:00 retained new\n- 10:10 retained extra\n";
+	const h = await fixture({ immediate: true, deletePresentation: true, body, rejectStalePublication: true });
+	const view = await prepareDeleteReviewView(h.view, "retained");
+	const checkSource = view.checkConfirmedDailyFile.bind(view);
+	let validation: ReturnType<TestView["checkConfirmedDailyFile"]> = undefined;
+	t.mock.method(view, "checkConfirmedDailyFile", (...args: Parameters<TestView["checkConfirmedDailyFile"]>) => validation = checkSource(...args));
+	const file = h.vault.app.vault.getAbstractFileByPath(PATH) as TFile;
+	const { DailyBodyReadingContinuity } = await import("../src/ui/DailyBodyReadingContinuity");
+	const reading = new DailyBodyReadingContinuity();
+	Object.assign(view, { dailyReadingBodies: reading });
+	await reading.capture(view.memos, () => file, file => h.vault.app.vault.read(file), () => true);
+	const landed = deferred<void>(), release = deferred<void>();
+	const process = h.vault.app.vault.process.bind(h.vault.app.vault), read = h.vault.app.vault.read.bind(h.vault.app.vault);
+	let holdReadback = false;
+	h.vault.app.vault.process = async (target, update) => {
+		const result = await process(target, update);
+		if (target === file) {
+			await view.checkConfirmedDailyFile(PATH, true, file);
+			holdReadback = true;
+		}
+		return result;
+	};
+	h.vault.app.vault.read = async target => {
+		const bytes = await read(target);
+		if (target === file && holdReadback) {
+			holdReadback = false;
+			assert.equal(bytes, deletedBody);
+			landed.resolve();
+			await release.promise;
+		}
+		return bytes;
+	};
+	h.trashOptions.refreshCatalogPaths = async paths => {
+		assert.deepEqual(paths, [PATH]);
+		assert.equal(h.body(), newerBody);
+		await h.externalReplace(newerBody);
+	};
+	const deletion = h.command.delete(h.memos.find(memo => memo.contentSnapshot === "deleting target")!.catalog!);
+	try {
+		await landed.promise;
+		h.vault.replace(PATH, newerBody);
+		if (observed) await view.checkConfirmedDailyFile(PATH, true, file);
+	} finally { release.resolve(); }
+	assert.equal((await deletion).localRefreshPending, true);
+	await validation;
+	await view.refresh(); await view.refresh();
+	assert.deepEqual(view.memos.map(memo => memo.contentSnapshot), ["retained extra", "retained new"]);
+	assert.equal(view.catalogDesktopTotalCount, 2);
+	assert.equal(view.confirmedDailyMemos?.getRevision(PATH), undefined);
+	assert.match((await h.trash.store.query()).items[0]!.rawBlock, /deleting target/);
+});
+
+test("删除复审：删除写入无法确认时复核暂留的文件事件，自动刷新恢复", { timeout: 6000 }, async t => {
+	const h = await fixture({ immediate: true, deletePresentation: true,
+		body: "## Memos\n- 09:00 target\n- 10:00 retained\n" });
+	const view = await prepareDeleteReviewView(h.view, "target");
+	const file = h.vault.app.vault.getAbstractFileByPath(PATH) as TFile;
+	const check = view.checkConfirmedDailyFile.bind(view);
+	const rechecked = deferred<void>();
+	t.mock.method(view, "checkConfirmedDailyFile", async (...args: Parameters<TestView["checkConfirmedDailyFile"]>) => {
+		await check(...args);
+		if (args[1] === false) rechecked.resolve();
+	});
+	const process = h.vault.app.vault.process.bind(h.vault.app.vault), read = h.vault.app.vault.read.bind(h.vault.app.vault);
+	let failReadback = false;
+	h.vault.app.vault.process = async (target, update) => {
+		const result = await process(target, update);
+		if (target === file) {
+			await view.checkConfirmedDailyFile(PATH, true, file);
+			failReadback = true;
+		}
+		return result;
+	};
+	h.vault.app.vault.read = async target => {
+		if (target === file && failReadback) {
+			failReadback = false;
+			throw new Error("readback unavailable");
+		}
+		return read(target);
+	};
+	await assert.rejects(h.command.delete(view.memos[0]!.catalog!), /Daily write not confirmed/);
+	await rechecked.promise;
+	await h.externalReplace(h.body());
+	await view.refresh();
+	assert.deepEqual(view.memos, []);
+	assert.equal(view.catalogDesktopTotalCount, 0);
+	assert.match((await h.trash.store.query()).items[0]!.rawBlock, /target/);
+});
+
+test("删除复审：Catalog 发布等待期间，另一分栏仍接纳可读的新版本", { timeout: 6000 }, async () => {
+	const confirmed = deferred<void>(), enterPublication = deferred<void>(), started = deferred<void>(), release = deferred<void>();
+	const h = await fixture({ immediate: true, deletePresentation: true,
+		catalogGate: enterPublication.promise, onConfirmed: () => confirmed.resolve(),
+		body: "## Memos\n- 09:00 deleting target\n", otherBody: "## Memos\n- 08:00 other old\n" });
+	const right = await prepareDeleteReviewView((await h.createView()).view, "other");
+	await prepareDeleteReviewView(h.view, "deleting");
+	const query = right.queryCatalogFeature.bind(right);
+	let listReads = 0;
+	right.queryCatalogFeature = (request, signal) => { listReads++; return query(request, signal); };
+	h.beforeCatalogPublished(async () => { started.resolve(); await release.promise; });
+	const selected = h.view.memos[0]!;
+	const deletion = h.command.delete(selected.catalog!);
+	try {
+		await confirmed.promise;
+		const openedDuringDelete = await prepareDeleteReviewView((await h.createView()).view, "new");
+		enterPublication.resolve();
+		await started.promise;
+		await h.externalReplace("## Memos\n- 08:00 other new\n", "Daily/2026-08-21.md", "2026-08-21");
+		await Promise.all([right.refresh(), openedDuringDelete.refresh()]);
+		assert.deepEqual(right.memos.map(memo => memo.contentSnapshot), ["other new"]);
+		assert.deepEqual(openedDuringDelete.memos.map(memo => memo.contentSnapshot), ["other new"]);
+		assert.deepEqual(h.view.memos.map(memo => memo.contentSnapshot), []);
+		await right.refresh();
+		assert.equal(listReads, 1, "同一新版只需要读取一次");
+	} finally { enterPublication.resolve(); release.resolve(); await deletion; }
+});
+
+test("删除复审：复用列表仍重试失败的侧栏聚合，无需重新读列表页", async () => {
+	const h = await fixture({ immediate: true, deletePresentation: true, sidebarIndexes: true,
+		body: "## Memos\n- 09:00 target #removed\n- 10:00 keep #kept\n" });
+	const view = await prepareDeleteReviewView(h.view, "keep");
+	await view.refreshCatalogLibraryIndexes();
+	assert.ok(view.libraryIndexSnapshot?.value.facets.some(facet => facet.key === "removed"));
+	const indexes = h.read.getLibraryIndexes.bind(h.read), query = h.read.query.bind(h.read);
+	let indexReads = 0, listReads = 0;
+	h.read.getLibraryIndexes = () => ++indexReads === 1 ? Promise.reject(new Error("read failed")) : indexes();
+	h.read.query = (request, signal) => { if (request.limit === 50) listReads++; return query(request, signal); };
+	await h.command.delete(h.memos.find(memo => memo.contentSnapshot.startsWith("target"))!.catalog!);
+	await h.refreshOpenViews();
+	await view.libraryIndexRequest;
+	await h.refreshOpenViews();
+	await view.libraryIndexRequest;
+	assert.equal(indexReads, 2);
+	assert.equal(listReads, 1);
+	assert.equal(view.libraryIndexError, false);
+	assert.deepEqual(view.libraryIndexSnapshot?.value.facets.map(facet => facet.key), ["kept"]);
+});
+
+test("保存独立于侧栏聚合，正文刷新提前返回的两个分栏共用读取并接纳后续提交", { timeout: 6000 }, async t => {
+	const h = await fixture({ body: "## Memos\n- 09:00 old #old\n", immediate: true, refreshViews: true, sidebarIndexes: true });
+	const { view: right } = await h.createView();
+	const views = [h.view, right];
+	let pageRefreshes = 0;
+	for (const view of views) view.refresh = async () => { pageRefreshes++; };
+	await Promise.all(views.map(view => view.refreshCatalogLibraryIndexes()));
+	const old = h.view.libraryIndexSnapshot;
+	assert.equal(old?.value.summary.memoCount, 1);
+	const store = h.catalog.getStore(), read = store.readAggregateSnapshot.bind(store);
+	const started = deferred<void>(), release = deferred<void>();
+	let reads = 0;
+	t.mock.method(store, "readAggregateSnapshot", async () => {
+		const firstRead = ++reads === 1;
+		const snapshot = await read();
+		if (firstRead) { started.resolve(); await release.promise; }
+		return snapshot;
+	});
+	try {
+		await h.command.create("first #one");
+		await started.promise;
+		await h.waitForViewRefresh();
+		assert.match(h.body(), /first #one/);
+		assert.deepEqual(h.view.memos.map(memo => memo.contentSnapshot).sort(), ["first #one", "old #old"]);
+		assert.equal(h.view.libraryIndexSnapshot, old);
+		await h.command.create("second #two");
+		await h.waitForViewRefresh();
+		assert.equal(pageRefreshes, 4);
+		assert.equal(reads, 1);
+		const pending = views.map(view => view.libraryIndexRequest);
+		release.resolve();
+		await Promise.all(pending);
+		assert.equal(reads, 2);
+		for (const view of views) {
+			assert.equal(view.libraryIndexSnapshot?.value.summary.memoCount, 3);
+			assert.deepEqual(view.libraryIndexSnapshot?.value.facets.map(facet => facet.key).sort(), ["old", "one", "two"]);
+		}
+	} finally { release.resolve(); }
+});
+
+test("Things 任务提交在 Daily、Catalog 和真实分页计数接续中保留摘要，连续修改也可收尾", async t => {
 	for (const tagged of [false, true]) for (const total of [2, 51]) {
 		const catalogGate = deferred<void>(), countGate = deferred<void>();
 		const h = await fixture({ immediate: true, catalogGate: catalogGate.promise,
 			body: "## Memos\n" + Array.from({ length: total }, (_, index) => `- 09:00 - [ ] task-${index}${tagged ? " #keep" : ""}\n`).join("") });
+		const confirmation = observeTaskConfirmation(h.view);
 		const { toCatalogMemoView } = await import("../src/types/memoView");
 		const production = Object.getPrototypeOf(h.view);
 		h.view.viewStateController.activeNav = "things";
@@ -1167,6 +1477,10 @@ test("Things 任务提交在 Daily、Catalog 和真实分页计数接续中保�
 		h.view.memos = initial.items.map(toCatalogMemoView);
 		h.view.viewStateController.search.commitResult(query, initial.catalogRevision, "complete");
 		const counts: Promise<void>[] = [];
+		const operations: Promise<unknown>[] = [];
+		const track = <T>(promise: Promise<T>): Promise<T> => {
+			void promise.catch(() => {}); operations.push(promise); return promise;
+		};
 		Object.assign(h.view, {
 			memoSourceGeneration: 0, catalogDesktopCountRun: 0, catalogDesktopTotalCount: total,
 			catalogDesktopQueryFingerprint: production.getCatalogQueryFingerprint.call(h.view, true),
@@ -1178,30 +1492,77 @@ test("Things 任务提交在 Daily、Catalog 和真实分页计数接续中保�
 			syncSearchControls: () => {}, getMobileSearchStateKey: () => "closed", renderMobileSearchResultsIfChanged: () => {},
 			countCatalogFeature: async () => { const result = await h.read.count(query); await countGate.promise; return result; },
 			refreshCatalogDesktopTotalCount: (...args: unknown[]) => {
-				const promise = production.refreshCatalogDesktopTotalCount.apply(h.view, args) as Promise<void>; counts.push(promise); return promise;
+				const promise = production.refreshCatalogDesktopTotalCount.apply(h.view, args) as Promise<void>;
+				void promise.catch(() => {}); counts.push(promise); return promise;
 			},
 		});
 		const dom = attachCardFlow(h.view, false, true), summary = dom.root.querySelector(".knomo-list-summary")!;
 		Object.assign(h.view, { getCardFlowStateKey: () => JSON.stringify(h.view.getCurrentCardFlowPresentation()) });
 		const observer = new dom.window.MutationObserver(() => {}); observer.observe(dom.root, { childList: true, subtree: true });
 		let toggling: Promise<unknown> | null = null;
+		let failed = false;
 		try {
-			toggling = h.view.handleCatalogTaskToggle(h.view.memos[0]!, 0, true);
-			await new Promise<void>(resolve => setImmediate(resolve)); await Reflect.get(h.view, "presentationChangeQueue");
+			toggling = track(h.view.handleCatalogTaskToggle(h.view.memos[0]!, 0, true));
+			await waitForTaskConfirmation(confirmation.promise, toggling);
+			await withTaskDeadline(track(Promise.resolve(Reflect.get(h.view, "presentationChangeQueue"))), "展示接续");
 			assert.match(h.body(), /\[x\]/);
 			assert.equal(Reflect.get(h.view, "catalogDesktopTotalCount"), null);
 			assert.equal(dom.root.querySelector(".knomo-list-summary"), summary);
-			catalogGate.resolve(); await toggling; await h.view.refresh();
+			catalogGate.resolve(); await withTaskDeadline(toggling, "首次任务更新");
+			await withTaskDeadline(track(h.view.refresh()), "首次刷新");
 			assert.equal(dom.root.querySelector(".knomo-list-summary"), summary);
-			await h.view.handleCatalogTaskToggle(h.view.memos[0]!, 0, false); await h.view.refresh();
+			await withTaskDeadline(track(h.view.handleCatalogTaskToggle(h.view.memos[0]!, 0, false)), "后续任务更新");
+			await withTaskDeadline(track(h.view.refresh()), "后续刷新");
 			assert.equal(dom.root.querySelector(".knomo-list-summary"), summary);
-			countGate.resolve(); await Promise.all(counts);
+			countGate.resolve(); await withTaskDeadline(Promise.all(counts), "计数接续");
 			assert.equal(Reflect.get(h.view, "catalogDesktopTotalCount"), total);
 			assert.match(summary.textContent!, new RegExp(String(total)));
 			assert.equal(counts.length > 0, total > 50);
 			assert.ok(!observer.takeRecords().some(record => Array.from(record.removedNodes).includes(summary)));
-		} finally { catalogGate.resolve(); countGate.resolve(); await toggling; await Promise.all(counts); observer.disconnect(); dom.dispose(); }
+		} catch (error) {
+			failed = true;
+			throw error;
+		} finally {
+			catalogGate.resolve(); countGate.resolve();
+			const cleanupErrors: unknown[] = [];
+			try {
+				await withTaskDeadline((async () => {
+					const taskResults = await Promise.allSettled(operations);
+					const countResults = await Promise.allSettled(counts);
+					const rejection = [...taskResults, ...countResults].find(result => result.status === "rejected");
+					if (rejection?.status === "rejected") throw rejection.reason;
+				})(), "任务和计数清理");
+			} catch (error) { cleanupErrors.push(error); }
+			for (const cleanup of [confirmation.restore, () => observer.disconnect(), () => dom.dispose()]) {
+				try { cleanup(); } catch (error) { cleanupErrors.push(error); }
+			}
+			if (cleanupErrors.length > 0) {
+				if (!failed) throw cleanupErrors[0];
+				t.diagnostic(`任务清理失败：${cleanupErrors.map(error => error instanceof Error ? error.message : String(error)).join("; ")}`);
+			}
+		}
 	}
+});
+
+test("任务确认等待传播回调和操作错误，未确认时限时失败", async () => {
+	const callbackError = new Error("确认回调失败");
+	const view = { handleConfirmedDailyMemoChange: () => { throw callbackError; } };
+	const confirmation = observeTaskConfirmation(view);
+	const pending = deferred<void>();
+	const callbackWait = waitForTaskConfirmation(confirmation.promise, pending.promise, 1000);
+	try {
+		assert.throws(() => view.handleConfirmedDailyMemoChange(), error => error === callbackError);
+		await assert.rejects(callbackWait, error => error === callbackError);
+	} finally {
+		pending.resolve(); confirmation.restore();
+		await callbackWait.catch(() => {});
+	}
+
+	const operationError = new Error("任务提前失败");
+	await assert.rejects(waitForTaskConfirmation(new Promise<void>(() => {}), Promise.reject(operationError), 1000),
+		error => error === operationError);
+	await assert.rejects(waitForTaskConfirmation(new Promise<void>(() => {}), new Promise<void>(() => {}), 20),
+		/任务写入确认超时/u);
 });
 
 test("新建匹配当前标签时只触发一次增量展示，索引接续不重复重绘", async () => {
@@ -1788,8 +2149,8 @@ test("确认展示被外部覆盖时保留只读过渡，旧绑定立即撤销�
 		assert.equal(dom.root.textContent, before);
 		await h.externalReplace("## Memos\n- 09:00 latest external replacement\n");
 		await h.view.checkConfirmedDailyFile("Daily");
-		const pending = Reflect.get(h.view, "externallyInvalidatedDailyRevisions") as Map<string, string | null>;
-		assert.equal(pending.get(PATH), await h.read.getFileSourceRevision(PATH), "目录事件继续验证尚在过渡的源文件");
+		const pending = Reflect.get(h.view, "externallyInvalidatedDailyRevisions") as Map<string, { revision: string | null }>;
+		assert.equal(pending.get(PATH)?.revision, await h.read.getFileSourceRevision(PATH), "目录事件继续验证尚在过渡的源文件");
 		await h.view.queryCatalogFeature({ limit: 50 }); h.view.prepareCatalogResultAcceptance()();
 		await h.view.reloadMemos(); dom.render();
 		assert.match(dom.root.textContent ?? "", /external replacement/);
@@ -1910,6 +2271,72 @@ test("普通列表等待 A 的索引交接时，B 连续编辑立即更新且 A 
 	} finally { dom.dispose(); }
 });
 
+test("首页等待索引时勾选另一篇 Daily 的任务，重绘后页尾仍保留暂停入口", async t => {
+	const otherBody = "## Memos\n- 12:00 - [ ] another task\n"
+		+ Array.from({ length: 50 }, (_, index) => `- 10:00 memo ${index}\n`).join("");
+	const h = await fixture({ immediate: true, otherBody });
+	const { view, read } = h;
+	const production = Object.getPrototypeOf(view);
+	const onDisk = deferred<void>(), publication = deferred<void>();
+	let indexing = false;
+	let listQueries = 0;
+	const query = read.query.bind(read);
+	t.mock.method(read, "captureDefaultFeedSnapshot", () => indexing ? null : {
+		coverage: "full", fromDate: null, isCurrent: () => !indexing, isOutsideRecent: () => false,
+		matchesRevision: async (revision: number) => revision === await h.catalog.getStore().getCatalogRevision(),
+	});
+	const waitStatus = read.getDefaultFeedWaitStatus.bind(read);
+	t.mock.method(read, "getDefaultFeedWaitStatus", (coverage: Parameters<typeof waitStatus>[0]) => ({
+		...waitStatus(coverage), scan: { state: "scanning", failedFileCount: 0 },
+	}));
+	t.mock.method(read, "query", (...args: Parameters<typeof query>) => { listQueries++; return query(...args); });
+	Object.assign(view, {
+		reloadMemos: production.reloadMemos, getCatalogReadService: () => read,
+		renderNextCardBatch: () => {},
+		getCardFlowStateKey: () => JSON.stringify(view.getFilteredMemos().map(memo => memo.id)),
+		getMobileSearchStateKey: () => "closed", renderMobileSearchResultsIfChanged: () => {},
+		retainMemoCardPreviews: () => {}, syncRecordStatsSource: () => {},
+	});
+	const dom = attachCardFlow(view);
+	Object.assign(view, { renderHistoryLoadMore: production.renderHistoryLoadMore, getInitialCardBatchSize: () => 60 });
+	Object.assign(Reflect.get(view, "cardFlowCoordinator"), { remainingCount: 0 });
+	const footer = () => dom.root.querySelector<HTMLButtonElement>("button.knomo-history-load-more");
+	let toggling: Promise<void> | undefined;
+	try {
+		assert.equal(await production.reloadMemos.call(view, true), true);
+		assert.equal(view.memos.length, 50);
+		assert.ok(footer());
+		const task = view.memos.find(memo => memo.contentSnapshot === "- [ ] another task")!;
+		indexing = true;
+		await view.refresh();
+		const before = footer();
+		assert.equal(before?.getAttribute("aria-disabled"), "true");
+		h.beforeCatalogPublished(() => { onDisk.resolve(); return publication.promise; });
+		toggling = view.handleCatalogTaskToggle(task, 0, true);
+		await waitForTaskConfirmation(onDisk.promise, toggling);
+		assert.match(h.vault.read(task.dailyRef.path)!, /\[x\] another task/);
+		assert.ok(view.getFilteredMemos().some(memo => memo.contentSnapshot === "- [x] another task"));
+		assert.equal(Reflect.get(view, "catalogCursor"), null);
+		assert.equal(before?.isConnected, false, "勾选后的真实重绘移除了旧按钮");
+		assert.equal(footer()?.textContent, before?.textContent);
+		assert.equal(footer()?.getAttribute("aria-disabled"), "true");
+		const beforeClick = listQueries;
+		assert.equal(await production.loadNextCatalogPage.call(view), false);
+		assert.equal(listQueries, beforeClick);
+		indexing = false;
+		publication.resolve();
+		await toggling;
+		await view.refresh();
+		assert.ok(footer());
+		assert.equal(footer()?.getAttribute("aria-disabled"), null);
+		assert.equal(await production.loadNextCatalogPage.call(view), true);
+		assert.equal(view.memos.length, 54);
+	} finally {
+		publication.resolve();
+		try { await toggling; } finally { dom.dispose(); }
+	}
+});
+
 test("删除后创建或移入同名 Daily 的事件更新交接版本，真实删除可接纳空结果", async t => {
 	for (const event of ["create", "rename", "folder", "deleted"] as const) {
 		const h = await fixture({ immediate: true });
@@ -1948,7 +2375,7 @@ test("逐页校验保留外部交接约束，到整轮接纳才消费，途中�
 	await h.view.checkConfirmedDailyFile(PATH);
 	const accept = h.view.prepareCatalogResultAcceptance();
 	await h.view.queryCatalogFeature({ limit: 1 });
-	const pending = Reflect.get(h.view, "externallyInvalidatedDailyRevisions") as Map<string, string | null>;
+	const pending = Reflect.get(h.view, "externallyInvalidatedDailyRevisions") as Map<string, unknown>;
 	assert.ok(pending.has(PATH), "首批页成功不代表整轮查询已接纳");
 	await h.externalReplace("## Memos\n- 09:00 newer\n");
 	await h.view.checkConfirmedDailyFile(PATH);
@@ -2280,6 +2707,72 @@ test("拾星集无需加载下一页即可原位更新总数", async t => {
 	} finally { countGate.resolve(); dom.dispose(); }
 });
 
+test("拾星集重查跨候选预算时保留已读卡片并从新游标继续", async () => {
+	const otherPath = "Daily/2026-08-21.md";
+	const id = (index: number) => "00000000-0000-4000-8000-" + String(index).padStart(12, "0");
+	const saved = Array.from({ length: 128 }, (_, index) => ({ favoriteId: id(index + 1), sourcePath: PATH,
+		blockId: `anchor-${index}`, memoTime: "09:00", starredAt: new Date(Date.UTC(2026, 7, 22) - index * 1000).toISOString() }));
+	const h = await fixture({ immediate: true, body: "## Memos\n" + saved.map((item, index) =>
+		`- 09:00 ${index === 127 ? "boundarymatch" : "ordinary"} ^${item.blockId}\n`).join(""),
+	otherBody: "## Memos\n- 11:00 ordinary ^other\n" });
+	await h.vault.app.vault.create("Knomo/knomo-favorite.json", JSON.stringify({
+		kind: "knomo-favorite", version: 1, collectionId: id(1000), items: saved,
+	}));
+	const { FavoriteService } = await import("../src/services/FavoriteService");
+	const { FavoriteStore } = await import("../src/services/FavoriteStore");
+	const { DiaryMemoParser } = await import("../src/services/DiaryMemoParser");
+	const parser = new DiaryMemoParser(async bytes => createHash("sha256").update(bytes).digest("hex"));
+	const getDate = (path: string) => path === PATH ? DATE : path === otherPath ? "2026-08-21" : null;
+	const store = new FavoriteStore(h.vault.app, () => "Knomo", () => true);
+	const service = new FavoriteService(store, {
+		getDate, getFileIdentity: path => h.vault.app.vault.getAbstractFileByPath(path),
+		readSource: async path => ({ path, logicalDate: getDate(path)!, ...await parser.parse({
+			sourcePath: path, logicalDate: getDate(path)!, bytes: Buffer.from(h.vault.read(path)!),
+		}) }),
+		isSourceCurrent: async () => true,
+		createBlockReference: async () => { throw new Error("Unexpected Daily write"); },
+	});
+	const view = h.view as TestView & {
+		loadFavorites(): Promise<boolean>;
+		loadOlderMemoPeriods(): Promise<boolean>;
+		getVisibleFavorites(): MemoViewItem[];
+		getFavoriteResultCount(): number | null;
+	};
+	const dom = attachCardFlow(view);
+	const rendering = Object.getPrototypeOf(view);
+	try {
+		await store.retry();
+		Object.assign(view, {
+			favoriteService: service, favoriteSort: "starred", mobileSearchController: { isOpen: false },
+			buildCatalogActiveQuery: () => ({ text: "boundarymatch" }),
+			renderHistoryLoadMore: rendering.renderHistoryLoadMore,
+			renderCardFlow: () => {
+				const presentation = view.getCurrentCardFlowPresentation();
+				if (presentation.type === "items") rendering.syncCardFlowPresentation.call(view, presentation, null);
+			},
+		});
+		view.viewStateController.activeNav = "favorites";
+		assert.equal(await view.loadFavorites(), true);
+		const [original] = view.getVisibleFavorites();
+		const card = dom.root.querySelector(".knomo-card");
+		assert.ok(card && original);
+		const selection = store.select()!;
+		await store.commit(selection, items => [...items, { favoriteId: id(129), sourcePath: otherPath, blockId: "other",
+			memoTime: "11:00", starredAt: "2026-08-23T00:00:00.000Z" }]);
+		assert.equal(store.select(), selection);
+		assert.equal(await view.loadFavorites(), true);
+		assert.deepEqual(view.getVisibleFavorites().map(memo => memo.id), [original.id]);
+		assert.equal(dom.root.querySelector(".knomo-card"), card);
+		assert.equal(view.getFavoriteResultCount(), null);
+		assert.ok(dom.root.querySelector(".knomo-history-load-more"));
+		assert.equal(await view.loadOlderMemoPeriods(), true);
+		assert.deepEqual(view.getVisibleFavorites().map(memo => memo.id), [original.id]);
+		assert.equal(dom.root.querySelector(".knomo-card"), card);
+		assert.equal(view.getFavoriteResultCount(), 1);
+		assert.equal(dom.root.querySelector(".knomo-history-load-more"), null);
+	} finally { service.dispose(); dom.dispose(); }
+});
+
 test("真实首次拾星在锚点提交和收藏读回后保留卡片及图片节点", async () => {
 	const gate = deferred<void>(), confirmed = deferred<void>();
 	const h = await fixture({ immediate: true, refreshViews: true, catalogGate: gate.promise, onConfirmed: () => confirmed.resolve() });
@@ -2329,9 +2822,9 @@ test("拾星重读期间保留卡片节点，取消当前卡片后接续相邻�
 		const view = h.view as TestView & {
 			favoriteWindow: { key: string; version: number; memos: MemoViewItem[]; cursor: null; progress: object };
 			loadFavorites(): Promise<boolean>;
+			getFavoriteWindowKey(): string;
 		};
 		const previous = [...h.memos];
-		const key = "[]";
 		const progress = { persisted: 3, located: 3, matched: 3, missing: 0, waiting: 0 };
 		let partial = false;
 		const service: { status: "ready" | "loading"; revision: number; cardState: (handle: ObservationHandle) => { favoriteId?: string } } = {
@@ -2348,7 +2841,7 @@ test("拾星重读期间保留卡片节点，取消当前卡片后接续相邻�
 			favoriteService: service, isPresentationHidden: () => false, clearLoadingIndicators: () => {},
 			revealLoadingAfterDelay: () => false,
 			mobileSearchController: { isOpen: false },
-			getCatalogQueryFingerprint: () => key, buildCatalogActiveQuery: () => ({}),
+			buildCatalogActiveQuery: () => ({}),
 			getInitialCardBatchSize: () => 1,
 			renderCardForMode: (...args: unknown[]) => {
 				const card: HTMLElement = renderCard(...args);
@@ -2358,6 +2851,7 @@ test("拾星重读期间保留卡片节点，取消当前卡片后接续相邻�
 		});
 		Reflect.get(view, "cardFlowCoordinator").setPendingScrollRestore = () => {};
 		view.viewStateController.activeNav = "favorites";
+		const key = view.getFavoriteWindowKey();
 		view.favoriteWindow = { key, version: 1, memos: previous, cursor: null, progress };
 		dom.root.querySelectorAll<HTMLElement>(".knomo-card").forEach(setGeometry);
 		dom.root.scrollTop = 150;
@@ -2365,7 +2859,7 @@ test("拾星重读期间保留卡片节点，取消当前卡片后接续相邻�
 		assert.equal(view.getCurrentCardFlowPresentation().type, "items");
 		dom.render();
 		assert.deepEqual(Array.from(dom.root.querySelectorAll(".knomo-card")), cards);
-		assert.equal(dom.findMemo(previous[0]!.id), null);
+		assert.equal(dom.findMemo(previous[0]!.id), previous[0]);
 		await view.loadFavorites();
 		assert.equal(view.favoriteWindow.memos.length, 3);
 
@@ -2385,7 +2879,7 @@ test("拾星重读期间保留卡片节点，取消当前卡片后接续相邻�
 	} finally { dom.dispose(); }
 });
 
-async function fixture(options: { body?: string; otherBody?: string; immediate?: boolean; catalogGate?: Promise<void>;
+async function fixture(options: { body?: string; otherBody?: string; immediate?: boolean; catalogGate?: Promise<void>; deletePresentation?: boolean; sidebarIndexes?: boolean;
 	refreshViews?: boolean; rejectStalePublication?: boolean; onConfirmed?: () => void } = {}) {
 	await ensureObsidianStub();
 	const { InMemoryVault } = await import("./helpers/InMemoryVault");
@@ -2430,13 +2924,15 @@ async function fixture(options: { body?: string; otherBody?: string; immediate?:
 		const fileCount = options.otherBody === undefined ? 1 : 2;
 		await store.setCoverage({ kind: "complete", coveredFromDate: DATE, pendingFileCount: 0, coveredFileCount: fileCount, totalFileCount: fileCount });
 	};
-	const externalReplace = async (body: string) => {
-		vault.replace(PATH, body);
-		await seed(await parser.parse({ sourcePath: PATH, logicalDate: DATE, bytes: Buffer.from(body) }));
+	const externalReplace = async (body: string, sourcePath = PATH, logicalDate = DATE) => {
+		vault.replace(sourcePath, body);
+		await seed(await parser.parse({ sourcePath, logicalDate, bytes: Buffer.from(body) }), sourcePath, logicalDate);
 	};
 	await externalReplace(vault.read(PATH)!);
 	if (options.otherBody !== undefined) await seed(await parser.parse({ sourcePath: otherPath, logicalDate: "2026-08-21", bytes: Buffer.from(options.otherBody) }), otherPath, "2026-08-21");
-	const read = new CatalogReadService({ catalog });
+	const read = new CatalogReadService({ catalog, captureDefaultFeedInventory: options.sidebarIndexes
+		? () => ({ coverage: "full", fromDate: null, isCurrent: () => true, isOutsideRecent: () => false }) : undefined });
+	if (options.sidebarIndexes) read.setLibraryIndexScope("Daily");
 	const loadMemos = async () => (await read.query({ sourcePaths: options.otherBody === undefined ? [PATH] : [PATH, otherPath], limit: 20 })).items.map(toCatalogMemoView)
 		.sort((left, right) => right.dailyRef.path.localeCompare(left.dailyRef.path)
 			|| left.catalog!.observationHandle.startLine - right.catalog!.observationHandle.startLine);
@@ -2470,6 +2966,7 @@ async function fixture(options: { body?: string; otherBody?: string; immediate?:
 			reloadMemos: async () => { view.memos = await loadMemos(); return true; },
 			settingsService: { getSettings: () => ({ timeBuoyEnabled: false }) }, renderedTimeBuoyEnabled: false,
 			waitForAllMemosLoading: async () => {}, renderCardFlow: () => {}, renderUiState: () => {} });
+		if (options.sidebarIndexes) Object.assign(view, { libraryIndexScope: "Daily", libraryIndexRun: 0 });
 		views.push(view);
 		return { view, random, shuffle, buoy };
 	};
@@ -2478,10 +2975,12 @@ async function fixture(options: { body?: string; otherBody?: string; immediate?:
 		updateCommittedCatalogPartition: (input: MarkdownCatalogCommitInput) => Promise<void>;
 		runRefreshOpenViews: () => Promise<void>;
 	};
+	let beforePublished: (() => Promise<void>) | undefined;
 	let afterPublished = async () => {};
 	let viewRefresh = Promise.resolve();
 	Object.assign(plugin, { app, catalogIndexCoordinator: { replaceCommittedFile: async (input: MarkdownCatalogCommitInput) => {
 		if (options.rejectStalePublication && vault.read(input.file.path) !== input.content) throw new Error("Daily changed before Catalog publication");
+		if (beforePublished) await beforePublished();
 		await seed(input.parsed, input.file.path, input.logicalDate); await afterPublished();
 	} }, queueRefreshOpenViews: () => {
 		if (options.refreshViews) viewRefresh = viewRefresh.then(() => plugin.runRefreshOpenViews());
@@ -2503,19 +3002,30 @@ async function fixture(options: { body?: string; otherBody?: string; immediate?:
 	});
 	const mutations = new MarkdownMutationService(app, { ...mutationOptions, getMemoTimeFormat: () => "HH:mm" }, gateway);
 	let snapshotId = 0;
-	const trash = new IndependentTrashService(app, new TrashSnapshotStore(app, () => "Knomo"), {
+	const trashOptions: ConstructorParameters<typeof IndependentTrashService>[2] = {
 		getLogicalDateForPath: () => DATE, getOriginalDailyFile: async () => file, getDailyFileForDate: async () => file,
 		updateCatalogPartition, refreshCatalogPaths: async () => {}, newSnapshotId: () => "s_" + (++snapshotId),
-	}, gateway);
+		...(options.deletePresentation ? {
+			onDeleteCommitStarted: (file, revision, settled) => {
+				for (const view of views) view.deferDeleteListRefresh(file, revision, settled);
+			},
+			onDailyConfirmed: (change, target) => {
+				if (target) for (const view of views) view.handleConfirmedDailyMemoChange(change, true);
+				options.onConfirmed?.();
+			},
+		} : {}),
+	};
+	const trash = new IndependentTrashService(app, new TrashSnapshotStore(app, () => "Knomo"), trashOptions, gateway);
 	const command = new MemoCommandService(app, catalog, { getMemoTimeFormat: () => "HH:mm", getTrashService: () => trash,
 		now: () => new Date(2026, 7, 22, 12), refreshCatalogPaths: async () => {},
 		refreshLocalCatalog: async () => { throw new Error("Unexpected refresh"); }, rebuildLocalCatalog: async () => {} }, mutations);
 	Object.assign(primary.view, { memoCommandService: command });
-	return { ...primary, memos, read, loadMemos, command, mutations, trash, catalog, vault, body: () => vault.read(PATH)!,
+	return { ...primary, memos, read, loadMemos, command, mutations, trash, trashOptions, catalog, vault, body: () => vault.read(PATH)!,
 		randomLoads: () => randomLoads, createView, externalReplace, failCatalog: () => { failCatalog = true; },
+		beforeCatalogPublished: (action: () => Promise<void>) => { beforePublished = action; },
 		afterCatalogPublished: (action: () => Promise<void>) => { afterPublished = action; },
 		setDiscoveryGate: (gate: Promise<MemoViewItem[]> | null) => { discoveryGate = gate; },
-		waitForViewRefresh: () => viewRefresh,
+		waitForViewRefresh: () => viewRefresh, refreshOpenViews: () => plugin.runRefreshOpenViews(),
 		edit: (memo: MemoViewItem, content: string) => command.edit(memo.catalog!, content) };
 }
 
@@ -2529,10 +3039,11 @@ interface TestView {
 	getTodayTimeBuoyItems: () => import("../src/ui/TimeBuoyViewController").TimeBuoyTabItem[];
 	confirmedDailyMemos?: import("../src/ui/ConfirmedMemoPresentation").ConfirmedMemoPresentation;
 	projectConfirmedTimeBuoySnapshot: (snapshot: import("../src/ui/TimeBuoyViewController").TimeBuoyViewSnapshot) => import("../src/ui/TimeBuoyViewController").TimeBuoyViewSnapshot;
-	handleConfirmedDailyMemoChange: (change: ConfirmedDailyMemoPresentation) => void;
+	handleConfirmedDailyMemoChange: (change: ConfirmedDailyMemoPresentation, deleted?: boolean) => void;
+	deferDeleteListRefresh: (file: TFile, revision: string, settled: Promise<boolean>) => void;
 	handleConfirmedCatalogSettled: (change: DailyMemoPresentationChange) => void;
 	invalidateConfirmedDailyMemos: () => void;
-	checkConfirmedDailyFile: (path: string) => Promise<void> | void;
+	checkConfirmedDailyFile: (path: string, refreshOnSuccess?: boolean, modifiedFile?: TFile) => Promise<void> | void;
 	registerConfirmedDailyFileEvents: () => void;
 	prepareCatalogResultAcceptance: () => () => void;
 	reportViewRefreshFailure: (error: unknown, stage?: string) => void;
@@ -2548,6 +3059,9 @@ interface TestView {
 	editingMemo: MemoViewItem | null;
 	trashViewClosed: boolean;
 	refresh: () => Promise<void>;
+	refreshCatalogLibraryIndexes: () => Promise<void>;
+	libraryIndexRequest: Promise<void> | null;
+	libraryIndexSnapshot: { value: NonNullable<import("../src/types/catalogView").CatalogLibraryIndexesResult["value"]> } | null;
 	reloadMemos: () => Promise<boolean>;
 	catalogTodayTimeBuoys: import("../src/ui/TimeBuoyViewController").TimeBuoyViewSnapshot | null;
 	finishComposerSave: (result: Promise<MemoSaveResult>, previousMemo: MemoViewItem) => Promise<void>;
@@ -2575,6 +3089,33 @@ function deferred<T>() {
 	let resolve!: (value: T) => void;
 	const promise = new Promise<T>(yes => { resolve = yes; });
 	return { promise, resolve };
+}
+
+function observeTaskConfirmation(view: Pick<TestView, "handleConfirmedDailyMemoChange">) {
+	let resolve!: () => void, reject!: (error: unknown) => void;
+	const promise = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
+	const original = view.handleConfirmedDailyMemoChange;
+	view.handleConfirmedDailyMemoChange = change => {
+		try { original.call(view, change); resolve(); }
+		catch (error) { reject(error); throw error; }
+	};
+	return { promise, restore: () => { view.handleConfirmedDailyMemoChange = original; } };
+}
+
+async function withTaskDeadline<T>(pending: Promise<T>, stage: string, timeoutMs = 5000): Promise<T> {
+	let timer!: ReturnType<typeof setTimeout>;
+	const timeout = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => reject(new Error(`${stage}超时`)), timeoutMs);
+	});
+	try { return await Promise.race([pending, timeout]); }
+	finally { clearTimeout(timer); }
+}
+
+function waitForTaskConfirmation(confirmation: Promise<void>, task: Promise<unknown>, timeoutMs = 5000): Promise<void> {
+	return withTaskDeadline(Promise.race([
+		confirmation,
+		task.then(() => { throw new Error("任务更新未确认 Daily 写入"); }),
+	]), "任务写入确认", timeoutMs);
 }
 
 test("后台 publication、readback、展示队列或补刷挂起时 Daily 确认即释放保存，下一次发送和关闭不等待旧结果", async t => {

@@ -10,6 +10,13 @@ import { CatalogDiscoveryInvalidatedError, isQueryCovered } from "../services/Ca
 import { MemoRelationsChangedError } from "../services/MemoRelationService";
 import { getCatalogQueryKey } from "../services/SearchMatching";
 import { CatalogQueryCancelledError, compareCatalogObservations } from "../services/MemoCatalogStore";
+import type { FavoriteService } from "../services/FavoriteService";
+import type { FavoriteSort } from "../types/favorite";
+import { createFavoriteTimeContext, getFavoriteRefreshContinuation, getFavoriteTimePresentation,
+	hasReadableFavoritesOutsideWindow, syncFavoriteSortSummary,
+	type FavoriteRefreshContinuation, type FavoriteTimeContext, type FavoriteTimePresentation } from "./FavoritePresentation";
+import { BeyondTodayDecorations } from "./BeyondTodayPresentation";
+import { syncMemoCardFavoriteTime } from "./KnomoCard";
 import { SearchSession } from "./SearchSession";
 import { logContinuationFailure } from "../utils/continuationDiagnostics";
 import { buildSearchSourceScope, getSearchSourceKey, type SearchSourceContext } from "./SearchSourceScope";
@@ -22,7 +29,7 @@ import {
 	type SearchDateFilter,
 	type ScopeFilter,
 } from "./viewFilters";
-import { renderKnomoListSummary, renderKnomoLoadMoreButton, renderKnomoCardFlowHeaders, renderKnomoLoadingPlaceholder } from "./KnomoFeed";
+import { renderBeyondTodayGroup, renderKnomoListSummary, renderKnomoLoadMoreButton, renderKnomoCardFlowHeaders, renderKnomoLoadingPlaceholder } from "./KnomoFeed";
 import { DelayedLoadingIndicator } from "./DelayedLoadingIndicator";
 import type { CardFlowHeader } from "./KnomoCardFlowPresenter";
 import { renderKnomoMobileSearchPage } from "./KnomoMobileSearchPage";
@@ -46,14 +53,18 @@ interface MobileSearchControllerOptions {
 	scheduleRenderTask?: (callback: () => void) => number;
 	cancelRenderTask?: (id: number) => void;
 	prioritizeMarkdown?: (root: HTMLElement, scrollTop: number) => void;
-	getResultStatus?: (filter: CatalogQueryFilter, result: { hasMemos: boolean; accepted: boolean }) => {
+	getResultStatus?: (filter: CatalogQueryFilter, result: { hasMemos: boolean; accepted: boolean; queryFailed?: boolean }) => {
 		headers: CardFlowHeader[]; complete: boolean; blocked: boolean; loadingTitle?: string;
 	};
 	getScopedContext?: () => ScopedSearchContext | undefined;
 	getSourceScope?: () => ScopeFilter;
 	syncScopedSearch?: (query: string, date: SearchDateFilter | null) => void;
 	getCatalogRevision?: () => number;
-	getFavoriteQueryState?: () => { revision: number; status: "ready" | "loading" | "conflict" | "error" } | undefined;
+	getFavoriteQueryState?: () => Pick<FavoriteService, "revision" | "status"> & Partial<Pick<FavoriteService, "identity" | "isCurrent">> | undefined;
+	getFavoriteSort?: () => FavoriteSort | undefined;
+	openFavoriteSort?: (trigger: HTMLButtonElement) => void;
+	confirmFavoriteMemo?: (before: MemoRecord, after: MemoRecord) => MemoRecord | undefined;
+	canReadFavorite?: (memo: MemoRecord) => boolean;
 	getRelationRevision?: () => number;
 	getCoverageKey?: () => string;
 	getQueryContextKey?: () => string;
@@ -77,7 +88,8 @@ interface MobileSearchControllerOptions {
 	) => void;
 	createHiddenText: (container: HTMLElement, name: string, text: string) => string;
 	filterMemos: (memos: readonly MemoRecord[], filter: CatalogQueryFilter) => MemoRecord[];
-	renderMemoCard: (container: HTMLElement, memo: MemoRecord, generation: number, index: number, reusedImagesEl?: HTMLElement | null, handoff?: ReadyCardImageHandoff) => HTMLElement | void;
+	renderMemoCard: (container: HTMLElement, memo: MemoRecord, generation: number, index: number, reusedImagesEl?: HTMLElement | null,
+		handoff?: ReadyCardImageHandoff, favoriteTime?: FavoriteTimePresentation) => HTMLElement | void;
 	clearMarkdown: (surface?: MobileSearchSurface) => void;
 	releaseCard?: (card: HTMLElement) => void;
 	retainCard?: (card: HTMLElement, memo: MemoRecord) => void;
@@ -136,6 +148,9 @@ export class MobileSearchController {
 	private renderGeneration = 0;
 	private debounceTimeoutId: number | null = null;
 	private favoritePageCount = 0;
+	private favoriteContinuation?: FavoriteRefreshContinuation;
+	private displayedFavoriteIdentity: FavoriteService["identity"];
+	private favoriteTimeContext?: FavoriteTimeContext;
 
 	private renderTaskId: number | null = null;
 	private renderedRevisions: string[] = [];
@@ -152,7 +167,6 @@ export class MobileSearchController {
 	private readonly loadingIndicator: DelayedLoadingIndicator;
 	private pendingScrollTop: number | null = null;
 	private pendingFavoriteRevision?: number;
-	private displayedFavoriteRevision?: number;
 	private renderedCards: Array<{ memo: MemoRecord; card: HTMLElement }> = [];
 	private imageHandoff: ReadyCardImageHandoff | undefined;
 	private seedPlaceholder: ReturnType<typeof createMemoRenderPlaceholders> | null = null;
@@ -517,6 +531,9 @@ export class MobileSearchController {
 		this.session.reset();
 		this.displayedQueryContextKey = "";
 		this.displayedMemos = null;
+		this.displayedFavoriteIdentity = undefined;
+		this.favoriteTimeContext = undefined;
+		this.favoritePageCount = 0;
 		this.revokedResults = null;
 		this.acceptedWindow = null;
 		this.displayedCount = null;
@@ -548,7 +565,7 @@ export class MobileSearchController {
 	loadMore(): void {
 		if (this.session.requestStatus === "pending" || this.getDisplayedRequestKey() !== this.getRequestKey(this.getAppliedFilter())) return;
 		if (this.acceptedResultsInvalidated
-			|| this.options.getFavoriteQueryState?.()?.revision !== this.displayedFavoriteRevision
+			|| !this.hasCurrentFavoriteResults()
 			|| (this.options.getCatalogRevision?.() ?? this.session.result?.catalogRevision) !== this.session.result?.catalogRevision
 			|| (this.options.getCoverageKey?.() ?? this.session.result?.coverageKey) !== this.session.result?.coverageKey) {
 			void this.refreshAppliedResults();
@@ -564,7 +581,7 @@ export class MobileSearchController {
 		this.renderResults("content-change", true);
 	}
 
-	private async refreshRemoteResults(reset: boolean, changeIntent: CardFlowChangeIntent = "content-change", deduplicate = false): Promise<void> {
+	private async refreshRemoteResults(reset: boolean, changeIntent: CardFlowChangeIntent = "content-change", deduplicate = false, retries = 2): Promise<void> {
 		if (!this.open || this.options.isVisible?.() === false) return;
 		if (!this.hasSearchConditions()) {
 			this.cancelPendingRequest();
@@ -581,14 +598,18 @@ export class MobileSearchController {
 			this.renderResults(changeIntent);
 			return;
 		}
-		const queryContextKey = this.options.getQueryContextKey?.() ?? "";
+		const queryContextKey = this.getQueryContextKey();
 		const source = this.getSearchSourceContext(), today = new Date();
 		const sourceFilter = buildSearchSourceScope(source, today);
 		const filter = this.session.getFilter(sourceFilter, today);
 		const key = this.getRequestKey(filter);
 		const favorites = this.options.getFavoriteQueryState?.();
-		const favoriteRevision = favorites?.revision, favoriteStatus = favorites?.status;
-		const favoriteCurrent = () => favoriteRevision === this.options.getFavoriteQueryState?.()?.revision;
+		favorites?.isCurrent?.();
+		const favoriteRevision = favorites?.revision, favoriteStatus = favorites?.status, favoriteIdentity = favorites?.identity;
+		const favoriteCurrent = () => {
+			const current = this.options.getFavoriteQueryState?.();
+			return current?.isCurrent?.() !== false && favoriteIdentity === current?.identity && favoriteRevision === current?.revision;
+		};
 		if (reset && changeIntent === "content-change" && favorites && this.pendingQueryKey === key
 			&& this.pendingFavoriteRevision === favoriteRevision) return;
 		const revision = this.options.getCatalogRevision?.() ?? 0;
@@ -607,12 +628,28 @@ export class MobileSearchController {
 			this.renderResults("content-change", false, true);
 			return;
 		}
-		const sameScope = this.getDisplayedRequestKey() === key;
+		const sameScope = this.getDisplayedRequestKey() === key && this.displayedFavoriteIdentity === favoriteIdentity;
 		if (!sameScope || changeIntent === "view-scope-change") {
+			this.favoriteContinuation = undefined;
 			this.acceptedWindow = null;
 			this.revokedResults = null;
+			if (favorites && !sameScope) {
+				this.invalidateAcceptedResults();
+				this.displayedMemos = null;
+				this.displayedCount = null;
+				this.summaryPresentation = null;
+			}
+		}
+		if (favorites && favoriteStatus !== "ready") {
+			this.cancelPendingRequest();
+			this.displayedCount = null;
+			this.summaryPresentation = null;
+			this.queryError = null;
+			this.renderResults(sameScope ? "content-change" : "view-scope-change", false, sameScope);
+			return;
 		}
 		if (this.acceptedResultsInvalidated || !sameScope) reset = true;
+		const continuation = reset ? getFavoriteRefreshContinuation(this.favoriteContinuation, key, favorites) : undefined;
 		const windowSize = reset && sameScope ? Math.max(Math.min(this.visibleCount, this.displayedMemos?.length ?? 0),
 			this.acceptedWindow?.key === key ? this.acceptedWindow.count : 0) : 0;
 		this.abortQuery(false);
@@ -637,7 +674,7 @@ export class MobileSearchController {
 		if (this.displayedMemos === null) this.renderResults();
 		try {
 			const acceptResults = this.options.prepareResultsAcceptance?.();
-			let page = await this.options.loadRemoteResults(filter, reset ? null : this.cursor, controller.signal);
+			let page = await this.options.loadRemoteResults(filter, reset ? continuation?.cursor ?? null : this.cursor, controller.signal);
 			controller.signal.throwIfAborted();
 			if (!this.open || run !== this.queryRun || version !== this.session.version) return;
 			if (!favoriteCurrent() || key !== this.getRequestKey(this.getAppliedFilter())) throw new CatalogQueryCancelledError();
@@ -649,21 +686,24 @@ export class MobileSearchController {
 				|| (!reset && (this.acceptedResultsInvalidated || page.catalogRevision !== this.session.result?.catalogRevision
 					|| pageCoverageKey !== this.session.result.coverageKey))) {
 				this.cancelCount(); this.invalidateAcceptedResults();
-				if (filter.hasReferrers) throw new CatalogDiscoveryInvalidatedError();
+				if (favorites || filter.hasReferrers) throw new CatalogDiscoveryInvalidatedError();
 				throw new Error(t("search.statusChanged"));
 			}
-			if (!page.favoriteProgress && page.readState === "storage_unavailable") throw new Error(t("empty.cardFlowFailed"));
-			const staged = new Map(page.items.map(memo => [getMemoRenderKey(memo), memo]));
+			if (page.readState === "storage_unavailable" && page.favoriteProgress?.persisted !== 0) throw new Error(t("empty.cardFlowFailed"));
+			const staged = new Map([...(continuation?.memos ?? []), ...page.items].map(memo => [getMemoRenderKey(memo), memo]));
 			const pageRevision = page.catalogRevision;
-			const relationsVersion = page.nextCursor?.relationsVersion ?? this.options.getRelationRevision?.();
+			const relationsVersion = page.relationsVersion ?? page.nextCursor?.relationsVersion ?? this.options.getRelationRevision?.();
 			if (filter.hasReferrers && this.options.getRelationRevision && this.options.getRelationRevision() !== relationsVersion)
 				throw new CatalogDiscoveryInvalidatedError();
 			const seenCursors = new Set<string>();
-			const pageBudget = page.favoriteProgress ? Math.max(1, this.favoritePageCount) : Infinity;
+			const pageBudget = continuation ? 1 : page.favoriteProgress ? Math.max(1, this.favoritePageCount) : Infinity;
 			let pages = 1;
 			while (staged.size < windowSize && pages < pageBudget && page.nextCursor !== null && page.status.relations?.complete !== false) {
 				const cursor = page.nextCursor;
-				const cursorKey = JSON.stringify(cursor);
+				const favorite = cursor.favorites;
+				// 工作文件身份包含宿主 TFile，只比较页位置，避免序列化 Vault 对象。
+				const cursorKey = JSON.stringify([cursor.catalog, cursor.relationsVersion,
+					favorite?.sort === "starred" ? favorite.offset : favorite?.date]);
 				if (seenCursors.has(cursorKey)) throw new Error(t("search.statusChanged"));
 				seenCursors.add(cursorKey);
 				page = await this.options.loadRemoteResults(filter, cursor, controller.signal);
@@ -673,19 +713,19 @@ export class MobileSearchController {
 				if (page.invalidated || page.catalogRevision !== pageRevision || catalogCoverageKey(page.coverage) !== pageCoverageKey
 					|| currentRevision !== (this.options.getCatalogRevision?.() ?? revision)
 					|| currentCoverageKey !== (this.options.getCoverageKey?.() ?? coverageKey)
-					|| (filter.hasReferrers && ((page.nextCursor?.relationsVersion ?? relationsVersion) !== relationsVersion
+					|| (filter.hasReferrers && ((page.relationsVersion ?? page.nextCursor?.relationsVersion ?? relationsVersion) !== relationsVersion
 						|| (this.options.getRelationRevision?.() ?? relationsVersion) !== relationsVersion))) {
 					this.invalidateAcceptedResults();
-					if (filter.hasReferrers) throw new CatalogDiscoveryInvalidatedError();
+					if (favorites || filter.hasReferrers) throw new CatalogDiscoveryInvalidatedError();
 					throw new Error(t("search.statusChanged"));
 				}
-				if (!page.favoriteProgress && page.readState === "storage_unavailable") throw new Error(t("empty.cardFlowFailed"));
+				if (page.readState === "storage_unavailable" && page.favoriteProgress?.persisted !== 0) throw new Error(t("empty.cardFlowFailed"));
 				for (const memo of page.items) staged.set(getMemoRenderKey(memo), memo);
 				pages++;
 			}
-			if (reset && sameScope && this.displayedMemos?.length && page.favoriteProgress
-				&& (favoriteStatus === "loading" || page.favoriteProgress.waiting > 0)) {
+			if (reset && sameScope && this.displayedMemos?.length && page.favoriteProgress && page.favoriteProgress.waiting > 0) {
 				// 直到收藏来源和索引对齐，当前显示与摘要继续使用已接纳的结果。
+				this.favoriteContinuation = undefined;
 				acceptResults?.(false);
 				this.invalidateAcceptedResults();
 				this.session.requestStatus = "ready";
@@ -694,6 +734,7 @@ export class MobileSearchController {
 			}
 			if (filter.hasReferrers && page.status.relations?.complete === false && this.displayedMemos?.length
 				&& this.getDisplayedRequestKey() === key) {
+				this.favoriteContinuation = undefined;
 				acceptResults?.(false);
 				// 已读切片与本轮部分查询分开；旧 cursor 不能接到新的关系版本。
 				this.invalidateAcceptedResults();
@@ -706,14 +747,30 @@ export class MobileSearchController {
 			if (!sameScope) this.summaryPresentation = null;
 			const items = reset ? [...staged.values()] : [...new Map([...(this.displayedMemos ?? []), ...page.items]
 				.map(memo => [getMemoRenderKey(memo), memo])).values()];
+			const pagesRead = (reset ? continuation?.pagesRead ?? 0 : this.favoritePageCount) + pages;
+			const canReadFavorite = this.options.canReadFavorite;
+			if (reset && sameScope && this.options.getFavoriteSort?.() && page.nextCursor?.favorites
+				&& items.length < windowSize && canReadFavorite
+				&& hasReadableFavoritesOutsideWindow(this.displayedMemos ?? [], items, canReadFavorite)) {
+				// 保留可读的旧卡片和时间上下文，本轮游标只接续暂存的结果。
+				this.favoriteContinuation = { key, cursor: page.nextCursor, memos: items, pagesRead };
+				acceptResults?.(false);
+				this.invalidateAcceptedResults();
+				this.displayedCount = null;
+				this.summaryPresentation = null;
+				this.session.requestStatus = "ready";
+				return;
+			}
 			const projected = this.options.projectResults?.(items, filter) ?? [...items];
 			acceptResults?.();
+			this.favoriteContinuation = undefined;
 			this.displayedQueryContextKey = queryContextKey;
 			this.displayedMemos = projected;
-			this.displayedFavoriteRevision = favoriteRevision;
+			this.displayedFavoriteIdentity = favoriteIdentity;
+			this.favoriteTimeContext = this.options.getFavoriteSort?.() ? createFavoriteTimeContext() : undefined;
 			this.revokedResults = null;
 			this.cursor = page.nextCursor;
-			this.favoritePageCount = page.favoriteProgress ? (reset ? 0 : this.favoritePageCount) + pages : 0;
+			this.favoritePageCount = page.favoriteProgress ? pagesRead : 0;
 			if (page.favoriteProgress) {
 				this.acceptedResultsInvalidated = false;
 				this.displayedCount = page.nextCursor === null && page.favoriteProgress.waiting === 0 && page.favoriteProgress.missing === 0
@@ -736,6 +793,11 @@ export class MobileSearchController {
 			if (controller.signal.aborted || !favoriteCurrent() || error instanceof CatalogQueryCancelledError) {
 				this.session.requestStatus = this.session.result === null ? "idle" : "ready";
 				return;
+			}
+			this.favoriteContinuation = undefined;
+			if (favorites && error instanceof CatalogDiscoveryInvalidatedError && retries > 0) {
+				this.pendingQueryKey = null;
+				return this.refreshRemoteResults(true, changeIntent, false, retries - 1);
 			}
 			if (filter.hasReferrers) {
 				this.invalidateAcceptedResults(); this.displayedCount = null;
@@ -764,6 +826,7 @@ export class MobileSearchController {
 			logContinuationFailure("mobile-search", "query", error, run);
 			this.displayedCount = null;
 			this.summaryPresentation = null;
+			if (favorites) this.invalidateAcceptedResults();
 			this.queryError = t("feedback.loadFailed");
 			this.session.requestStatus = "failed";
 		} finally {
@@ -777,6 +840,42 @@ export class MobileSearchController {
 	}
 
 	refreshAppliedResults(): Promise<void> { return this.refreshRemoteResults(true); }
+
+	favoriteSortChanged(): void {
+		this.cancelPendingRequest();
+		this.cancelRender();
+		this.displayedMemos = null;
+		this.displayedCount = null;
+		this.summaryPresentation = null;
+		this.favoriteTimeContext = undefined;
+		this.session.result = null;
+		this.favoritePageCount = 0;
+		this.visibleCount = this.options.batchSize;
+		this.queryError = null;
+		if (this.resultsEl) this.resultsEl.scrollTop = 0;
+		void this.refreshRemoteResults(true, "view-scope-change");
+	}
+
+	refreshFavoriteLocalDate(): void {
+		if (!this.open || !this.options.getFavoriteSort?.()) return;
+		const key = this.pendingQueryKey ?? this.getDisplayedRequestKey();
+		if (key !== null && key !== this.getViewStateKey()) {
+			void this.refreshAppliedResults();
+		} else if (this.queryController === null && this.hasCurrentFavoriteResults()) {
+			const next = createFavoriteTimeContext();
+			if (next.key !== this.favoriteTimeContext?.key) {
+				this.favoriteTimeContext = next;
+				this.renderResults("content-change", true, true);
+			}
+		}
+	}
+
+	hasCurrentFavoriteResults(): boolean {
+		const favorites = this.options.getFavoriteQueryState?.();
+		return !favorites || (favorites.isCurrent?.() !== false && favorites.status === "ready"
+			&& favorites.identity === this.displayedFavoriteIdentity && favorites.revision === this.session.result?.favoriteRevision
+			&& !this.acceptedResultsInvalidated && this.getDisplayedRequestKey() === this.getViewStateKey());
+	}
 
 	private queueRelationRefresh(key: string, version: number): void {
 		if (this.relationRefreshTimer !== null) return;
@@ -794,7 +893,10 @@ export class MobileSearchController {
 		this.queryRun++;
 		this.pendingQueryKey = null;
 		this.cancelCount();
-		if (!preserveAcceptedResults) this.invalidateAcceptedResults();
+		if (!preserveAcceptedResults) {
+			this.favoriteContinuation = undefined;
+			this.invalidateAcceptedResults();
+		}
 		if (this.session.requestStatus === "pending") this.session.requestStatus = this.session.result === null ? "idle" : "ready";
 	}
 
@@ -819,7 +921,9 @@ export class MobileSearchController {
 
 	suspendLoadingFeedback(): void { this.loadingIndicator.clear(); }
 
-	getDisplayedMemos(): readonly MemoRecord[] { return this.displayedMemos ?? []; }
+	getDisplayedMemos(): readonly MemoRecord[] {
+		return this.options.getFavoriteQueryState?.() ? this.getMatchedMemos() : this.displayedMemos ?? [];
+	}
 	forEachRenderedCard(action: (card: HTMLElement, memo: MemoRecord) => void): void {
 		for (const { card, memo } of this.renderedCards) action(card, memo);
 	}
@@ -828,7 +932,7 @@ export class MobileSearchController {
 	}
 	getDisplayedCount(): number | null {
 		const favorites = this.options.getFavoriteQueryState?.();
-		if (favorites && (favorites.status !== "ready" || favorites.revision !== this.displayedFavoriteRevision || this.acceptedResultsInvalidated)) return null;
+		if (favorites && !this.hasCurrentFavoriteResults()) return null;
 		if (this.displayedCount === 0 || this.getDisplayedFilter().hasReferrers) {
 			if (this.acceptedResultsInvalidated || this.getResultStatus(!!this.displayedMemos?.length)?.complete === false) return null;
 		}
@@ -837,8 +941,7 @@ export class MobileSearchController {
 
 	private isAcceptedSourceCurrent(): boolean {
 		const result = this.session.result;
-		const favorites = this.options.getFavoriteQueryState?.();
-		return (!favorites || (favorites.status === "ready" && favorites.revision === result?.favoriteRevision))
+		return this.hasCurrentFavoriteResults()
 			&& (!result?.filter.hasReferrers || this.options.getRelationRevision?.() === result.relationRevision)
 			&& this.getResultStatus(!!this.displayedMemos?.length)?.complete !== false;
 	}
@@ -855,11 +958,16 @@ export class MobileSearchController {
 	private getResultStatus(hasMemos: boolean) {
 		return this.options.getResultStatus?.(this.getDisplayedFilter(), {
 			hasMemos, accepted: this.session.result !== null && !this.acceptedResultsInvalidated,
+			queryFailed: this.queryError !== null,
 		});
 	}
 
 	private getRequestKey(filter: CatalogQueryFilter): string {
-		return JSON.stringify([getCatalogQueryKey(filter), this.options.getQueryContextKey?.() ?? ""]);
+		return JSON.stringify([getCatalogQueryKey(filter), this.getQueryContextKey()]);
+	}
+
+	private getQueryContextKey(): string {
+		return JSON.stringify([this.options.getQueryContextKey?.(), this.options.getFavoriteSort?.()]);
 	}
 
 	private getDisplayedRequestKey(): string | null {
@@ -935,13 +1043,16 @@ export class MobileSearchController {
 	applyMemoChanges(changes: ReadonlyMap<string, MemoRecord | null>, inserted: readonly MemoRecord[] = [], created = false,
 		readonlyPresentation = false, anchorOnly = false): void {
 		if (!this.open || !this.hasSearchConditions()) return;
+		const favorites = this.options.getFavoriteQueryState?.();
+		const affectsFavorites = favorites && [...(this.displayedMemos ?? []), ...this.getRevokedMemos()].some(memo => changes.has(memo.id));
+		if (favorites && !affectsFavorites) return;
 		this.rememberAcceptedWindow();
 		const hadPendingQuery = this.pendingQueryKey !== null;
 		const resumeSearch = this.pendingQueryKey !== null && this.pendingQueryKey !== this.getDisplayedRequestKey();
 		this.cancelPendingRequest(anchorOnly);
 		// 保存成功不证明新记录已被引用，已有成员由 changes 原位更新。
 		const filter = this.getDisplayedFilter();
-		const additions = filter.hasReferrers ? [] : this.options.filterMemos(inserted, filter);
+		const additions = favorites || filter.hasReferrers ? [] : this.options.filterMemos(inserted, filter);
 		if (readonlyPresentation) {
 			const key = this.getDisplayedRequestKey();
 			if (key !== null) {
@@ -950,7 +1061,7 @@ export class MobileSearchController {
 					if (changes.get(memo.id) === null) this.revokedResults.memos.set(memo.id, memo);
 				}
 			}
-		} else if (anchorOnly) {
+		} else if (anchorOnly && !favorites) {
 			// 只使用已撤权窗口中有明确替换关系的成员，包括已读但尚未挂载的卡片。
 			for (const memo of this.getRevokedMemos()) {
 				if (!changes.has(memo.id)) continue;
@@ -969,12 +1080,16 @@ export class MobileSearchController {
 		const previous = this.getMatchedMemos();
 		if (!readonlyPresentation) this.readonlyPresentationKey = null;
 		this.displayedMemos = [...new Map([...(this.displayedMemos ?? []).flatMap(memo => {
-			const current = changes.has(memo.id) ? changes.get(memo.id) : memo;
+			if (!changes.has(memo.id)) return [memo];
+			const changed = changes.get(memo.id);
+			const current = changed && favorites ? this.options.confirmFavoriteMemo?.(memo, changed) : changed;
 			return current ? [current] : [];
-		}), ...additions].map(memo => [memo.id, memo])).values()]
-			.sort((left, right) => left.catalog && right.catalog
+		}), ...additions].map(memo => [memo.id, memo])).values()];
+		if (this.options.getFavoriteSort?.() !== "starred") {
+			this.displayedMemos.sort((left, right) => left.catalog && right.catalog
 				? compareCatalogObservations(left.catalog.observation, right.catalog.observation)
 				: right.createdAt.localeCompare(left.createdAt) || left.id.localeCompare(right.id));
+		}
 		const current = this.getMatchedMemos();
 		if (!anchorOnly && !areMemoListsUnchanged(previous, current, changes)) this.displayedCount = created && this.displayedCount !== null
 			? this.displayedCount + current.length - previous.length : null;
@@ -995,9 +1110,9 @@ export class MobileSearchController {
 			focus.restore([]); focus.dispose();
 			this.syncControls(); return;
 		}
-		if (!this.reconcileCommittedCards(changes, anchorOnly)) this.renderResults("content-change", true);
+		if (favorites || !this.reconcileCommittedCards(changes, anchorOnly)) this.renderResults("content-change", true);
 		// 提交通知使旧查询失效后，继续完成用户已提交的新搜索条件。
-		if (resumeSearch) void this.refreshAppliedResults();
+		if (favorites || resumeSearch) void this.refreshAppliedResults();
 	}
 
 	private reconcileCommittedCards(changes: ReadonlyMap<string, MemoRecord | null>, anchorOnly: boolean): boolean {
@@ -1079,7 +1194,11 @@ export class MobileSearchController {
 			: (sameView ? this.pendingScrollTop : null) ?? resultsEl.scrollTop;
 		const memos = this.getMatchedMemos();
 		const visibleMemos = memos.slice(0, this.visibleCount);
-		const revisions = visibleMemos.map(memo => JSON.stringify([getMemoRenderRevision(memo), memo.catalog?.observationHandle]));
+		const sort = this.options.getFavoriteSort?.();
+		const timeContext = sort ? this.favoriteTimeContext : undefined;
+		const times = visibleMemos.map(memo => getFavoriteTimePresentation(memo, sort, timeContext));
+		const revisions = visibleMemos.map((memo, index) =>
+			JSON.stringify([getMemoRenderRevision(memo), memo.catalog?.observationHandle, times[index], timeContext?.key]));
 		const readStatus = this.getResultStatus(visibleMemos.length > 0);
 		const loadingTitle = this.queryError === null ? readStatus?.loadingTitle : undefined;
 		const noResult = this.session.result === null || (loadingTitle !== undefined && memos.length === 0);
@@ -1090,19 +1209,20 @@ export class MobileSearchController {
 			else this.loadingIndicator.clear();
 		}) : false;
 		if (!waiting || !noResult) this.loadingIndicator.clear();
-		const headers: CardFlowHeader[] = this.queryError !== null ? [] : [...(readStatus?.headers ?? [])];
+		const headers: CardFlowHeader[] = this.queryError !== null && !this.options.getFavoriteSort?.() ? [] : [...(readStatus?.headers ?? [])];
 		const relationQuery = !!this.getDisplayedFilter().hasReferrers;
 		if (loadingTitle !== undefined && visible) headers.push({ type: "summary", text: loadingTitle, feedback: true });
-		if (loadingTitle === undefined && !relationQuery && this.session.result !== null && readStatus?.complete === false && headers.length === 0) {
+		if (this.queryError === null && loadingTitle === undefined && !relationQuery && this.session.result !== null && readStatus?.complete === false && headers.length === 0) {
 			headers.push({ type: "summary", text: t("catalog.incompleteResults") });
 		}
-		const status = this.queryError !== null ? (memos.length > 0 ? t("feedback.refreshFailed") : this.queryError)
+		const status = this.queryError !== null && headers.length === 0 ? (memos.length > 0 ? t("feedback.refreshFailed") : this.queryError)
 			: headers.length > 0 ? JSON.stringify(headers) : null;
 		const statusChanged = status !== this.renderedStatus;
 		this.syncControls();
 		if (sameView && this.readonlyPresentationKey === viewKey && this.acceptedResultsInvalidated) {
 			const reading = new MemoReadingPosition(resultsEl, this.renderedCards);
 			this.syncResultFeedback(resultsEl, status, headers, relationQuery, statusChanged);
+			if (this.favoriteContinuation) this.syncResultMetadata(memos.length, visibleMemos.length, true);
 			reading.restore(this.renderedCards);
 			this.layoutScrollTop = resultsEl.scrollTop;
 			return;
@@ -1129,7 +1249,7 @@ export class MobileSearchController {
 			&& this.renderedViewKey === this.getViewStateKey() && this.renderedRevisions.length > 0
 			&& this.renderedRevisions.length <= revisions.length
 			&& this.renderedRevisions.every((revision, index) => revision === revisions[index]);
-		const sameResults = !canAppend && (metadataOnly || append) && sameView && this.session.result !== null && this.renderedCards.length > 0
+		const sameResults = !canAppend && (metadataOnly || append || !!sort) && sameView && this.session.result !== null && this.renderedCards.length > 0
 			&& this.getDisplayedRequestKey() === viewKey;
 		const previousByNode = new Map(sameResults ? this.renderedCards.map(item => [item.card, item]) : []);
 		const previousCards = sameResults ? Array.from(resultsEl.children).flatMap(child => previousByNode.get(child as HTMLElement) ?? []) : [];
@@ -1153,6 +1273,8 @@ export class MobileSearchController {
 			departing.delete(card);
 		};
 		const startIndex = canAppend ? this.renderedRevisions.length : 0;
+		const groups = new BeyondTodayDecorations(timeContext?.calendar ?? null);
+		if (startIndex > 0) groups.nextDate(times[startIndex - 1]?.date);
 		if (reconcile) {
 			const seed = createMemoRenderPlaceholders(previousCards, readingChanges);
 			this.cancelRender();
@@ -1161,6 +1283,7 @@ export class MobileSearchController {
 			this.pendingScrollTop = scrollTop;
 			this.imageHandoff = new ReadyCardImageHandoff([...departing], resultsEl);
 			resultsEl.find(".knomo-mobile-search-more")?.remove();
+			if (sort) resultsEl.findAll(".knomo-beyond-today-group").forEach(group => group.remove());
 		} else if (!canAppend) {
 			const seedPlaceholder = sameView
 				? this.seedPlaceholder ?? createMemoRenderPlaceholders(this.renderedCards)
@@ -1172,7 +1295,9 @@ export class MobileSearchController {
 			this.renderGeneration += 1;
 			this.options.clearMarkdown("mobile-search");
 			this.options.clearImages("mobile-search");
-			resultsEl.empty();
+			const toolbar = resultsEl.querySelector(":scope > .knomo-favorite-sort-summary");
+			if (!toolbar) resultsEl.empty();
+			else for (const child of Array.from(resultsEl.children)) if (child !== toolbar) child.remove();
 		} else {
 			resultsEl.find(".knomo-mobile-search-more")?.remove();
 		}
@@ -1224,13 +1349,15 @@ export class MobileSearchController {
 			return;
 		}
 		this.syncResultFeedback(resultsEl, status, headers, relationQuery, statusChanged);
+		if (sort) this.syncResultMetadata(memos.length, visibleMemos.length, false);
 		if (noResult && this.queryError === null) {
 			if (waiting && loadingTitle === undefined) renderKnomoLoadingPlaceholder(resultsEl, visible, !relationQuery);
+			if (this.favoriteContinuation) this.syncResultMetadata(memos.length, visibleMemos.length, true);
 			completeRender();
 			return;
 		}
 		if (memos.length === 0 && status) {
-			const canContinueFavorites = !!this.cursor?.favorites && !readStatus?.blocked && this.queryError === null && !this.acceptedResultsInvalidated;
+			const canContinueFavorites = !!this.cursor?.favorites && !readStatus?.blocked && this.hasCurrentFavoriteResults();
 			this.syncResultMetadata(0, 0, canContinueFavorites, this.getDisplayedCount() === 0);
 			completeRender();
 			return;
@@ -1272,10 +1399,12 @@ export class MobileSearchController {
 			while (index < visibleMemos.length) {
 				const memo = visibleMemos[index];
 				const existing = retained.get(getMemoRenderKey(memo));
-				const card = existing ?? this.options.renderMemoCard(resultsEl, memo, generation, index, this.imageCache.take(memo), this.imageHandoff);
+				const time = times[index];
+				const card = existing ?? this.options.renderMemoCard(resultsEl, memo, generation, index, this.imageCache.take(memo), this.imageHandoff, time);
 				if (card) {
 					if (existing) {
 						rebindMemoCard(card, memo);
+						if (time) syncMemoCardFavoriteTime(card, memo, time);
 						this.options.retainCard?.(card, memo);
 					} else {
 						this.seedPlaceholder?.(memo, card);
@@ -1299,6 +1428,8 @@ export class MobileSearchController {
 						if (replaced) release(replaced);
 						reconciledCards.push({ memo, card });
 					}
+					const group = groups.nextDate(time?.date);
+					if (group) resultsEl.insertBefore(renderBeyondTodayGroup(resultsEl, group), card);
 				}
 				this.renderedRevisions.push(revisions[index++]);
 				if (this.options.scheduleRenderTask && ((!existing && ++count >= 6) || performance.now() - startedAt >= 4)) break;
@@ -1329,9 +1460,9 @@ export class MobileSearchController {
 			cls: relationQuery ? "knomo-search-result-feedback knomo-relation-result-feedback" : "knomo-search-result-feedback",
 			attr: { role: "status", "aria-live": changed ? "polite" : "off", "data-feedback-key": status },
 		});
-		if (this.queryError) {
+		if (this.queryError && headers.length === 0) {
 			const summary = renderKnomoListSummary(feedback, relationQuery ? t("relations.failed") : status);
-			if (!relationQuery) {
+			if (!relationQuery && !this.options.getFavoriteQueryState?.()) {
 				summary.setAttr("role", "status");
 				summary.setAttr("aria-live", changed ? "polite" : "off");
 				feedback.removeAttribute("role");
@@ -1347,14 +1478,16 @@ export class MobileSearchController {
 	private syncResultMetadata(matchedCount: number, visibleCount: number, updateMore: boolean, updateSummary = true): void {
 		const results = this.resultsEl;
 		if (!results) return;
+		const sort = this.options.getFavoriteSort?.();
 		const total = matchedCount === 0 && this.acceptedResultsInvalidated ? null : this.getDisplayedCount();
 		const key = this.getDisplayedRequestKey();
 		const blocked = this.queryError !== null || this.getResultStatus(visibleCount > 0)?.blocked === true;
 		const pending = !blocked && ((this.countController !== null && key === this.getRequestKey(this.getAppliedFilter()))
 			|| (this.queryController !== null && this.pendingQueryKey === key));
 		const copy = key === null ? null : this.getResultCopy(total, pending);
+		const favoriteResultsCurrent = this.hasCurrentFavoriteResults();
 		if (total === null && this.summaryPresentation?.summary.count === 0) this.summaryPresentation = null;
-		if (blocked || (total === 0 && !copy?.summary?.searchDateFeedback && !copy?.summary?.dateLiteral)) this.summaryPresentation = null;
+		if (blocked || !favoriteResultsCurrent || (!sort && total === 0 && !copy?.summary?.searchDateFeedback && !copy?.summary?.dateLiteral)) this.summaryPresentation = null;
 		else if (updateSummary && key !== null) {
 			// 只允许同范围已展示的真实数量接续；新范围首批结果立即建立固定摘要。
 			const retained = this.summaryPresentation?.key === key && this.summaryPresentation.summary.count !== null;
@@ -1367,7 +1500,9 @@ export class MobileSearchController {
 		const snapshot = this.summaryPresentation?.key === key ? this.summaryPresentation.summary
 			: matchedCount > 0 && key !== null ? this.getResultCopy(null, pending)?.summary : null;
 		const summary = snapshot?.dateLiteral && !this.canApplySearchDateAction() ? { ...snapshot, dateLiteral: false } : snapshot;
-		if (!summary) results.find(".knomo-search-result-count")?.remove();
+		if (sort && this.options.openFavoriteSort) {
+			syncFavoriteSortSummary(results, sort, summary ?? null, this.options.openFavoriteSort);
+		} else if (!summary) results.find(".knomo-search-result-count")?.remove();
 		else {
 			const previous = results.find(".knomo-search-result-count");
 			if (previous) syncResultCountSummary(previous, summary);
@@ -1378,14 +1513,19 @@ export class MobileSearchController {
 		}
 		if (!updateMore) return;
 		const previous = results.find(".knomo-mobile-search-more");
+		const continuation = this.favoriteContinuation
+			&& getFavoriteRefreshContinuation(this.favoriteContinuation, this.getViewStateKey(), this.options.getFavoriteQueryState?.());
+		if (!favoriteResultsCurrent && (!continuation || blocked)) { previous?.remove(); return; }
 		if (visibleCount >= matchedCount && this.cursor === null && !this.acceptedResultsInvalidated) {
 			previous?.remove();
 			return;
 		}
 		if (this.session.requestStatus === "pending" || this.getDisplayedRequestKey() !== this.getRequestKey(this.getAppliedFilter())) { previous?.remove(); return; }
 		const remainingCount = this.acceptedResultsInvalidated || total === null ? null : Math.max(1, total - visibleCount);
-		if (previous) previous.setText(remainingCount === null ? t("list.loadMoreUnknown") : t("list.loadMore", { count: remainingCount }));
-		else renderKnomoLoadMoreButton(results, { remainingCount, action: "load-more-mobile-search", extraClass: "knomo-mobile-search-more" });
+		const more = previous ?? renderKnomoLoadMoreButton(results, { remainingCount, action: "load-more-mobile-search", extraClass: "knomo-mobile-search-more" });
+		const label = sort && matchedCount === 0 && (this.cursor?.favorites || continuation) ? t("favorite.continueSearching")
+			: remainingCount === null ? t("list.loadMoreUnknown") : t("list.loadMore", { count: remainingCount });
+		if (more.textContent !== label) more.setText(label);
 	}
 
 	syncDateButtons(): void {
@@ -1399,7 +1539,8 @@ export class MobileSearchController {
 	getStateKey(): string {
 		const visibleMemos = this.getVisibleMemos();
 		return JSON.stringify([this.open, this.getViewStateKey(), visibleMemos.map(getMemoRenderRevision),
-			this.session.result?.catalogRevision, this.session.result?.coverageKey, this.acceptedResultsInvalidated, this.getResultStatus(visibleMemos.length > 0)]);
+			this.session.result?.catalogRevision, this.session.result?.coverageKey, this.acceptedResultsInvalidated,
+			this.getResultStatus(visibleMemos.length > 0), this.favoriteTimeContext?.key]);
 	}
 
 	getViewStateKey(): string { return this.getRequestKey(this.getAppliedFilter()); }
@@ -1430,13 +1571,15 @@ export class MobileSearchController {
 		const date = result ? result.shortcut : this.dateFilter;
 		return result || source.activeNav !== "all" || source.scopeFilter !== "all" ? getRegularFilterCopy({
 			...source, searchQuery: query, searchDateFilter: date,
-		}, count, pending, result, this.canApplySearchDateAction()) : {
+		}, count, pending, result, this.canApplySearchDateAction(), this.options.getFavoriteSort?.() === "starred") : {
 			summary: getMobileSearchResultSummary(query, date, count, pending, source.recordStatsSearchFilter),
 			emptyTitle: formatMobileSearchEmptyTitle(query, date, source.recordStatsSearchFilter),
 		};
 	}
 
 	private getMatchedMemos(): MemoRecord[] {
+		const favorites = this.options.getFavoriteQueryState?.();
+		if (favorites && (favorites.isCurrent?.() === false || favorites.identity !== this.displayedFavoriteIdentity || this.getDisplayedRequestKey() !== this.getViewStateKey())) return [];
 		const filter = this.getDisplayedFilter();
 		return this.options.filterMemos(this.displayedMemos ?? [], filter);
 	}

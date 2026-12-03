@@ -24,6 +24,7 @@ import type { MemoCardPreview, MemoPreviewImage } from "./MemoCardPreview";
 import { getMemoRenderKey } from "./MemoRenderRevision";
 import { formatObservationDisplayTime } from "./MemoDisplayFormatters";
 import type { MemoTimePresentation } from "./RecentTimeFlowPresentation";
+import type { FavoriteTimePresentation } from "./FavoritePresentation";
 
 export interface MemoCardTimeBuoy {
 	status: TimeBuoyDateStatus;
@@ -39,6 +40,7 @@ export interface RenderMemoCardOptions<TMemo extends MemoRecord = MemoRecord> {
 	beacon?: { selection: number; top: boolean };
 	favorite?: FavoriteCardState;
 	timePresentation?: MemoTimePresentation;
+	favoriteTime?: FavoriteTimePresentation;
 	activeMenuMemoId: string | null;
 	formatDisplayTime: (value: string) => string;
 	getMarkdownPriority: (renderIndex: number) => MarkdownRenderPriority;
@@ -86,8 +88,11 @@ export function renderKnomoMemoCard<TMemo extends MemoRecord>(container: HTMLEle
 		renderMemoCardBeaconTower(decoration);
 	}
 	const head = card.createDiv({ cls: "knomo-card-head" });
-	card.setAttr("data-time-presentation", JSON.stringify(options.timePresentation ?? { mode: "full" }));
-	renderMemoCardTime(head, memo, options);
+	if (options.favoriteTime) syncMemoCardFavoriteTime(card, memo, options.favoriteTime);
+	else {
+		card.setAttr("data-time-presentation", JSON.stringify(options.timePresentation ?? { mode: "full" }));
+		renderMemoCardTime(head, memo, options);
+	}
 	if (options.includeActions) {
 		const menu = head.createEl("button", {
 			cls: "knomo-card-menu",
@@ -150,6 +155,37 @@ export function renderKnomoMemoCard<TMemo extends MemoRecord>(container: HTMLEle
 	syncMemoCardFavorite(card, options.favorite);
 	if (options.beacon?.top) card.createSpan({ cls: "knomo-visually-hidden", text: t("beacon.name") });
 	return card;
+}
+
+export function syncMemoCardFavoriteTime(card: HTMLElement, memo: MemoRecord, time: FavoriteTimePresentation): void {
+	const key = JSON.stringify(time);
+	if (card.getAttribute("data-time-presentation") === key || card.hasAttribute("data-knomo-readonly-transition")) return;
+	const head = card.querySelector<HTMLElement>(".knomo-card-head");
+	if (!head) return;
+	const previous = head.querySelector(".knomo-card-favorite-times");
+	const restoreFocus = previous?.contains(card.ownerDocument.activeElement);
+	const times = head.createDiv({ cls: "knomo-card-favorite-times" });
+	const daily = {
+		type: "button", "aria-label": t("favorite.openDatedDaily", { date: time.dailyDate }),
+		"data-memo-time-open": "daily", "data-memo-id": memo.id,
+	};
+	const primaryClass = "knomo-card-time knomo-card-favorite-primary";
+	const secondaryClass = "knomo-card-time knomo-card-favorite-secondary";
+	let button: HTMLButtonElement;
+	if (time.sort === "note") {
+		button = times.createEl("button", { cls: primaryClass, text: time.primary, attr: daily });
+		times.createSpan({ cls: secondaryClass, text: t("favorite.starredDate", { date: time.secondary }) });
+	} else {
+		times.createSpan({ cls: primaryClass, text: time.primary });
+		button = times.createEl("button", { cls: secondaryClass, text: t("favorite.recordedDate", { date: time.secondary }), attr: daily });
+	}
+	if (previous) previous.replaceWith(times);
+	else {
+		head.addClass("has-favorite-times");
+		head.insertBefore(times, head.firstElementChild);
+	}
+	card.setAttr("data-time-presentation", key);
+	if (restoreFocus) button.focus({ preventScroll: true });
 }
 
 function renderMemoCardBeaconTower(decoration: HTMLElement): void {

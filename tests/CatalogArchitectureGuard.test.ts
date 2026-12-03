@@ -51,7 +51,7 @@ test("Catalog 扫描进度不触发卡片全量刷新，交互路径不构建全
 	const readService = fs.readFileSync("src/services/CatalogReadService.ts", "utf8");
 	const commandService = fs.readFileSync("src/services/MemoCommandService.ts", "utf8");
 	const catalogStore = fs.readFileSync("src/services/MemoCatalogStore.ts", "utf8");
-	assert.match(main, /onProgress: \(coverage, scan\) => this\.updateOpenViewCatalogProgress\(coverage, scan\)/u);
+	assert.match(main, /onProgress: \(coverage, scan, feedBoundary\) => this\.updateOpenViewCatalogProgress\(coverage, scan, feedBoundary\)/u);
 	assert.equal(main.includes("onProgress: () => this.queueRefreshOpenViews()"), false);
 	assert.equal(main.includes("materializeResolutionSnapshot()"), false);
 	assert.equal(commandService.includes("materializeResolutionSnapshot()"), false);
@@ -76,7 +76,7 @@ test("Monthly 与 Catalog 共享低优先级队列并分片执行", () => {
 	const catalogCoordinator = fs.readFileSync("src/services/CatalogIndexCoordinator.ts", "utf8");
 	assert.equal((main.match(/workQueue: lowPriorityWorkQueue/gu) ?? []).length, 2);
 	assert.match(main, /initializeCatalogRuntime\(\{/u);
-	assert.match(main, /trackCatalogInventory\(this\.catalogIndexCoordinator\.initialize\(\)\)/u);
+	assert.match(main, /trackCatalogInventory\(getDailyScope\(\), this\.catalogIndexCoordinator\.initialize\(\)\)/u);
 	assert.match(main, /initializeCatalog: \(\) => catalogInitialization/u);
 	const startup = fs.readFileSync("src/services/CatalogStartup.ts", "utf8");
 	const initializeCatalog = startup.indexOf("await options.initializeCatalog()");

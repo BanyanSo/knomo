@@ -11,6 +11,7 @@ export interface TimeBuoyIndexEntry {
 
 export interface TimeBuoyCursor {
 	catalogRevision: number;
+	storeGeneration?: string;
 	coverageKey: string;
 	today: string;
 	tab: TimeBuoyDateStatus;

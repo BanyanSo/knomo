@@ -11,6 +11,14 @@ test("灯标删除通知只来自已确认落盘的原目标，Catalog 失败也
 	for (const fail of ["none", "before", "readback", "catalog"] as const) {
 		const f = await fixture();
 		const confirmed: Array<{ change: import("../src/services/DailyMemoPresentationChange").ConfirmedDailyMemoPresentation; target?: import("../src/types/catalog").ObservationHandle }> = [];
+		let settlement: Promise<boolean> | undefined;
+		f.options.onDeleteCommitStarted = (file, revision, settled) => {
+			assert.equal(file.path, PATH);
+			assert.notEqual(revision, f.initial[1]!.sourceRevision);
+			assert.ok(f.events.includes("snapshot-read"));
+			assert.equal(f.events.includes("daily-process"), false);
+			settlement = settled;
+		};
 		f.options.onDailyConfirmed = (change, target) => { confirmed.push({ change, target }); };
 		const original = f.initial[1]!;
 		if (fail === "before") f.vault.app.vault.process = async () => { throw new Error("write failed"); };
@@ -36,6 +44,8 @@ test("灯标删除通知只来自已确认落盘的原目标，Catalog 失败也
 			assert.equal(confirmed[0]!.change.observations.length, 1);
 			assert.equal(f.vault.read(PATH), "## Memos\n- 10:30 same memo\n");
 		}
+		assert.ok(settlement);
+		assert.equal(await settlement, fail !== "before" && fail !== "readback");
 	}
 });
 

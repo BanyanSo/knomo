@@ -21,13 +21,19 @@ function runTests() {
 	}
 
 	const { outDir } = require(configPath).compilerOptions;
-	const output = path.resolve(root, cacheId ? `${outDir}-${cacheId}` : outDir);
+	const output = cacheId
+		? path.resolve(root, outDir, `cache-${cacheId}`)
+		: path.resolve(root, outDir);
 	mkdirSync(output, { recursive: true });
 
+	const started = performance.now();
 	const status = runNode([
 		require.resolve("typescript/bin/tsc"), "-p", configPath, "--outDir", output,
 		"--tsBuildInfoFile", path.join(output, "tsconfig.test.tsbuildinfo"),
 	]);
+	if (process.env.KNOMO_TEST_TIMING === "1") {
+		console.error(`[timing] TypeScript: ${(performance.now() - started).toFixed(0)} ms`);
+	}
 	if (status !== 0) return status;
 
 	return runNode([path.join(output, "scripts/run-tests.js"), ...process.argv.slice(2)]);

@@ -34,9 +34,14 @@ export const DEFAULT_CATALOG_COVERAGE: CatalogCoverage = {
 
 export const IN_MEMORY_CATALOG_OBSERVATION_LIMIT = 5_000;
 export const CATALOG_OBSERVATION_READ_BATCH_LIMIT = 150;
+const CATALOG_RECONNECT_TIMEOUT_MS = 2_500;
 
 export class CatalogQueryCancelledError extends Error {
 	constructor() { super("Memo Catalog query cancelled."); this.name = "AbortError"; }
+}
+
+export class CatalogConnectionClosedError extends Error {
+	constructor() { super("Memo Catalog connection closed."); this.name = "CatalogConnectionClosedError"; }
 }
 
 class InMemoryQueryInvalidatedError extends Error {}
@@ -56,14 +61,16 @@ export interface CatalogMetaEntry {
 
 export interface MemoCatalogStore {
 	open(): Promise<void>;
+	reopenClosedConnection?(): Promise<void>;
+	beginForegroundRecovery?(): void;
 	close(): void;
 	getLifecycle(): CatalogStoreLifecycle;
 	getRuntimeGeneration(): string;
 	readFileChangesSince(previous?: CatalogChangeCursor): Promise<CatalogFileChanges>;
 	getCatalogRevision(): Promise<number>;
-	replaceFilePartition(partition: CatalogFilePartition): Promise<number>;
-	replaceFilePartitions(partitions: readonly CatalogFilePartition[]): Promise<number>;
-	deleteFilePartition(sourcePath: string): Promise<number>;
+	replaceFilePartition(partition: CatalogFilePartition, signal?: AbortSignal): Promise<number>;
+	replaceFilePartitions(partitions: readonly CatalogFilePartition[], signal?: AbortSignal): Promise<number>;
+	deleteFilePartition(sourcePath: string, signal?: AbortSignal, canDelete?: () => boolean, confirmAbsent?: () => Promise<boolean>): Promise<number | null>;
 	getFile(sourcePath: string): Promise<CatalogFileRecord | null>;
 	getFileRevisionBatch(sourcePath: string): Promise<CatalogFileRevisionBatch | null>;
 	getObservation(observationKey: string): Promise<CatalogObservation | null>;
@@ -76,12 +83,12 @@ export interface MemoCatalogStore {
 	listDailyAggregates(fromDate?: string, toDate?: string): Promise<CatalogDailyAggregate[]>;
 	readAggregateSnapshot(): Promise<CatalogAggregateSnapshot>;
 	getCoverage(): Promise<CatalogCoverage>;
-	setCoverage(coverage: CatalogCoverage): Promise<void>;
-	saveScanProgress(coverage: CatalogCoverage, metadata: readonly CatalogMetaEntry[]): Promise<void>;
+	setCoverage(coverage: CatalogCoverage, signal?: AbortSignal): Promise<void>;
+	saveScanProgress(coverage: CatalogCoverage, metadata: readonly CatalogMetaEntry[], signal?: AbortSignal): Promise<void>;
 	getMeta<T>(key: string): Promise<T | null>;
-	setMeta<T>(key: string, value: T): Promise<void>;
-	deleteMeta(key: string): Promise<void>;
-	clear(preserveMetaKeys?: readonly string[]): Promise<void>;
+	setMeta<T>(key: string, value: T, signal?: AbortSignal): Promise<void>;
+	deleteMeta(key: string, signal?: AbortSignal): Promise<void>;
+	clear(preserveMetaKeys?: readonly string[], signal?: AbortSignal, isCurrent?: () => boolean): Promise<void>;
 }
 
 export function toCatalogFileHeader(file: CatalogFileHeader): CatalogFileHeader {
@@ -121,11 +128,12 @@ export class InMemoryMemoCatalogStore implements MemoCatalogStore {
 		return { state: "ready", persistent: false, writable: true, reason: null };
 	}
 
-	async replaceFilePartition(partition: CatalogFilePartition): Promise<number> {
-		return this.replaceFilePartitions([partition]);
+	async replaceFilePartition(partition: CatalogFilePartition, signal?: AbortSignal): Promise<number> {
+		return this.replaceFilePartitions([partition], signal);
 	}
 
-	async replaceFilePartitions(partitions: readonly CatalogFilePartition[]): Promise<number> {
+	async replaceFilePartitions(partitions: readonly CatalogFilePartition[], signal?: AbortSignal): Promise<number> {
+		signal?.throwIfAborted();
 		if (partitions.length === 0) {
 			return this.catalogRevision;
 		}
@@ -147,7 +155,10 @@ export class InMemoryMemoCatalogStore implements MemoCatalogStore {
 		return this.catalogRevision;
 	}
 
-	async deleteFilePartition(sourcePath: string): Promise<number> {
+	async deleteFilePartition(sourcePath: string, signal?: AbortSignal, canDelete?: () => boolean, confirmAbsent?: () => Promise<boolean>): Promise<number | null> {
+		if (confirmAbsent && !await confirmAbsent()) return null;
+		signal?.throwIfAborted();
+		if (canDelete?.() === false) return null;
 		if (!this.files.has(sourcePath)) {
 			return this.catalogRevision;
 		}
@@ -360,11 +371,13 @@ export class InMemoryMemoCatalogStore implements MemoCatalogStore {
 		return clone(this.coverage);
 	}
 
-	async setCoverage(coverage: CatalogCoverage): Promise<void> {
+	async setCoverage(coverage: CatalogCoverage, signal?: AbortSignal): Promise<void> {
+		signal?.throwIfAborted();
 		this.applyCoverage(coverage);
 	}
 
-	async saveScanProgress(coverage: CatalogCoverage, metadata: readonly CatalogMetaEntry[]): Promise<void> {
+	async saveScanProgress(coverage: CatalogCoverage, metadata: readonly CatalogMetaEntry[], signal?: AbortSignal): Promise<void> {
+		signal?.throwIfAborted();
 		this.applyCoverage(coverage);
 		for (const entry of metadata) this.metadata.set(entry.key, clone(entry.value));
 	}
@@ -395,15 +408,19 @@ export class InMemoryMemoCatalogStore implements MemoCatalogStore {
 		return value === undefined ? null : clone(value as T);
 	}
 
-	async setMeta<T>(key: string, value: T): Promise<void> {
+	async setMeta<T>(key: string, value: T, signal?: AbortSignal): Promise<void> {
+		signal?.throwIfAborted();
 		this.metadata.set(key, clone(value));
 	}
 
-	async deleteMeta(key: string): Promise<void> {
+	async deleteMeta(key: string, signal?: AbortSignal): Promise<void> {
+		signal?.throwIfAborted();
 		this.metadata.delete(key);
 	}
 
-	async clear(preserveMetaKeys: readonly string[] = []): Promise<void> {
+	async clear(preserveMetaKeys: readonly string[] = [], signal?: AbortSignal, isCurrent = () => true): Promise<void> {
+		signal?.throwIfAborted();
+		if (!isCurrent()) throw new Error("Catalog rebuild expired.");
 		this.snapshotGeneration++;
 		this.fileChanges.clear();
 		const preservedMeta = new Map<string, unknown>();
@@ -458,6 +475,9 @@ export class FallbackMemoCatalogStore implements MemoCatalogStore {
 	private active: MemoCatalogStore | null = null;
 	private fallbackActive = false;
 	private activatingFallback: Promise<void> | null = null;
+	private reconnecting: Promise<void> | null = null;
+	private reconnectController: AbortController | null = null;
+	private reconnectAttempted = false;
 	private lifecycle: CatalogStoreLifecycle = {
 		state: "opening",
 		persistent: true,
@@ -477,6 +497,9 @@ export class FallbackMemoCatalogStore implements MemoCatalogStore {
 	}
 
 	async open(): Promise<void> {
+		if (this.reconnecting) return this.reconnecting;
+		// 主库已连接时保留扫描和查询的代次，实际重连仍须使旧结果失效。
+		if (this.active === this.primary && this.primary.getLifecycle().writable) return;
 		this.snapshotGeneration++;
 		this.lifecycle = {
 			state: this.fallbackActive ? "retrying" : "opening",
@@ -498,11 +521,18 @@ export class FallbackMemoCatalogStore implements MemoCatalogStore {
 	}
 
 	close(): void {
+		this.reconnectController?.abort(new CatalogQueryCancelledError());
+		this.reconnectController = null;
+		this.reconnecting = null;
 		this.snapshotGeneration++;
 		this.primary.close();
 		this.fallback.close();
 		this.active = null;
 		this.lifecycle = degradedLifecycle("closed");
+	}
+
+	beginForegroundRecovery(): void {
+		this.reconnectAttempted = this.reconnecting !== null;
 	}
 
 	getRuntimeGeneration(): string {
@@ -520,17 +550,20 @@ export class FallbackMemoCatalogStore implements MemoCatalogStore {
 	}
 
 	getLifecycle(): CatalogStoreLifecycle {
+		if (this.active === this.primary && (this.reconnecting || this.primary.getLifecycle().state === "retrying")) {
+			return { state: "retrying", persistent: true, writable: false, reason: "connection-closed" };
+		}
 		return { ...this.lifecycle };
 	}
 
-	replaceFilePartition(partition: CatalogFilePartition): Promise<number> {
-		return this.run((store) => store.replaceFilePartition(partition));
+	replaceFilePartition(partition: CatalogFilePartition, signal?: AbortSignal): Promise<number> {
+		return this.run((store) => store.replaceFilePartition(partition, signal), signal, "write");
 	}
-	replaceFilePartitions(partitions: readonly CatalogFilePartition[]): Promise<number> {
-		return this.run((store) => store.replaceFilePartitions(partitions));
+	replaceFilePartitions(partitions: readonly CatalogFilePartition[], signal?: AbortSignal): Promise<number> {
+		return this.run((store) => store.replaceFilePartitions(partitions, signal), signal, "write");
 	}
-	deleteFilePartition(sourcePath: string): Promise<number> {
-		return this.run((store) => store.deleteFilePartition(sourcePath));
+	deleteFilePartition(sourcePath: string, signal?: AbortSignal, canDelete?: () => boolean, confirmAbsent?: () => Promise<boolean>): Promise<number | null> {
+		return this.run((store) => store.deleteFilePartition(sourcePath, signal, canDelete, confirmAbsent), signal, "write");
 	}
 	getFile(sourcePath: string): Promise<CatalogFileRecord | null> {
 		return this.run((store) => store.getFile(sourcePath));
@@ -546,64 +579,59 @@ export class FallbackMemoCatalogStore implements MemoCatalogStore {
 		if (observationKeys.length > CATALOG_OBSERVATION_READ_BATCH_LIMIT) throw new RangeError("Catalog observation batch is too large.");
 		const active = this.getActive(), storeGeneration = this.getRuntimeGeneration();
 		const lifecycle = this.getLifecycle();
-		try {
-			const snapshot = await active.readObservationSnapshot(observationKeys, signal);
-			signal?.throwIfAborted();
-			return { ...snapshot, lifecycle, storeGeneration, invalidated: snapshot.invalidated
-				|| storeGeneration !== this.getRuntimeGeneration() || active !== this.active
-				|| JSON.stringify(lifecycle) !== JSON.stringify(this.getLifecycle())
-				|| JSON.stringify(snapshot.lifecycle) !== JSON.stringify(active.getLifecycle()) };
-		} catch (error) {
-			signal?.throwIfAborted();
-			// 当前请求固定来源；切换后由下一次完整读取接续，不能拼接主库与 fallback。
-			if (active === this.primary && active === this.active && storeGeneration === this.getRuntimeGeneration()) await this.activateFallback();
-			throw error;
-		}
+		const snapshot = await this.run((store, readSignal) => store.readObservationSnapshot(observationKeys, readSignal), signal, "snapshot");
+		signal?.throwIfAborted();
+		return { ...snapshot, lifecycle, storeGeneration, invalidated: snapshot.invalidated
+			|| storeGeneration !== this.getRuntimeGeneration() || active !== this.active
+			|| JSON.stringify(lifecycle) !== JSON.stringify(this.getLifecycle())
+			|| JSON.stringify(snapshot.lifecycle) !== JSON.stringify(active.getLifecycle()) };
 	}
 	listFiles(): Promise<CatalogFileRecord[]> { return this.run((store) => store.listFiles()); }
 	listFileHeaders(): Promise<CatalogFileHeader[]> { return this.run((store) => store.listFileHeaders()); }
 	async count(request: CatalogQueryFilter, signal?: AbortSignal): Promise<CatalogQueryCountResult> {
-		const result = await this.run((store) => store.count(request, signal), signal);
+		const result = await this.run((store, readSignal) => store.count(request, readSignal), signal);
 		return { ...result, lifecycle: this.getLifecycle() };
 	}
 	async query(request: CatalogQuery, signal?: AbortSignal): Promise<CatalogQueryPage> {
-		const page = await this.run((store) => store.query(request, signal), signal);
+		const cursorChanged = () => request.cursor?.storeGeneration !== undefined
+			&& request.cursor.storeGeneration !== this.getRuntimeGeneration();
+		const page = await this.run((store, readSignal) => store.query(cursorChanged() ? { ...request, cursor: null } : request, readSignal), signal);
 		signal?.throwIfAborted();
-		return { ...page, lifecycle: this.getLifecycle() };
+		const lifecycle = this.getLifecycle();
+		if (cursorChanged()) return emptyInvalidatedPage(page.catalogRevision, page.coverage, lifecycle);
+		return { ...page, lifecycle, nextCursor: page.nextCursor && { ...page.nextCursor, storeGeneration: this.getRuntimeGeneration() } };
 	}
 	async queryTimeBuoys(request: TimeBuoyPageRequest, signal?: AbortSignal): Promise<TimeBuoyObservationPage> {
-		const page = await this.run((store) => store.queryTimeBuoys(request, signal), signal);
+		const cursorChanged = () => request.cursor?.storeGeneration !== undefined
+			&& request.cursor.storeGeneration !== this.getRuntimeGeneration();
+		const page = await this.run((store, readSignal) => store.queryTimeBuoys(cursorChanged() ? { ...request, cursor: null } : request, readSignal), signal);
 		signal?.throwIfAborted();
-		return { ...page, lifecycle: this.getLifecycle() };
+		const lifecycle = this.getLifecycle();
+		if (cursorChanged()) return { ...emptyInvalidatedPage(page.catalogRevision, page.coverage, lifecycle), nextCursor: null };
+		return { ...page, lifecycle, nextCursor: page.nextCursor && { ...page.nextCursor, storeGeneration: this.getRuntimeGeneration() } };
 	}
 	getCatalogRevision(): Promise<number> { return this.run((store) => store.getCatalogRevision()); }
 	async readAggregateSnapshot(): Promise<CatalogAggregateSnapshot> {
 		const active = this.getActive();
-		const generation = this.snapshotGeneration;
+		const generation = this.getRuntimeGeneration();
 		const lifecycle = this.getLifecycle();
-		try {
-			const snapshot = await active.readAggregateSnapshot();
-			return { ...snapshot, lifecycle, invalidated: snapshot.invalidated || generation !== this.snapshotGeneration
-				|| active !== this.active || JSON.stringify(lifecycle) !== JSON.stringify(this.getLifecycle())
-				|| JSON.stringify(snapshot.lifecycle) !== JSON.stringify(active.getLifecycle()) };
-		} catch (error) {
-			// 本次读取固定来源，切换后由后续刷新重试完整快照，不混合两个 store。
-			if (active === this.primary && active === this.active && generation === this.snapshotGeneration) await this.activateFallback();
-			throw error;
-		}
+		const snapshot = await this.run(store => store.readAggregateSnapshot(), undefined, "snapshot");
+		return { ...snapshot, lifecycle, invalidated: snapshot.invalidated || generation !== this.getRuntimeGeneration()
+			|| active !== this.active || JSON.stringify(lifecycle) !== JSON.stringify(this.getLifecycle())
+			|| JSON.stringify(snapshot.lifecycle) !== JSON.stringify(active.getLifecycle()) };
 	}
 	listDailyAggregates(fromDate?: string, toDate?: string): Promise<CatalogDailyAggregate[]> {
 		return this.run((store) => store.listDailyAggregates(fromDate, toDate));
 	}
 	getCoverage(): Promise<CatalogCoverage> { return this.run((store) => store.getCoverage()); }
-	setCoverage(coverage: CatalogCoverage): Promise<void> {
-		return this.saveScanProgress(coverage, []);
+	setCoverage(coverage: CatalogCoverage, signal?: AbortSignal): Promise<void> {
+		return this.saveScanProgress(coverage, [], signal);
 	}
 
-	async saveScanProgress(coverage: CatalogCoverage, metadata: readonly CatalogMetaEntry[]): Promise<void> {
+	async saveScanProgress(coverage: CatalogCoverage, metadata: readonly CatalogMetaEntry[], signal?: AbortSignal): Promise<void> {
 		await this.run(async (store) => {
 			if (store !== this.fallback) {
-				await store.saveScanProgress(coverage, metadata);
+				await store.saveScanProgress(coverage, metadata, signal);
 				return;
 			}
 			const files = await store.listFiles();
@@ -614,26 +642,35 @@ export class FallbackMemoCatalogStore implements MemoCatalogStore {
 				coveredFromDate: files.map((file) => file.logicalDate).sort()[0] ?? null,
 				coveredFileCount,
 				pendingFileCount: Math.max(0, coverage.totalFileCount - coveredFileCount),
-			}, metadata);
-		});
+			}, metadata, signal);
+		}, signal, "write");
+		signal?.throwIfAborted();
 		this.lifecycle = coverage.kind === "rebuilding"
-			? { state: "rebuilding", persistent: !this.fallbackActive, writable: true, reason: null }
-			: this.fallbackActive ? degradedLifecycle("indexeddb_unavailable") : this.primary.getLifecycle();
+			? { state: "rebuilding", persistent: !this.fallbackActive, writable: true, reason: this.lifecycle.reason }
+			: this.fallbackActive ? degradedLifecycle(this.lifecycle.reason ?? "indexeddb_unavailable") : this.primary.getLifecycle();
 	}
 	getMeta<T>(key: string): Promise<T | null> { return this.run((store) => store.getMeta<T>(key)); }
-	setMeta<T>(key: string, value: T): Promise<void> { return this.run((store) => store.setMeta(key, value)); }
-	deleteMeta(key: string): Promise<void> { return this.run((store) => store.deleteMeta(key)); }
-	clear(preserveMetaKeys?: readonly string[]): Promise<void> {
-		return this.run((store) => store.clear(preserveMetaKeys));
+	setMeta<T>(key: string, value: T, signal?: AbortSignal): Promise<void> { return this.run(store => store.setMeta(key, value, signal), signal, "write"); }
+	deleteMeta(key: string, signal?: AbortSignal): Promise<void> { return this.run(store => store.deleteMeta(key, signal), signal, "write"); }
+	clear(preserveMetaKeys?: readonly string[], signal?: AbortSignal, isCurrent?: () => boolean): Promise<void> {
+		return this.run((store) => store.clear(preserveMetaKeys, signal, isCurrent), signal, "write");
 	}
 
-	private async run<T>(operation: (store: MemoCatalogStore) => Promise<T>, signal?: AbortSignal): Promise<T> {
+	private async run<T>(operation: (store: MemoCatalogStore, signal?: AbortSignal) => Promise<T>,
+		signal?: AbortSignal, mode: "read" | "write" | "snapshot" = "read"): Promise<T> {
 		signal?.throwIfAborted();
+		if (this.reconnecting) {
+			if (mode === "write") throw new CatalogConnectionClosedError();
+			await this.reconnecting;
+			signal?.throwIfAborted();
+		}
 		const active = this.getActive();
 		const lifecycleBefore = active.getLifecycle();
+		const generation = this.getRuntimeGeneration();
 		try {
-			const result = await operation(active);
-			if (active === this.primary) {
+			const result = await operation(active, signal);
+			if (mode !== "snapshot" && active !== this.active) throw new CatalogQueryCancelledError();
+			if (active === this.primary && active === this.active) {
 				this.lifecycle = this.primary.getLifecycle();
 				if (lifecycleBefore.state === "read-only" || lifecycleBefore.state === "degraded") {
 					this.notifyRecoveryNeeded();
@@ -642,23 +679,92 @@ export class FallbackMemoCatalogStore implements MemoCatalogStore {
 			return result;
 		} catch (error) {
 			signal?.throwIfAborted();
-			if (error instanceof CatalogQueryCancelledError) throw error;
+			if (error instanceof CatalogQueryCancelledError || (error instanceof Error && error.name === "AbortError")) {
+				if (mode === "write") throw error;
+				throw new CatalogQueryCancelledError();
+			}
 			if (active !== this.primary) throw error;
-			await this.activateFallback();
-			return operation(this.fallback);
+			if (error instanceof CatalogConnectionClosedError) {
+				// 写入由其调用方重新核对来源。仅只读操作可以验证或继续使用新连接。
+				if (mode === "write" || this.active === null) throw error;
+				return this.readAfterDisconnect(operation, signal, mode, generation, error);
+			}
+			if (this.active === null || (mode !== "read" && generation !== this.getRuntimeGeneration())) throw error;
+			await this.activateFallback(error);
+			if (mode === "snapshot") throw error;
+			signal?.throwIfAborted();
+			return operation(this.getActive(), signal);
 		}
 	}
 
-	private async activateFallback(): Promise<void> {
+	private async readAfterDisconnect<T>(operation: (store: MemoCatalogStore, signal?: AbortSignal) => Promise<T>,
+		signal: AbortSignal | undefined, mode: "read" | "snapshot", failedGeneration: string, closed: CatalogConnectionClosedError): Promise<T> {
+		if (this.reconnecting) {
+			await this.reconnecting;
+			return this.run(operation, signal, mode);
+		}
+		// 其它读取可能已验证新连接。该连接仍然有效时，迟到的失联结果只重试只读操作。
+		if (this.active === this.primary && this.primary.getLifecycle().writable && failedGeneration !== this.getRuntimeGeneration()) {
+			return this.run(operation, signal, mode);
+		}
+		const reopen = this.primary.reopenClosedConnection;
+		if (!reopen || this.reconnectAttempted || this.active !== this.primary) {
+			await this.activateFallback(closed);
+			if (mode === "snapshot") throw closed;
+			signal?.throwIfAborted();
+			return operation(this.getActive(), signal);
+		}
+		this.reconnectAttempted = true;
+		const controller = this.reconnectController = new AbortController();
+		let verified: { value: T } | undefined;
+		let failure: unknown = closed;
+		const timeout = setTimeout(() => controller.abort(new DOMException("Catalog reconnect timed out.", "TimeoutError")),
+			CATALOG_RECONNECT_TIMEOUT_MS);
+		const cancelled = new Promise<never>((_, reject) => {
+			controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
+		});
+		const validate = async () => {
+			await reopen.call(this.primary);
+			controller.signal.throwIfAborted();
+			return operation(this.primary, controller.signal);
+		};
+		const reconnecting = this.reconnecting = (async () => {
+			try {
+				verified = { value: await Promise.race([validate(), cancelled]) };
+				if (!this.primary.getLifecycle().writable) throw closed;
+				this.lifecycle = this.primary.getLifecycle();
+				this.notifyRecoveryNeeded();
+			} catch (error) {
+				if (controller !== this.reconnectController) throw new CatalogQueryCancelledError();
+				verified = undefined;
+				failure = error;
+				await this.activateFallback(error);
+			} finally {
+				clearTimeout(timeout);
+				if (this.reconnectController === controller) {
+					this.reconnectController = null;
+					this.reconnecting = null;
+				}
+			}
+		})();
+		await reconnecting;
+		signal?.throwIfAborted();
+		if (verified && this.active === this.primary) return verified.value;
+		if (mode === "snapshot") throw failure;
+		return operation(this.getActive(), signal);
+	}
+
+	private async activateFallback(reason: unknown): Promise<void> {
 		if (this.active === this.fallback) return;
 		if (this.activatingFallback !== null) return this.activatingFallback;
-		this.snapshotGeneration++;
+		const generation = ++this.snapshotGeneration;
 		this.activatingFallback = (async () => {
 			await this.fallback.open();
+			if (generation !== this.snapshotGeneration || this.active !== this.primary) return;
 			this.primary.close();
 			this.active = this.fallback;
 			this.fallbackActive = true;
-			this.lifecycle = degradedLifecycle("indexeddb_unavailable");
+			this.lifecycle = degradedLifecycle(reason);
 			if (this.onFallbackActivated !== null) {
 				this.notifyRecoveryNeeded();
 			}
@@ -762,7 +868,7 @@ function degradedLifecycle(reason: unknown): CatalogStoreLifecycle {
 		state: "degraded",
 		persistent: false,
 		writable: true,
-		reason: reason instanceof Error ? reason.message : String(reason),
+		reason: reason instanceof Error ? reason.name : String(reason),
 	};
 }
 

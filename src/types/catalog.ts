@@ -11,6 +11,12 @@ export interface CatalogFeedInventory {
 	isCurrent: () => boolean;
 	isOutsideRecent: (path: string) => boolean;
 }
+
+export interface CatalogFeedFileWindow {
+	olderPageBoundary?: string;
+	containsPath: (path: string) => boolean;
+}
+
 export type CatalogStoreLifecycleState = "opening" | "ready" | "degraded" | "retrying" | "read-only" | "rebuilding";
 export type CatalogPostingKind = "tag" | "search" | "link" | "image" | "task" | "timeBuoy" | "reference";
 
@@ -219,6 +225,7 @@ export interface CatalogCheckpoint {
 
 export interface CatalogCursor {
 	catalogRevision: number;
+	storeGeneration?: string;
 	createdAtKey: string;
 	observationKey: string;
 }

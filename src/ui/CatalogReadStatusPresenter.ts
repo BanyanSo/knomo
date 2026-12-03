@@ -30,11 +30,9 @@ export function getCatalogReadStatusHeaders(
 		return [summary(t("catalog.settingsUnavailable"), t("catalog.openDiagnostics"), "open-catalog-settings")];
 	}
 
-	if (options.status.content === "unavailable") {
-		headers.push(summary(t("catalog.storageUnavailable"), t("catalog.retryLocalStorage"), "refresh-catalog-sync-state"));
-	}
-	if (options.status.catalog === "degraded") {
-		headers.push(summary(t("catalog.storageUnavailable"), t("catalog.retryLocalStorage"), "refresh-catalog-sync-state"));
+	if (options.status.content === "unavailable" || options.status.catalog === "degraded") {
+		headers.push(summary(t(options.status.cacheWriteLimited ? "catalog.cacheWriteLimited" : "catalog.storageUnavailable"),
+			t("catalog.retryLocalStorage"), "refresh-catalog-sync-state"));
 	}
 	if (options.status.scan?.state === "waiting-retry") {
 		headers.push(summary(t("catalog.partialReadFailed"), t("settings.attention.retry"), "refresh-catalog-sync-state"));

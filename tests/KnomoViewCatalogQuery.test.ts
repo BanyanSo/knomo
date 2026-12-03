@@ -316,6 +316,34 @@ test("首次 Catalog 仍在构建时不把已知子集提交为完整历史", as
 	assert.equal(view.hasCommittedCatalogDesktopQuery, true);
 });
 
+test("暖索引完整覆盖的通知直接唤醒可见首页，并合并重复通知", async () => {
+	const h = await transitionSummaryHarness();
+	const gate = createDeferred<void>();
+	try {
+		let confirmed = false, queries = 0;
+		let refresh: Promise<boolean> | undefined;
+		const view = h.view as any;
+		Object.assign(view, {
+			catalogCoverage: null,
+			hasCommittedCatalogDesktopQuery: false,
+			mobileSearchController: { isOpen: false, updateCatalogProgress: () => {} },
+			catalogReadService: { captureDefaultFeedSnapshot: () => confirmed ? { coverage: "full", fromDate: null } : null },
+			refresh: () => refresh = (async () => { queries++; await gate.promise; view.hasCommittedCatalogDesktopQuery = true; return true; })(),
+		});
+		view.updateCatalogProgress(completeCoverage(), { state: "idle", failedFileCount: 0 }, true);
+		await Promise.resolve();
+		assert.equal(queries, 0);
+		confirmed = true;
+		view.updateCatalogProgress(completeCoverage(), { state: "idle", failedFileCount: 0 });
+		view.updateCatalogProgress(completeCoverage(), { state: "idle", failedFileCount: 0 }, true);
+		await waitUntil(() => queries === 1);
+		view.updateCatalogProgress(completeCoverage(), { state: "idle", failedFileCount: 0 }, true);
+		gate.resolve();
+		await refresh;
+		assert.equal(queries, 1);
+	} finally { gate.resolve(); h.close(); }
+});
+
 test("默认流只接纳范围已校验的近期第一页，历史就绪后重新从起点读取", async t => {
 	await ensureObsidianStub();
 	const { KnomoView } = await import("../src/ui/KnomoView");

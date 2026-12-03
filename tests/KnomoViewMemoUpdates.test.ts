@@ -2149,8 +2149,8 @@ test("确认展示被外部覆盖时保留只读过渡，旧绑定立即撤销�
 		assert.equal(dom.root.textContent, before);
 		await h.externalReplace("## Memos\n- 09:00 latest external replacement\n");
 		await h.view.checkConfirmedDailyFile("Daily");
-		const pending = Reflect.get(h.view, "externallyInvalidatedDailyRevisions") as Map<string, string | null>;
-		assert.equal(pending.get(PATH), await h.read.getFileSourceRevision(PATH), "目录事件继续验证尚在过渡的源文件");
+		const pending = Reflect.get(h.view, "externallyInvalidatedDailyRevisions") as Map<string, { revision: string | null }>;
+		assert.equal(pending.get(PATH)?.revision, await h.read.getFileSourceRevision(PATH), "目录事件继续验证尚在过渡的源文件");
 		await h.view.queryCatalogFeature({ limit: 50 }); h.view.prepareCatalogResultAcceptance()();
 		await h.view.reloadMemos(); dom.render();
 		assert.match(dom.root.textContent ?? "", /external replacement/);
@@ -2375,7 +2375,7 @@ test("逐页校验保留外部交接约束，到整轮接纳才消费，途中�
 	await h.view.checkConfirmedDailyFile(PATH);
 	const accept = h.view.prepareCatalogResultAcceptance();
 	await h.view.queryCatalogFeature({ limit: 1 });
-	const pending = Reflect.get(h.view, "externallyInvalidatedDailyRevisions") as Map<string, string | null>;
+	const pending = Reflect.get(h.view, "externallyInvalidatedDailyRevisions") as Map<string, unknown>;
 	assert.ok(pending.has(PATH), "首批页成功不代表整轮查询已接纳");
 	await h.externalReplace("## Memos\n- 09:00 newer\n");
 	await h.view.checkConfirmedDailyFile(PATH);

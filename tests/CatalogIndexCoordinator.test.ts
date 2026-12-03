@@ -1558,6 +1558,113 @@ test("索引删除等待期间同路径重新出现，保留分区直到补验�
 	} finally { release.resolve(); fixture.unload(); }
 });
 
+test("历史文件仍在核对删除时，已读首页先交接无关日记的新句柄并暂停分页", { timeout: 8000 }, async t => {
+	await ensureObsidianStub();
+	const { CatalogIndexCoordinator } = await import("../src/services/CatalogIndexCoordinator");
+	const { CatalogReadService } = await import("../src/services/CatalogReadService");
+	const { DiaryMemoParser } = await import("../src/services/DiaryMemoParser");
+	const { MemoCatalogService } = await import("../src/services/MemoCatalogService");
+	const { IndexedDbMemoCatalogStore } = await import("../src/services/IndexedDbMemoCatalogStore");
+	const { toCatalogMemoView } = await import("../src/types/memoView");
+	const { KnomoView } = await import("../src/ui/KnomoView");
+	const { KnomoViewStateController } = await import("../src/ui/KnomoViewStateController");
+	const { IDBFactory, IDBKeyRange } = await import("fake-indexeddb");
+	const currentPath = "Journal/2026-11-03.md", boundaryPath = "Journal/2026-10-03.md", deletedPath = "Journal/2026-05-03.md";
+	const body = Array.from({ length: 100 }, (_, i) => `- 09:00 memo ${i}\n`).join("");
+	const fixture = await createCoordinatorFixture([
+		{ path: currentPath, content: body, mtime: 1 },
+		{ path: boundaryPath, content: body, mtime: 1 },
+		{ path: deletedPath, content: "- 09:00 deleted\n", mtime: 1 },
+	]);
+	const app: App = fixture.app;
+	app.vault.read = async file => new TextDecoder().decode(await app.vault.readBinary(file));
+	const store = new IndexedDbMemoCatalogStore("independent-home-handoff", { factory: new IDBFactory(), keyRange: IDBKeyRange });
+	const catalog = new MemoCatalogService(store);
+	const coordinator = new CatalogIndexCoordinator(app, catalog, new DiaryMemoParser(),
+		async () => ({ folder: "Journal", format: "YYYY-MM-DD" }));
+	const read = new CatalogReadService({ catalog, getScanSnapshot: () => coordinator.getScanSnapshot(),
+		captureDefaultFeedInventory: () => coordinator.captureDefaultFeedInventory(),
+		canReadDefaultFeedFile: (path, file, window) => coordinator.canReadDefaultFeedFile(path, file, window) });
+	const checkEntered = createDeferred<void>(), release = createDeferred<void>();
+	const exists = app.vault.adapter.exists.bind(app.vault.adapter);
+	t.mock.method(app.vault.adapter, "exists", async (path: string) => {
+		if (path === deletedPath) { checkEntered.resolve(); await release.promise; }
+		return exists(path);
+	});
+	try {
+		coordinator.start(fixture.owner);
+		await coordinator.initialize();
+		await coordinator.waitForIdle();
+		const initial = await read.query({ limit: 150 });
+		const view = Object.create(KnomoView.prototype), state = new KnomoViewStateController();
+		state.search.commitResult({}, initial.catalogRevision, initial.coverage.kind);
+		const key = state.search.result!.key;
+		Object.assign(view, {
+			app, catalogReadService: read, viewStateController: state, activeNav: "all",
+			memos: initial.items.map(toCatalogMemoView), catalogReadState: initial.readState, catalogCoverage: initial.coverage,
+			catalogRevision: initial.catalogRevision, catalogCursor: initial.nextCursor, catalogTodayTimeBuoys: null,
+			catalogDesktopQueryFingerprint: key, catalogDesktopQueryRun: 0, hasCommittedCatalogDesktopQuery: true,
+			confirmedTodayTimeBuoys: [], memoSourceGeneration: 0,
+			isDefaultListState: () => true, isPresentationHidden: () => false, shouldShowTodayTimeBuoys: () => false,
+			getCatalogQueryFingerprint: () => key, getCardFlowViewStateKey: () => "all",
+			getCardFlowStateKey: () => "all", getMobileSearchStateKey: () => "", buildCatalogActiveQuery: () => ({}),
+			getCatalogReadService: () => read, prepareCatalogDesktopQuery() {}, syncSearchControls() {}, clearLoadingIndicators() {},
+			renderUiState() {}, renderCardFlow() {}, renderHistoryLoadMore() {}, scheduleSourceRefreshFeedback() {},
+			reportViewRefreshFailure: (error: unknown) => { throw error; },
+			randomReunionController: { getSnapshot: () => ({ memos: null }) },
+			shuffleDayController: { getSnapshot: () => ({ memos: [] }), applyMemoChanges() {} },
+			timeBuoyViewController: { getMemos: () => [], applyMemoChanges() {} },
+			trashMemoController: { getSnapshot: () => ({ trashMemos: [] }) },
+		});
+		view.rememberCatalogRefreshWindow(key);
+		const old = view.memos[0];
+		assert.equal(view.findMemoById(old.id), old);
+		assert.equal(view.getAcceptedDefaultHistoryWindow().olderPage.boundary, "2026-10-03");
+		const deletedFile = fixture.file(deletedPath)!;
+		fixture.removeFile(deletedPath);
+		fixture.emitVaultEvent("delete", deletedFile);
+		await checkEntered.promise;
+
+		const handoff = createDeferred<Promise<void>>();
+		catalog.onChange((path, file) => {
+			if (path === currentPath) handoff.resolve(view.handleCatalogFileCommitted(path, file?.sourceRevision ?? null));
+		});
+		fixture.setFile(currentPath, `---\nlabel: renamed\n---\n${body}`, 2);
+		const currentFile = fixture.file(currentPath);
+		await view.checkConfirmedDailyFile(currentPath, false, currentFile);
+		fixture.emitVaultEvent("modify", currentFile);
+		await handoff.promise;
+
+		const updated = view.memos[0];
+		assert.equal(updated.dailyRef.path, currentPath);
+		assert.equal(updated.contentSnapshot, old.contentSnapshot);
+		assert.notEqual(updated.catalog.observationHandle.sourceRevision, old.catalog.observationHandle.sourceRevision);
+		assert.equal(view.findMemoById(updated.id), updated);
+		assert.equal(view.findMemoById(old.id), null);
+		assert.equal(view.memos.length, 150);
+		assert.equal(await view.reloadMemos(true, false, true), true);
+		assert.equal(view.memos.length, 150);
+		assert.equal(view.findMemoById(updated.id), updated);
+		assert.equal(await view.loadNextCatalogPage(), false);
+		assert.notEqual(read.captureDefaultFeedSnapshot()?.coverage, "full");
+		assert.deepEqual(coordinator.getScanSnapshot(), { state: "scanning", failedFileCount: 0 });
+		assert.ok(await store.getFile(deletedPath));
+		const updatedRevision = updated.catalog.observationHandle.sourceRevision;
+		const boundary = { olderPageBoundary: "2026-10-03", containsPath: (path: string) => path === deletedPath };
+		assert.equal(await read.readDefaultFeedFile(currentPath, updatedRevision, boundary), undefined, "已显示的旧路径仍需等删除核对");
+		deletedFile.path = currentPath;
+		try {
+			assert.equal(await read.readDefaultFeedFile(currentPath, updatedRevision, { ...boundary, containsPath: () => false }),
+				undefined, "宿主已挪动待删除对象时，不视作无关路径");
+		} finally { deletedFile.path = deletedPath; }
+
+		release.resolve();
+		await coordinator.waitForIdle();
+		assert.equal(await store.getFile(deletedPath), null);
+		assert.equal(read.captureDefaultFeedSnapshot()?.coverage, "full");
+	} finally { release.resolve(); fixture.unload(); }
+});
+
 test("Vault 事件只处理受影响的 Daily，Monthly 与其他 Markdown 不触发 inventory 重算", async () => {
 	await ensureObsidianStub();
 	const { CatalogIndexCoordinator } = await import("../src/services/CatalogIndexCoordinator");

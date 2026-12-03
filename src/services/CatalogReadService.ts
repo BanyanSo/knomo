@@ -1,7 +1,9 @@
 import type {
 	CatalogCoverage,
 	CatalogDailyAggregate,
+	CatalogFeedFileWindow,
 	CatalogFeedInventory,
+	CatalogFileRecord,
 	CatalogObservation,
 	CatalogObservationSnapshot,
 	CatalogCapabilities,
@@ -67,6 +69,7 @@ export interface CatalogReadServiceOptions {
 	isDailyConfigurationComplete?: () => boolean;
 	getScanSnapshot?: () => CatalogScanSnapshot;
 	captureDefaultFeedInventory?: () => CatalogFeedInventory | null;
+	canReadDefaultFeedFile?: (path: string, file: CatalogFileRecord | null, window: CatalogFeedFileWindow) => boolean;
 	getStartupBootstrapSnapshot?: () => KnomoStartupBootstrapSnapshot;
 	now?: () => Date;
 	random?: () => number;
@@ -229,6 +232,31 @@ export class CatalogReadService {
 
 	getQueryStoreVersion(): string {
 		return this.options.catalog.getStore().getRuntimeGeneration();
+	}
+
+	async readDefaultFeedFile(path: string, revision: string | null, window: CatalogFeedFileWindow) {
+		const store = this.options.catalog.getStore(), generation = store.getRuntimeGeneration();
+		const file = await store.getFile(path);
+		const boundary = window.olderPageBoundary;
+		if ((file?.sourceRevision ?? null) !== revision
+			|| (file && file.observationCount > 0 && boundary !== undefined && file.logicalDate <= boundary)) return;
+		const isCurrent = () => generation === store.getRuntimeGeneration() && this.getSettingsStatus() !== "unavailable"
+			&& this.options.canReadDefaultFeedFile?.(path, file, window) === true;
+		if (!isCurrent()) return;
+		if (!file) return { memos: [], isCurrent };
+		const keys = file.observationKeys;
+		// 只取一个有界分区；缺少完整的成员列表时交给正常分页重查。
+		if (!keys || keys.length !== file.observationCount || keys.length > CATALOG_OBSERVATION_READ_BATCH_LIMIT
+			|| new Set(keys).size !== keys.length) return;
+		const snapshot = await store.readObservationSnapshot(keys);
+		if (snapshot.invalidated || !isCurrent() || snapshot.storeGeneration !== generation) return;
+		const capabilities = createCatalogCapabilities(snapshot.coverage);
+		const memos: MemoViewItem[] = [];
+		for (const observation of snapshot.observations) {
+			if (!observation || observation.sourcePath !== path || observation.sourceRevision !== revision) return;
+			memos.push(toCatalogMemoView(toCatalogMemoItem(this.resolveObservation(observation), capabilities)));
+		}
+		return { memos, isCurrent };
 	}
 
 	async query(request: CatalogFeatureQuery, signal?: AbortSignal): Promise<CatalogMemoPage> {
@@ -786,18 +814,18 @@ export class CatalogReadService {
 	): CatalogReadStatus {
 		const catalogDegraded = contentUnavailable
 			|| lifecycle.state === "degraded"
-			|| lifecycle.state === "retrying"
 			|| lifecycle.state === "read-only";
 		return {
 			settings: this.getSettingsStatus(),
 			content: contentUnavailable
 				? "unavailable"
-				: coverage.kind === "complete" && lifecycle.state !== "opening" && lifecycle.state !== "rebuilding"
+				: coverage.kind === "complete" && lifecycle.state !== "opening" && lifecycle.state !== "rebuilding" && lifecycle.state !== "retrying"
 					? "ready"
 					: "scanning",
 			catalog: catalogDegraded
 				? "degraded"
 				: coverage.kind === "complete" && coverage.configurationComplete !== false ? "complete" : "partial",
+			cacheWriteLimited: lifecycle.reason === "QuotaExceededError" || undefined,
 			// 内容状态与辅助服务诊断分别提供。
 			currentConfiguration: this.getCurrentConfigurationStatus(),
 			projection: this.getProjectionState(),
@@ -830,9 +858,10 @@ export class CatalogReadService {
 	}
 
 	private getReadState(coverage: CatalogCoverage, lifecycle: CatalogStoreLifecycle): CatalogReadState {
-		if (lifecycle.state === "degraded" || lifecycle.state === "retrying" || lifecycle.state === "read-only") {
+		if (lifecycle.state === "degraded" || lifecycle.state === "read-only") {
 			return "storage_unavailable";
 		}
+		if (lifecycle.state === "retrying") return "history_building";
 		return coverage.kind === "complete" ? "ready" : "history_building";
 	}
 

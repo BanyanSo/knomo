@@ -911,6 +911,75 @@ export async function referrerRefreshGeometry(options: { mobile: boolean; remain
 	} finally { unsubscribe(); read.relations.dispose(); }
 }
 
+export async function defaultFeedPageBoundaryGeometry(readToEnd: boolean) {
+	const h = fixture(), { view, flow } = h;
+	h.context.enabled = false;
+	const store = new InMemoryMemoCatalogStore(), catalog = new MemoCatalogService(store), parser = new DiaryMemoParser();
+	await catalog.open();
+	const date = "2026-11-08", recentPath = `Daily/${date}.md`;
+	const body = (prefix: string) => Array.from({ length: 100 }, (_, i) => `- 09:00 ${prefix} ${i}\n`).join("");
+	const original = body("Recent"), older = body("History");
+	let pending = false, content = original;
+	const seed = async (sourcePath: string, logicalDate: string, text: string) => {
+		const parsed = await parser.parse({ sourcePath, logicalDate, bytes: new TextEncoder().encode(text) });
+		await catalog.replaceFile({ inventory: { sourcePath, logicalDate, mtime: 1, size: text.length },
+			...parsed, parserVersion: 19, settingsFingerprint: "test", auditedAt: 1 });
+	};
+	await seed(recentPath, date, original);
+	await seed("Daily/2026-08-08.md", "2026-08-08", older);
+	const coverage = { kind: "complete" as const, coveredFromDate: null, pendingFileCount: 0, coveredFileCount: 2, totalFileCount: 2 };
+	await store.setCoverage(coverage);
+	const read = new CatalogReadService({ catalog, canReadDefaultFeedFile: () => true,
+		captureDefaultFeedInventory: () => pending ? null : { coverage: "full", fromDate: null, isCurrent: () => !pending, isOutsideRecent: () => false },
+		getScanSnapshot: () => ({ state: pending ? "scanning" : "idle", failedFileCount: 0 }) });
+	const file = Object.assign(new TFile(), { path: recentPath, stat: { ctime: 1, mtime: 1, size: content.length } });
+	const render = () => view.syncCardFlowPresentation({ type: "items", mode: "memo", headers: [], memos: view.memos }, null);
+	Object.assign(view, {
+		viewStateController: new KnomoViewStateController(), isDefaultListState: () => true, memos: [], confirmedTodayTimeBuoys: [],
+		catalogDesktopQueryRun: 0, catalogDesktopCountRun: 0, memoSourceGeneration: 0, catalogTodayTimeBuoys: null,
+		catalogReadService: read, shouldShowTodayTimeBuoys: () => false, getInitialCardBatchSize: () => 201,
+		catalogDesktopQueryFingerprint: null, memoLoadingPromise: null, memoLoadingFingerprint: null,
+		app: { vault: { getAbstractFileByPath: () => file, read: async () => content } },
+		mobileSearchController: { isOpen: false, getDisplayedMemos: () => [], applyMemoChanges() {} },
+		randomReunionController: { getSnapshot: () => ({ memos: null }), applyMemoChanges() {} },
+		shuffleDayController: { getSnapshot: () => ({ memos: [] }), applyMemoChanges() {} },
+		timeBuoyViewController: { getMemos: () => [], applyMemoChanges() {} },
+		trashMemoController: { getSnapshot: () => ({ trashMemos: [] }) },
+		settingsService: { getSettings: () => ({ timeBuoyEnabled: false }) }, renderedTimeBuoyEnabled: false,
+		getCardFlowStateKey: () => view.memos.map((memo: MemoViewItem) => memo.id).join(), getMobileSearchStateKey: () => "",
+		syncRecordStatsSource() {}, retainMemoCardPreviews() {}, resetVisibleMemos() {}, clearLoadingIndicators() {},
+		renderCardFlow: render, renderUiState: (request?: { renderCardFlow?: boolean }) => { if (request?.renderCardFlow !== false) render(); },
+		renderAllMemosLoadingState() {}, renderMobileSearchResultsIfChanged() {}, renderNextCardBatch() {},
+	});
+	try {
+		await view.reloadMemos(true);
+		while (view.memos.length < (readToEnd ? 200 : 150)) {
+			if (!await view.loadNextCatalogPage()) throw new Error("打开阅读窗口失败");
+		}
+		await h.settle();
+		const cards = () => [...flow.querySelectorAll<HTMLElement>(".knomo-card")];
+		const reader = cards()[120]!;
+		const offset = () => reader.getBoundingClientRect().top - flow.getBoundingClientRect().top;
+		flow.scrollTop += offset() + 12;
+		await frames();
+		const sample = () => ({ offset: offset(), sameCard: reader.isConnected, count: cards().length, scroll: flow.scrollTop });
+		const before = sample(), oldMemo = view.memos[0] as MemoViewItem;
+		pending = true;
+		content += "- 13:00 New record\n";
+		await view.checkConfirmedDailyFile(recentPath, false, file);
+		await seed(recentPath, date, content);
+		await view.handleCatalogFileCommitted(recentPath, await read.getFileSourceRevision(recentPath));
+		render();
+		await h.settle();
+		const waiting = sample();
+		const revoked = view.findMemoById(oldMemo.id) === null;
+		pending = false;
+		await view.refresh();
+		await h.settle();
+		return { before, waiting, final: sample(), revoked };
+	} finally { catalog.close(); }
+}
+
 export async function mobileRevisionGeometry(options: {
 	entry: "internal" | "external" | "cross-file";
 	edit: "grow" | "shrink" | "below" | "same" | "remove-anchor" | "reorder";

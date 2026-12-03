@@ -22,6 +22,7 @@ import type {
 import {
 	clampPageLimit,
 	CATALOG_OBSERVATION_READ_BATCH_LIMIT,
+	CatalogConnectionClosedError,
 	CatalogQueryCancelledError,
 	createCatalogCountAbortError,
 	DEFAULT_CATALOG_COVERAGE,
@@ -107,6 +108,8 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 	private database: IDBDatabase | null = null;
 	private snapshotGeneration = 0;
 	private opening: Promise<void> | null = null;
+	private connectionLifetime = 0;
+	private connectionLost = false;
 	private readonly factory: IDBFactory | undefined;
 	private readonly keyRange: typeof IDBKeyRange | undefined;
 	private readonly version: number;
@@ -129,7 +132,15 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 		this.beforeUpgrade = options.beforeUpgrade;
 	}
 
-	async open(): Promise<void> {
+	open(): Promise<void> {
+		return this.openConnection(true);
+	}
+
+	reopenClosedConnection(): Promise<void> {
+		return this.openConnection(false);
+	}
+
+	private async openConnection(allowRepair: boolean): Promise<void> {
 		if (this.database !== null) {
 			return;
 		}
@@ -140,37 +151,51 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 			writable: false,
 			reason: null,
 		};
-		this.opening = this.openInternal().then(() => {
+		const lifetime = this.connectionLifetime;
+		const opening = this.opening = this.openInternal(allowRepair, lifetime).then(database => {
+			if (lifetime !== this.connectionLifetime) {
+				database.close();
+				throw new CatalogQueryCancelledError();
+			}
+			this.database = database;
+			if (this.connectionLost) this.snapshotGeneration++;
+			this.connectionLost = false;
+			this.watchConnection(database);
 			this.openedOnce = true;
 			this.lifecycle = { state: "ready", persistent: true, writable: true, reason: null };
 		}).catch((error: unknown) => {
-			this.lifecycle = {
+			if (lifetime === this.connectionLifetime) this.lifecycle = {
 				state: "degraded",
 				persistent: false,
 				writable: false,
-				reason: error instanceof Error ? error.message : String(error),
+				reason: error instanceof Error ? error.name : String(error),
 			};
 			throw error;
-		}).finally(() => { this.opening = null; });
-		return this.opening;
+		}).finally(() => { if (this.opening === opening) this.opening = null; });
+		return opening;
 	}
 
-	private async openInternal(): Promise<void> {
+	private async openInternal(allowRepair: boolean, lifetime: number): Promise<IDBDatabase> {
 		if (this.factory === undefined || this.keyRange === undefined) {
 			throw new Error("IndexedDB is unavailable.");
 		}
 		try {
-			this.database = await openCatalogDatabase(this.factory, this.databaseName, this.version, this.beforeUpgrade);
+			return await openCatalogDatabase(this.factory, this.databaseName, this.version, this.beforeUpgrade);
 		} catch (error) {
-			if (!(error instanceof CatalogDatabaseCorruptError)) {
+			if (!allowRepair || lifetime !== this.connectionLifetime || !(error instanceof CatalogDatabaseCorruptError)) {
 				throw error;
 			}
 			this.lifecycle = { state: "rebuilding", persistent: true, writable: false, reason: error.message };
 			await deleteCatalogDatabase(this.factory, this.databaseName);
-			this.database = await openCatalogDatabase(this.factory, this.databaseName, this.version, this.beforeUpgrade);
+			if (lifetime !== this.connectionLifetime) throw new CatalogQueryCancelledError();
+			return openCatalogDatabase(this.factory, this.databaseName, this.version, this.beforeUpgrade);
 		}
-		const database = this.database;
+	}
+
+	private watchConnection(database: IDBDatabase): void {
+		database.onclose = () => this.markConnectionLost(database);
 		database.onversionchange = () => {
+			if (this.database !== database) return;
 			this.cancelQueries();
 			this.snapshotGeneration++;
 			this.fileChanges.clear();
@@ -181,11 +206,24 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 				reason: "versionchange",
 			};
 			database.close();
-			if (this.database === database) this.database = null;
+			this.database = null;
 		};
 	}
 
+	private markConnectionLost(database: IDBDatabase): void {
+		if (this.database !== database) return;
+		this.connectionLost = true;
+		this.database = null;
+		this.snapshotGeneration++;
+		this.fileChanges.clear();
+		this.cancelQueries(new CatalogConnectionClosedError());
+		this.lifecycle = { state: "retrying", persistent: true, writable: false, reason: "connection-closed" };
+	}
+
 	close(): void {
+		this.connectionLifetime++;
+		this.opening = null;
+		this.connectionLost = false;
 		this.cancelQueries();
 		this.snapshotGeneration++;
 		this.fileChanges.clear();
@@ -198,8 +236,8 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 
 	getRuntimeGeneration(): string { return String(this.snapshotGeneration); }
 
-	private cancelQueries(): void {
-		for (const controller of this.queryControllers) controller.abort(new CatalogQueryCancelledError());
+	private cancelQueries(reason: Error = new CatalogQueryCancelledError()): void {
+		for (const controller of this.queryControllers) controller.abort(reason);
 	}
 
 	private async withQuerySignal<T>(signal: AbortSignal | undefined, read: (querySignal: AbortSignal) => Promise<T>): Promise<T> {
@@ -231,13 +269,13 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 	}
 
 	async replaceFilePartitions(partitions: readonly CatalogFilePartition[], signal?: AbortSignal): Promise<number> {
-		await this.open();
+		await this.openForOperation();
 		signal?.throwIfAborted();
 		if (partitions.length === 0) {
 			return this.getCatalogRevision();
 		}
 		const generation = this.snapshotGeneration;
-		const transaction = this.getDatabase().transaction(
+		const transaction = this.beginTransaction(
 			[FILES_STORE, FILE_HEADERS_STORE, OBSERVATIONS_STORE, POSTINGS_STORE, TIME_BUOYS_STORE, AGGREGATES_STORE, META_STORE],
 			"readwrite",
 		);
@@ -330,12 +368,12 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 	}
 
 	async deleteFilePartition(sourcePath: string, signal?: AbortSignal, canDelete?: () => boolean, confirmAbsent?: () => Promise<boolean>): Promise<number | null> {
-		await this.open();
+		await this.openForOperation();
 		// 磁盘 I/O 放在事务外，事务内仍复核同步的范围和路径状态。
 		if (confirmAbsent && !await confirmAbsent()) return null;
 		signal?.throwIfAborted();
 		const generation = this.snapshotGeneration;
-		const transaction = this.getDatabase().transaction(
+		const transaction = this.beginTransaction(
 			[FILES_STORE, FILE_HEADERS_STORE, OBSERVATIONS_STORE, POSTINGS_STORE, TIME_BUOYS_STORE, AGGREGATES_STORE, META_STORE],
 			"readwrite",
 		);
@@ -394,24 +432,24 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 	}
 
 	async getFile(sourcePath: string): Promise<CatalogFileRecord | null> {
-		await this.open();
-		const transaction = this.getDatabase().transaction(FILES_STORE, "readonly");
+		await this.openForOperation();
+		const transaction = this.beginTransaction(FILES_STORE, "readonly");
 		const done = waitForTransaction(transaction);
-		const file = await requestResult(transaction.objectStore(FILES_STORE).get(sourcePath)) as CatalogFileRecord | undefined;
-		await done;
+		const [file] = await Promise.all([requestResult(transaction.objectStore(FILES_STORE).get(sourcePath)) as
+			Promise<CatalogFileRecord | undefined>, done]);
 		return file ?? null;
 	}
 
 	async getFileRevisionBatch(sourcePath: string): Promise<CatalogFileRevisionBatch | null> {
-		await this.open();
-		const transaction = this.getDatabase().transaction([FILES_STORE, OBSERVATIONS_STORE, META_STORE], "readonly");
+		await this.openForOperation();
+		const transaction = this.beginTransaction([FILES_STORE, OBSERVATIONS_STORE, META_STORE], "readonly");
 		const done = waitForTransaction(transaction);
 		const [file, observations, revisionRecord] = await Promise.all([
 			requestResult(transaction.objectStore(FILES_STORE).get(sourcePath)) as Promise<CatalogFileRecord | undefined>,
 			requestResult(transaction.objectStore(OBSERVATIONS_STORE).index(BY_SOURCE_PATH).getAll(sourcePath)) as Promise<CatalogObservation[]>,
 			requestResult(transaction.objectStore(META_STORE).get(CATALOG_REVISION_META)) as Promise<CatalogMetaRecord<number> | undefined>,
+			done,
 		]);
-		await done;
 		if (file === undefined) return null;
 		return {
 			file,
@@ -421,11 +459,11 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 	}
 
 	async getObservation(observationKey: string): Promise<CatalogObservation | null> {
-		await this.open();
-		const transaction = this.getDatabase().transaction(OBSERVATIONS_STORE, "readonly");
+		await this.openForOperation();
+		const transaction = this.beginTransaction(OBSERVATIONS_STORE, "readonly");
 		const done = waitForTransaction(transaction);
-		const observation = await requestResult(transaction.objectStore(OBSERVATIONS_STORE).get(observationKey)) as CatalogObservation | undefined;
-		await done;
+		const [observation] = await Promise.all([requestResult(transaction.objectStore(OBSERVATIONS_STORE).get(observationKey)) as
+			Promise<CatalogObservation | undefined>, done]);
 		return observation ?? null;
 	}
 
@@ -433,11 +471,11 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 		signal?.throwIfAborted();
 		if (observationKeys.length > CATALOG_OBSERVATION_READ_BATCH_LIMIT) throw new RangeError("Catalog observation batch is too large.");
 		const storeGeneration = this.getRuntimeGeneration();
-		await this.open();
+		await this.openForOperation();
 		signal?.throwIfAborted();
 		const database = this.getDatabase(), lifecycle = this.getLifecycle();
 		return new Promise((resolve, reject) => {
-			const transaction = database.transaction([OBSERVATIONS_STORE, META_STORE], "readonly");
+			const transaction = this.beginTransaction([OBSERVATIONS_STORE, META_STORE], "readonly", database);
 			const abort = () => {
 				try { transaction.abort(); }
 				catch { cleanup(); reject(createCatalogCountAbortError(signal)); }
@@ -463,20 +501,18 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 	}
 
 	async listFiles(): Promise<CatalogFileRecord[]> {
-		await this.open();
-		const transaction = this.getDatabase().transaction(FILES_STORE, "readonly");
+		await this.openForOperation();
+		const transaction = this.beginTransaction(FILES_STORE, "readonly");
 		const done = waitForTransaction(transaction);
-		const files = await requestResult(transaction.objectStore(FILES_STORE).getAll()) as CatalogFileRecord[];
-		await done;
+		const [files] = await Promise.all([requestResult(transaction.objectStore(FILES_STORE).getAll()) as Promise<CatalogFileRecord[]>, done]);
 		return files.sort((left, right) => left.sourcePath.localeCompare(right.sourcePath));
 	}
 
 	async listFileHeaders(): Promise<CatalogFileHeader[]> {
-		await this.open();
-		const transaction = this.getDatabase().transaction(FILE_HEADERS_STORE, "readonly");
+		await this.openForOperation();
+		const transaction = this.beginTransaction(FILE_HEADERS_STORE, "readonly");
 		const done = waitForTransaction(transaction);
-		const files = await requestResult(transaction.objectStore(FILE_HEADERS_STORE).getAll()) as CatalogFileHeader[];
-		await done;
+		const [files] = await Promise.all([requestResult(transaction.objectStore(FILE_HEADERS_STORE).getAll()) as Promise<CatalogFileHeader[]>, done]);
 		return files.sort((left, right) => left.sourcePath.localeCompare(right.sourcePath));
 	}
 
@@ -486,9 +522,9 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 
 	private async readTimeBuoyPage(request: TimeBuoyPageRequest, signal: AbortSignal): Promise<TimeBuoyObservationPage> {
 		signal.throwIfAborted();
-		await this.open();
+		await this.openForOperation();
 		signal.throwIfAborted();
-		const transaction = this.getDatabase().transaction([TIME_BUOYS_STORE, OBSERVATIONS_STORE, META_STORE], "readonly");
+		const transaction = this.beginTransaction([TIME_BUOYS_STORE, OBSERVATIONS_STORE, META_STORE], "readonly");
 		const done = waitForTransaction(transaction);
 		const abort = () => { try { transaction.abort(); } catch { /* 事务已经结束时由提交前检查拒绝结果。 */ } };
 		signal.addEventListener("abort", abort, { once: true });
@@ -531,12 +567,12 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 	private async readQueryPage(request: CatalogQuery, signal: AbortSignal): Promise<CatalogQueryPage> {
 		signal.throwIfAborted();
 		request = { ...narrowCatalogQuery(request), limit: request.limit, cursor: request.cursor, text: undefined, textTerms: getCatalogTextTerms(request) };
-		await this.open();
+		await this.openForOperation();
 		signal.throwIfAborted();
 		const database = this.getDatabase();
 		const keyRange = this.getKeyRange();
 		return new Promise<CatalogQueryPage>((resolve, reject) => {
-			const transaction = database.transaction([OBSERVATIONS_STORE, POSTINGS_STORE, META_STORE], "readonly");
+			const transaction = this.beginTransaction([OBSERVATIONS_STORE, POSTINGS_STORE, META_STORE], "readonly", database);
 			const abort = () => {
 				try { transaction.abort(); }
 				catch { cleanup(); reject(createCatalogCountAbortError(signal)); }
@@ -712,12 +748,12 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 	async count(request: CatalogQueryFilter, signal?: AbortSignal): Promise<CatalogQueryCountResult> {
 		request = { ...narrowCatalogQuery(request), text: undefined, textTerms: getCatalogTextTerms(request) };
 		signal?.throwIfAborted();
-		await this.open();
+		await this.openForOperation();
 		signal?.throwIfAborted();
 		const database = this.getDatabase();
 		const keyRange = this.getKeyRange();
 		return new Promise<CatalogQueryCountResult>((resolve, reject) => {
-			const transaction = database.transaction([OBSERVATIONS_STORE, POSTINGS_STORE, META_STORE], "readonly");
+			const transaction = this.beginTransaction([OBSERVATIONS_STORE, POSTINGS_STORE, META_STORE], "readonly", database);
 			const abort = () => {
 				try { transaction.abort(); }
 				catch { cleanup(); reject(createCatalogCountAbortError(signal)); }
@@ -845,11 +881,11 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 	}
 
 	async listDailyAggregates(fromDate?: string, toDate?: string): Promise<CatalogDailyAggregate[]> {
-		await this.open();
+		await this.openForOperation();
 		const database = this.getDatabase();
 		const keyRange = this.getKeyRange();
 		return new Promise<CatalogDailyAggregate[]>((resolve, reject) => {
-			const transaction = database.transaction(AGGREGATES_STORE, "readonly");
+			const transaction = this.beginTransaction(AGGREGATES_STORE, "readonly", database);
 			const byDate = new Map<string, CatalogDailyAggregate>();
 			const range = fromDate === undefined && toDate === undefined
 				? null
@@ -872,11 +908,11 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 
 	async readAggregateSnapshot(): Promise<CatalogAggregateSnapshot> {
 		const generation = this.snapshotGeneration;
-		await this.open();
+		await this.openForOperation();
 		const database = this.getDatabase();
 		const lifecycle = this.getLifecycle();
 		return new Promise((resolve, reject) => {
-			const transaction = database.transaction([AGGREGATES_STORE, META_STORE], "readonly");
+			const transaction = this.beginTransaction([AGGREGATES_STORE, META_STORE], "readonly", database);
 			const metadata = transaction.objectStore(META_STORE);
 			const revision = metadata.get(CATALOG_REVISION_META);
 			const coverage = metadata.get(COVERAGE_META);
@@ -910,9 +946,9 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 	}
 
 	async saveScanProgress(coverage: CatalogCoverage, metadata: readonly CatalogMetaEntry[], signal?: AbortSignal): Promise<void> {
-		await this.open();
+		await this.openForOperation();
 		signal?.throwIfAborted();
-		const transaction = this.getDatabase().transaction(META_STORE, "readwrite");
+		const transaction = this.beginTransaction(META_STORE, "readwrite");
 		const done = waitForTransaction(transaction, signal);
 		const store = transaction.objectStore(META_STORE);
 		store.put({ key: COVERAGE_META, value: coverage } satisfies CatalogMetaRecord<CatalogCoverage>);
@@ -929,27 +965,27 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 	}
 
 	async getMeta<T>(key: string): Promise<T | null> {
-		await this.open();
-		const transaction = this.getDatabase().transaction(META_STORE, "readonly");
+		await this.openForOperation();
+		const transaction = this.beginTransaction(META_STORE, "readonly");
 		const done = waitForTransaction(transaction);
-		const record = await requestResult(transaction.objectStore(META_STORE).get(key)) as CatalogMetaRecord<T> | undefined;
-		await done;
+		const [record] = await Promise.all([requestResult(transaction.objectStore(META_STORE).get(key)) as
+			Promise<CatalogMetaRecord<T> | undefined>, done]);
 		return record?.value ?? null;
 	}
 
 	async setMeta<T>(key: string, value: T, signal?: AbortSignal): Promise<void> {
-		await this.open();
+		await this.openForOperation();
 		signal?.throwIfAborted();
-		const transaction = this.getDatabase().transaction(META_STORE, "readwrite");
+		const transaction = this.beginTransaction(META_STORE, "readwrite");
 		const done = waitForTransaction(transaction, signal);
 		transaction.objectStore(META_STORE).put({ key, value } satisfies CatalogMetaRecord<T>);
 		await done;
 	}
 
 	async deleteMeta(key: string, signal?: AbortSignal): Promise<void> {
-		await this.open();
+		await this.openForOperation();
 		signal?.throwIfAborted();
-		const transaction = this.getDatabase().transaction(META_STORE, "readwrite");
+		const transaction = this.beginTransaction(META_STORE, "readwrite");
 		const done = waitForTransaction(transaction, signal);
 		transaction.objectStore(META_STORE).delete(key);
 		await done;
@@ -961,10 +997,10 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 		this.cancelQueries();
 		this.snapshotGeneration++;
 		this.fileChanges.clear();
-		await this.open();
+		await this.openForOperation();
 		signal?.throwIfAborted();
 		if (!isCurrent()) throw new Error("Catalog rebuild expired.");
-		const transaction = this.getDatabase().transaction(
+		const transaction = this.beginTransaction(
 			[FILES_STORE, FILE_HEADERS_STORE, OBSERVATIONS_STORE, POSTINGS_STORE, TIME_BUOYS_STORE, AGGREGATES_STORE, META_STORE],
 			"readwrite",
 		);
@@ -998,9 +1034,28 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 
 	private getDatabase(): IDBDatabase {
 		if (this.database === null) {
+			if (this.connectionLost) throw new CatalogConnectionClosedError();
 			throw new Error("Memo Catalog IndexedDB is not open.");
 		}
 		return this.database;
+	}
+
+	private async openForOperation(): Promise<void> {
+		if (this.connectionLost) throw new CatalogConnectionClosedError();
+		await this.open();
+		if (this.connectionLost) throw new CatalogConnectionClosedError();
+	}
+
+	private beginTransaction(stores: string | string[], mode: IDBTransactionMode, database = this.getDatabase()): IDBTransaction {
+		try { return database.transaction(stores, mode); }
+		catch (error) {
+			// transaction() 的 InvalidStateError 指向正在关闭的句柄。
+			if (error instanceof Error && error.name === "InvalidStateError" && this.database === database) {
+				this.markConnectionLost(database);
+				throw new CatalogConnectionClosedError();
+			}
+			throw error;
+		}
 	}
 
 	private getKeyRange(): typeof IDBKeyRange {
@@ -1011,7 +1066,7 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 	}
 
 	async getCatalogRevision(): Promise<number> {
-		await this.open();
+		await this.openForOperation();
 		return (await this.getMeta<number>(CATALOG_REVISION_META)) ?? 0;
 	}
 }
@@ -1426,16 +1481,22 @@ function requestResult<T>(request: IDBRequest<T>): Promise<T> {
 
 function waitForTransaction(transaction: IDBTransaction, signal?: AbortSignal): Promise<void> {
 	return new Promise<void>((resolve, reject) => {
+		let requestError: DOMException | undefined;
 		const abort = () => { try { transaction.abort(); } catch { /* 事务已经结束。 */ } };
 		const cleanup = () => signal?.removeEventListener("abort", abort);
 		signal?.addEventListener("abort", abort, { once: true });
 		transaction.oncomplete = () => { cleanup(); resolve(); };
-		transaction.onerror = () => {
-			if (!signal?.aborted) reject(transaction.error ?? new Error("Memo Catalog IndexedDB transaction failed."));
+		transaction.onerror = event => {
+			// 请求错误先冒泡，事务原因要到中止时才确定。忽略中止后被连带取消的请求。
+			const target = event.target as IDBRequest | null;
+			const error = target?.error;
+			if (error && error.name !== "AbortError") requestError ??= error;
 		};
 		transaction.onabort = () => {
 			cleanup();
-			reject(signal?.aborted ? signal.reason : transaction.error ?? new Error("Memo Catalog IndexedDB transaction aborted."));
+			const error = transaction.error;
+			const cause = error?.name === "AbortError" ? requestError ?? error : error ?? requestError;
+			reject(signal?.aborted ? signal.reason : cause ?? new Error("Memo Catalog IndexedDB transaction aborted."));
 		};
 	});
 }

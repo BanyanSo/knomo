@@ -45,6 +45,7 @@ export interface MemoCommandServiceOptions {
 	isDailyConfigurationComplete?: () => boolean;
 	getScanSnapshot?: () => CatalogScanSnapshot;
 	captureDefaultFeedInventory?: CatalogReadServiceOptions["captureDefaultFeedInventory"];
+	canReadDefaultFeedFile?: CatalogReadServiceOptions["canReadDefaultFeedFile"];
 	getStartupBootstrapSnapshot?: () => KnomoStartupBootstrapSnapshot;
 	now?: () => Date;
 	random?: () => number;
@@ -96,6 +97,7 @@ export class MemoCommandService {
 			isDailyConfigurationComplete: options.isDailyConfigurationComplete,
 			getScanSnapshot: options.getScanSnapshot,
 			captureDefaultFeedInventory: options.captureDefaultFeedInventory,
+			canReadDefaultFeedFile: options.canReadDefaultFeedFile,
 			getStartupBootstrapSnapshot: options.getStartupBootstrapSnapshot,
 			now: options.now,
 			random: options.random,

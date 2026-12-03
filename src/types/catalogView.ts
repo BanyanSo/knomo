@@ -28,6 +28,7 @@ export interface CatalogReadStatus {
 	settings?: KnomoSettingsLoadStatus;
 	content: CatalogContentState;
 	catalog: CatalogState;
+	cacheWriteLimited?: boolean;
 	currentConfiguration?: KnomoCurrentConfigStatus;
 	projection: MonthlyProjectionState;
 	scan?: CatalogScanSnapshot;

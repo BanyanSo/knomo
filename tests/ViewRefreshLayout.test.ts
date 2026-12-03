@@ -401,6 +401,22 @@ test("真实被引用关系重查分别保留数据深度、挂载数量和屏�
 	} finally { await h.close(); }
 });
 
+test("首页新增按分页边界接续，保留深处卡片和阅读偏移", { skip: !process.env.KNOMO_LAYOUT_PLAYWRIGHT }, async () => {
+	const h = await browserFixture();
+	try {
+		for (const readToEnd of [false, true]) {
+			const result = await h.page.evaluate(readToEnd => window.refreshFixture.defaultFeedPageBoundaryGeometry(readToEnd), readToEnd);
+			const evidence = JSON.stringify({ readToEnd, result });
+			assert.equal(result.before.count, readToEnd ? 200 : 150, evidence);
+			assert.ok(result.revoked && result.before.scroll > 0, evidence);
+			for (const sample of [result.waiting, result.final]) {
+				assert.equal(sample.count, readToEnd ? 201 : 150, evidence);
+				assert.ok(sample.sameCard && Math.abs(sample.offset - result.before.offset) <= 1, evidence);
+			}
+		}
+	} finally { await h.close(); }
+});
+
 test("独立移动搜索按阅读卡偏移接续内部提交及外部全换键，各过渡帧不漂移", { skip: !process.env.KNOMO_LAYOUT_PLAYWRIGHT }, async t => {
 	const h = await browserFixture();
 	const traces: unknown[] = [];

@@ -472,6 +472,7 @@ export default class KnomoPlugin extends Plugin {
 				getProjectionState: () => this.monthlyProjectionCoordinator?.getProjectionState() ?? "ready",
 				getScanSnapshot: () => this.catalogIndexCoordinator!.getScanSnapshot(),
 				captureDefaultFeedInventory: () => this.catalogIndexCoordinator!.captureDefaultFeedInventory(),
+				canReadDefaultFeedFile: (path, file, window) => this.catalogIndexCoordinator!.canReadDefaultFeedFile(path, file, window),
 				getMemoTimeFormat: () => { if (this.settingsService.getLoadStatus() !== "ready") throw new Error("Knomo settings unavailable."); return this.settingsService.getSettings().memoTimeFormat; },
 				rebuildLocalCatalog: () => this.catalogIndexCoordinator?.rebuildLocalCatalog() ?? Promise.resolve(),
 				getCurrentConfigurationStatus: () => knomoCurrentConfigService.getStatus(),
@@ -522,6 +523,12 @@ export default class KnomoPlugin extends Plugin {
 		}, runDailyMutation);
 		this.register(() => this.favoriteService?.dispose());
 		this.register(this.memoCatalogService.onChange(path => this.favoriteService?.catalogChanged(path)));
+		this.register(this.memoCatalogService.onChange((path, file) => {
+			if (path === undefined) return;
+			for (const leaf of this.app.workspace.getLeavesOfType(KNOMO_VIEW_TYPE)) {
+				if (leaf.view instanceof KnomoView) void leaf.view.handleCatalogFileCommitted(path, file?.sourceRevision ?? null);
+			}
+		}));
 		this.registerEvent(this.app.vault.on("create", file => favoriteStore.fileChanged(file.path, "create")));
 		this.registerEvent(this.app.vault.on("modify", file => favoriteStore.fileChanged(file.path)));
 		this.registerEvent(this.app.vault.on("delete", file => favoriteStore.fileChanged(file.path, "delete")));

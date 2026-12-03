@@ -46,12 +46,14 @@ export class CatalogConnectionClosedError extends Error {
 
 class InMemoryQueryInvalidatedError extends Error {}
 
-export function createCatalogCountAbortError(signal?: AbortSignal): Error {
+export function createCatalogAbortError(signal?: AbortSignal, message = "Memo Catalog operation cancelled."): Error {
 	const reason: unknown = signal?.reason;
 	if (reason instanceof Error) return reason;
-	const error = new Error("Memo Catalog count cancelled.");
-	error.name = "AbortError";
-	return error;
+	return Object.assign(new Error(message), { name: "AbortError", cause: reason });
+}
+
+export function createCatalogCountAbortError(signal?: AbortSignal): Error {
+	return createCatalogAbortError(signal, "Memo Catalog count cancelled.");
 }
 
 export interface CatalogMetaEntry {
@@ -707,7 +709,7 @@ export class FallbackMemoCatalogStore implements MemoCatalogStore {
 		if (this.active === this.primary && this.primary.getLifecycle().writable && failedGeneration !== this.getRuntimeGeneration()) {
 			return this.run(operation, signal, mode);
 		}
-		const reopen = this.primary.reopenClosedConnection;
+		const reopen = this.primary.reopenClosedConnection?.bind(this.primary);
 		if (!reopen || this.reconnectAttempted || this.active !== this.primary) {
 			await this.activateFallback(closed);
 			if (mode === "snapshot") throw closed;
@@ -718,13 +720,13 @@ export class FallbackMemoCatalogStore implements MemoCatalogStore {
 		const controller = this.reconnectController = new AbortController();
 		let verified: { value: T } | undefined;
 		let failure: unknown = closed;
-		const timeout = setTimeout(() => controller.abort(new DOMException("Catalog reconnect timed out.", "TimeoutError")),
+		const timeout = window.setTimeout(() => controller.abort(new DOMException("Catalog reconnect timed out.", "TimeoutError")),
 			CATALOG_RECONNECT_TIMEOUT_MS);
 		const cancelled = new Promise<never>((_, reject) => {
-			controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
+			controller.signal.addEventListener("abort", () => reject(createCatalogAbortError(controller.signal)), { once: true });
 		});
 		const validate = async () => {
-			await reopen.call(this.primary);
+			await reopen();
 			controller.signal.throwIfAborted();
 			return operation(this.primary, controller.signal);
 		};
@@ -740,7 +742,7 @@ export class FallbackMemoCatalogStore implements MemoCatalogStore {
 				failure = error;
 				await this.activateFallback(error);
 			} finally {
-				clearTimeout(timeout);
+				window.clearTimeout(timeout);
 				if (this.reconnectController === controller) {
 					this.reconnectController = null;
 					this.reconnecting = null;

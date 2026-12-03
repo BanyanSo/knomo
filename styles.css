@@ -2933,7 +2933,7 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 
 .knomo-plugin .knomo-card-head.has-favorite-times {
 	/* 补偿通用菜单按钮向日期延伸的点击区，使两个点击区紧邻。 */
-	column-gap: var(--knomo-card-menu-inline-overhang);
+	gap: 8px var(--knomo-card-menu-inline-overhang);
 }
 
 .knomo-plugin .knomo-card-favorite-times {
@@ -2942,7 +2942,7 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 	flex-wrap: wrap;
 	align-items: center;
 	justify-content: space-between;
-	column-gap: var(--size-4-2);
+	gap: 0 var(--size-4-2);
 	min-width: 0;
 }
 
@@ -2988,7 +2988,7 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 	/* 将图标前的留白减半，保留按钮的完整点击区域。 */
 	display: inline-grid;
 	grid-template-columns: 1fr auto 3fr;
-	column-gap: 0;
+	gap: 0;
 }
 
 .knomo-plugin .knomo-card-head.has-favorite-times > .knomo-card-menu > svg {

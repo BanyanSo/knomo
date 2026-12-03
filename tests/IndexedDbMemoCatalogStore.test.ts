@@ -11,11 +11,11 @@ import type { TimeBuoyPageRequest } from "../src/types/timeBuoy";
 import { ensureObsidianStub } from "./helpers/obsidianStub";
 
 const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
-before(() => Object.defineProperty(globalThis, "window", { configurable: true, value: { setTimeout: globalThis.setTimeout } }));
+before(() => Object.defineProperty(globalThis, "window", { configurable: true, value: { setTimeout, clearTimeout } }));
 after(() => { if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow); else Reflect.deleteProperty(globalThis, "window"); });
 
 test("Daily 范围取消中止已开始的 IndexedDB 分区、删除和覆盖事务", async t => {
-	for (const action of ["partition", "delete", "coverage"] as const) await t.test(action, async t => {
+	for (const action of ["partition", "delete", "coverage", "coverage with a non-Error reason"] as const) await t.test(action, async t => {
 		const name = uniqueDatabaseName("scope-abort"), store = createStore(name);
 		const path = "Daily/2026-09-05.md";
 		const partition = makePartition(path, "2026-09-05", [makeObservation(path, "2026-09-05", 1, "10:00", "before")]);
@@ -26,15 +26,18 @@ test("Daily 范围取消中止已开始的 IndexedDB 分区、删除和覆盖事
 			const coverage = await store.getCoverage();
 			const method = action === "delete" ? "delete" : "put";
 			const write = FakeObjectStore.prototype[method];
+			const reason = action === "coverage with a non-Error reason" ? "Daily scope changed" : new Error("Daily scope changed");
 			t.mock.method(FakeObjectStore.prototype, method, function (this: IDBObjectStore, ...args: unknown[]) {
 				const result = Reflect.apply(write, this, args);
-				queueMicrotask(() => signal.abort(new Error("Daily scope changed")));
+				queueMicrotask(() => signal.abort(reason));
 				return result;
 			});
 			const operation = action === "partition" ? store.replaceFilePartition(partition, signal.signal)
 				: action === "delete" ? store.deleteFilePartition(path, signal.signal)
 					: store.setCoverage({ ...coverage, kind: "complete", coveredFromDate: "2026-09-05" }, signal.signal);
-			await assert.rejects(operation, /Daily scope changed/u);
+			await assert.rejects(operation, error => typeof reason === "string"
+				? error instanceof Error && error.name === "AbortError" && Object.is(Reflect.get(error, "cause"), reason)
+				: error === reason);
 			assert.equal(await store.getCatalogRevision(), revision);
 			assert.deepEqual(await store.getCoverage(), coverage);
 			assert.equal((await store.listFileHeaders()).length, action === "delete" ? 1 : 0);

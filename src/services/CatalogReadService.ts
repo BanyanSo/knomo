@@ -667,7 +667,7 @@ export class CatalogReadService {
 		signal?.throwIfAborted();
 		const store = this.options.catalog.getStore();
 		const startedScanning = this.options.getScanSnapshot?.().state === "scanning";
-		const coverage = await store.getCoverage().catch(error => {
+		const coverage = await store.getCoverage().catch((error: unknown) => {
 			throw Object.assign(new Error(t("catalog.storageUnavailable")), { cause: error });
 		});
 		signal?.throwIfAborted();

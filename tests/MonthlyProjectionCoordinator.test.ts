@@ -727,6 +727,10 @@ test("含固定年月的 Monthly 路径接收修改与删除事件，并保留�
 	f.settings.monthlyMemoFileFormat = "2025-01 [Cafe\u0301]+ YYYY-MM.md";
 	const path = "Archive/2025-01/Knomo/2025-01 [Café]+ 2026-08.md";
 	const conflictPath = path.replace(".md", " (conflict).md");
+	const background = f.coordinator as unknown as { runBackground: (action: () => Promise<unknown>) => Promise<void> };
+	const runBackground = background.runBackground.bind(f.coordinator);
+	let eventDone: Promise<void> = Promise.resolve();
+	background.runBackground = action => eventDone = runBackground(action);
 	const h = startRegisteredEvents(f);
 	try {
 		await f.coordinator.initialize();
@@ -737,20 +741,24 @@ test("含固定年月的 Monthly 路径接收修改与删除事件，并保留�
 		const archive = f.replica.app.vault.getAbstractFileByPath(path);
 		const conflict = await f.replica.app.vault.create(conflictPath, initial + "\nconflict\n");
 		h.events.get("modify")?.(conflict);
+		await eventDone;
 		await h.settle();
 		assert.equal(h.timers.size, 0);
 		f.replica.replace(path, initial + "\nedited archive\n");
 		h.events.get("modify")?.(archive);
+		await eventDone;
 		await h.settle();
 		await runScheduledMonthly(h);
 		assert.equal(f.replica.read(path), initial);
 		f.replica.remove(path);
 		h.events.get("delete")?.(archive);
+		await eventDone;
 		await h.settle();
 		await runScheduledMonthly(h);
 		assert.equal(f.replica.read(path), initial);
 		f.replica.replace(path, "personal file");
 		h.events.get("modify")?.(f.replica.app.vault.getAbstractFileByPath(path));
+		await eventDone;
 		await h.settle();
 		await runScheduledMonthly(h);
 		assert.equal(f.replica.read(path), "personal file");

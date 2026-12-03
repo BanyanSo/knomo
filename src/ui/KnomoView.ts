@@ -2738,15 +2738,17 @@ export class KnomoView extends ItemView {
 			}
 		}
 		const isOutsideRecent = recent?.proof.isOutsideRecent;
-		await Promise.all([...(this.confirmedDailyFileChecks ?? [])].filter(([, check]) => check.state === "failed")
-			.map(([path]) => {
-				if (isOutsideRecent?.(path)) {
-					// 历史复核保留原记录，成功时沿用视图刷新通知。
-					void this.checkConfirmedDailyFile(path).catch(error => this.reportViewRefreshFailure(error, "source-validation"));
-					return;
-				}
-				return this.checkConfirmedDailyFile(path, false);
-			}));
+		const blockingChecks: Promise<void>[] = [];
+		const failedChecks = [...(this.confirmedDailyFileChecks ?? [])].filter(([, check]) => check.state === "failed");
+		for (const [path] of failedChecks) {
+			if (isOutsideRecent?.(path)) {
+				// 历史复核保留原记录，成功时沿用视图刷新通知。
+				void this.checkConfirmedDailyFile(path).catch(error => this.reportViewRefreshFailure(error, "source-validation"));
+			} else {
+				blockingChecks.push(this.checkConfirmedDailyFile(path, false));
+			}
+		}
+		await Promise.all(blockingChecks);
 		if (!forceRebuild && canContinue() && this.getAcceptedDefaultHistoryWindow()) {
 			// 分区可能先提交，待视图的磁盘复核结束后补看同一路径。
 			await Promise.all([...(this.externallyInvalidatedDailyRevisions ?? [])].map(([path, source]) => this.refreshDefaultFeedFile(path, source)));

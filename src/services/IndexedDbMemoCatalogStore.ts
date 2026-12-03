@@ -24,6 +24,7 @@ import {
 	CATALOG_OBSERVATION_READ_BATCH_LIMIT,
 	CatalogConnectionClosedError,
 	CatalogQueryCancelledError,
+	createCatalogAbortError,
 	createCatalogCountAbortError,
 	DEFAULT_CATALOG_COVERAGE,
 	emptyInvalidatedPage,
@@ -1496,7 +1497,7 @@ function waitForTransaction(transaction: IDBTransaction, signal?: AbortSignal): 
 			cleanup();
 			const error = transaction.error;
 			const cause = error?.name === "AbortError" ? requestError ?? error : error ?? requestError;
-			reject(signal?.aborted ? signal.reason : cause ?? new Error("Memo Catalog IndexedDB transaction aborted."));
+			reject(signal?.aborted ? createCatalogAbortError(signal) : cause ?? new Error("Memo Catalog IndexedDB transaction aborted."));
 		};
 	});
 }

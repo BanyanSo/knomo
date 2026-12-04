@@ -2182,6 +2182,46 @@ test("连续外部保存的重叠复核按最后事件接纳，较早读取不�
 	}
 });
 
+test("reuses read-only cards across two completed checks of one Daily and accepts the latest save", async t => {
+	const h = await fixture({ immediate: true, body: "## Memos\n- 09:00 stable\n- 08:00 previous\n" });
+	h.failCatalog();
+	await h.edit(h.memos[1]!, "before external save");
+	const dom = attachCardFlow(h.view);
+	try {
+		const renderer: { releaseCard: (card: HTMLElement, surface: string) => void } = Reflect.get(h.view, "memoMarkdownRenderer");
+		const release = t.mock.method(renderer, "releaseCard");
+		const liveCards = [...dom.root.querySelectorAll(".knomo-card")];
+		const snapshots = () => [...dom.root.querySelectorAll<HTMLElement>("[data-knomo-readonly-transition]")];
+		h.vault.replace(PATH, "## Memos\n- 09:00 stable\n- 08:00 intermediate\n");
+		await h.view.checkConfirmedDailyFile(PATH, false);
+		const first = snapshots();
+		assert.equal(first.length, 2);
+		assert.deepEqual(release.mock.calls.map(call => call.arguments[0]), liveCards);
+
+		const latest = "## Memos\n- 10:00 latest\n- 09:00 stable\n";
+		h.vault.replace(PATH, latest);
+		await h.view.checkConfirmedDailyFile(PATH, false);
+		const second = snapshots();
+		assert.equal(second.length, first.length);
+		second.forEach((card, index) => assert.equal(card, first[index], "复核新版本时保留已挂载的快照"));
+		assert.equal(release.mock.callCount(), liveCards.length);
+		assert.ok(second.every(card => card.hasAttribute("inert") && card.querySelector("input:disabled")
+			&& card.querySelector("[data-memo-id], [data-knomo-memo-id], [data-action]") === null));
+		assert.equal(h.view.getFilteredMemos().length, 0);
+		const { CatalogDiscoveryInvalidatedError } = await import("../src/services/CatalogReadService");
+		await assert.rejects(h.view.queryCatalogFeature({ limit: 50 }), CatalogDiscoveryInvalidatedError);
+
+		await h.externalReplace(latest);
+		await h.view.queryCatalogFeature({ limit: 50 }); h.view.prepareCatalogResultAcceptance()();
+		await h.view.reloadMemos(); dom.render();
+		assert.equal(snapshots().length, 0);
+		const current = h.view.getFilteredMemos();
+		assert.deepEqual([...dom.root.querySelectorAll(".knomo-card-content")].map(content => content.textContent), ["latest", "stable"]);
+		const revision = createHash("sha256").update(latest).digest("hex");
+		for (const memo of current) assert.equal(dom.findMemo(memo.id)?.catalog?.observationHandle.sourceRevision, revision);
+	} finally { dom.dispose(); }
+});
+
 test("普通列表的只读交接在失败和两个视图间独立保留，其它文件仍可操作，当前零结果才清空", async t => {
 	const h = await fixture({ immediate: true, otherBody: "- 11:00 C\n" });
 	const other = await h.createView();

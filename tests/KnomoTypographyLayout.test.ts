@@ -491,6 +491,48 @@ test("Typography separates content from UI in desktop and body-mounted mobile Co
 	} finally { await browser.close(); }
 });
 
+test("preserves time styles on read-only standard, recent, and favorite cards", { skip: !process.env.KNOMO_LAYOUT_PLAYWRIGHT }, async () => {
+	const { chromium } = require(process.env.KNOMO_LAYOUT_PLAYWRIGHT!) as typeof import("playwright");
+	const browser = await chromium.launch({ channel: process.env.KNOMO_LAYOUT_BROWSER || "chromium", headless: true });
+	const css = readFileSync("styles.css", "utf8");
+	const timeButton = (label: string, cls = "") => `<button class="knomo-card-time ${cls}" data-memo-time-open="daily">${label}</button>`;
+	const times = [timeButton("2026-11-08 09:00:42"),
+		timeButton('<span class="knomo-recent-time-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg></span><span>09:00</span>', "knomo-recent-time"),
+		`<div class="knomo-card-favorite-times">${timeButton("11-08 09:00", "knomo-card-favorite-primary")}<span class="knomo-card-time knomo-card-favorite-secondary">拾星于 11-10</span></div>`,
+		`<div class="knomo-card-favorite-times"><span class="knomo-card-time knomo-card-favorite-primary">11-10 10:00</span>${timeButton("记录于 11-08", "knomo-card-favorite-secondary")}</div>`];
+	try {
+		const page = await browser.newPage({ viewport: { width: 360, height: 700 } });
+		for (const theme of ["theme-light", "theme-dark"]) for (const layout of ["is-layout-desktop-narrow", "is-layout-mobile"]) {
+			await page.setContent(`<style>${hostFixture}
+				button[disabled] { opacity: 0.7; }
+				.theme-light { --text-faint:#666; --text-accent:#5942a4; }
+				.theme-dark { --text-faint:#aaa; --text-accent:#c9afff; }
+				${css}</style><body class="${theme}"><main class="knomo-plugin ${layout}">
+				${times.map(time => `<article class="knomo-card"><div class="knomo-card-head">${time}<button class="fixture-control">更多</button></div></article>`).join("")}
+				<div id="disabled-outside-snapshot">${timeButton("09:00")}</div>
+				</main></body>`);
+			await page.locator("#disabled-outside-snapshot button").evaluate(el => el.setAttribute("disabled", ""));
+			const results = await page.locator(".knomo-card").evaluateAll(cards => cards.map(card => {
+				const read = () => [...card.querySelectorAll(".knomo-card-time, .knomo-recent-time-icon svg")].map(element => {
+					const style = getComputedStyle(element);
+					return { text: element.textContent, rect: element.getBoundingClientRect().toJSON(),
+						color: style.color, opacity: style.opacity, background: style.backgroundColor, font: style.font, align: style.alignItems };
+				});
+				const before = read();
+				card.setAttribute("data-knomo-readonly-transition", "");
+				card.setAttribute("inert", "");
+				for (const button of card.querySelectorAll("button")) button.disabled = true;
+				return { before, pending: read(), otherOpacity: getComputedStyle(card.querySelector(".fixture-control")!).opacity };
+			}));
+			for (const [index, result] of results.entries()) {
+				assert.deepEqual(result.pending, result.before, `${theme}/${layout}/${index}`);
+				assert.equal(result.otherOpacity, "0.7");
+			}
+			assert.equal(await page.locator("#disabled-outside-snapshot button").evaluate(el => getComputedStyle(el).opacity), "0.7");
+		}
+	} finally { await browser.close(); }
+});
+
 test("live content font and width changes remeasure the real Composer without replacing state, selection, draft or history", { skip: !process.env.KNOMO_LAYOUT_PLAYWRIGHT }, async () => {
 	const { chromium } = require(process.env.KNOMO_LAYOUT_PLAYWRIGHT!);
 	const bundle = await typographyBundle();

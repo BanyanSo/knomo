@@ -2068,10 +2068,7 @@ export class KnomoView extends ItemView {
 				}
 				for (const { card, memo } of mounted) {
 					const inWindow = readonly?.cards.get(memo.id)?.inWindow ?? this.memos.some(member => member.id === memo.id);
-					readonly?.cards.set(memo.id, { memo, card: makeReadonlyMemoCard(card), inWindow });
-					this.memoMarkdownRenderer.releaseCard(card, "card-flow");
-					this.relationCards?.release(card);
-					this.removeCardImageTargets(card);
+					readonly?.cards.set(memo.id, { memo, card: this.keepReadonlyCard(card), inWindow });
 				}
 				this.confirmedDailyMemos?.remove(path);
 				this.hasConfirmedMemoPresentation = this.confirmedDailyMemos?.pending ?? false;

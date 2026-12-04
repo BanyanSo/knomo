@@ -2923,6 +2923,11 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 	cursor: pointer;
 }
 
+/* 只读快照中的时间按钮保留正常显示的亮度。 */
+.knomo-plugin .knomo-card[data-knomo-readonly-transition] button.knomo-card-time[data-memo-time-open="daily"]:disabled {
+	opacity: 1;
+}
+
 .knomo-plugin:not(.is-layout-mobile) .knomo-card-time[data-memo-time-open="daily"]:hover,
 .knomo-plugin .knomo-card-time[data-memo-time-open="daily"]:focus,
 .knomo-plugin .knomo-card-time[data-memo-time-open="daily"]:focus-visible,

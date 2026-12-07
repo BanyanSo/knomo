@@ -1,4 +1,4 @@
-import { getMarkdownTaskEnterPatch, getMarkdownTaskEnterPatchAfterNativeNewline } from "./markdownTasks";
+import { getMarkdownTaskEnterPatch, getMarkdownTaskEnterPatchAfterNativeNewline, isMarkdownFencedCodeAt } from "./markdownTasks";
 
 export interface TagQueryRange {
 	from: number;
@@ -81,7 +81,8 @@ export function getListEnterPatch(value: string, start: number, end: number): Te
 	const line = value.slice(lineStart, start);
 	const bullet = parseBulletListLine(line);
 	const ordered = parseOrderedListLine(line);
-	if (bullet === null && ordered === null) {
+	const list = bullet ?? ordered;
+	if (list === null || isMarkdownFencedCodeAt(value.slice(0, start), lineStart + list.indent.length)) {
 		return null;
 	}
 	if (bullet !== null) {
@@ -132,7 +133,8 @@ export function getListEnterPatchAfterNativeNewline(value: string, start: number
 	const line = value.slice(lineStart, newlineIndex);
 	const bullet = parseBulletListLine(line);
 	const ordered = parseOrderedListLine(line);
-	if (bullet === null && ordered === null) {
+	const list = bullet ?? ordered;
+	if (list === null || isMarkdownFencedCodeAt(value.slice(0, newlineIndex), lineStart + list.indent.length)) {
 		return null;
 	}
 	if (bullet !== null) {

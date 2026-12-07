@@ -192,6 +192,45 @@ test("PARSE-CODE-FENCES：代码块中的伪 memo、task、link、image 与浮�
 	assert.deepEqual(observation.timeBuoyDates, ["2026-08-02"]);
 });
 
+test("daily fence boundaries agree across synchronous and cooperative parsing", async t => {
+	const real = ["## Memos", "- 10:00 real"];
+	for (const [name, lines, realLine] of [
+		["info string on the apparent closer", ["```text", "```ts", "## Memos", "- 09:00 example", "```", ...real], 6],
+		["short, mixed, nonblank and over-indented closers", [
+			"   ~~~~text`info", "   ~~~", "   `````", "   ~~~~\u00a0", "    ~~~~", "- 09:00 example", "  ~~~~~ \t", ...real,
+		], 8],
+		["invalid backtick info string", ["```lang`info", ...real], 2],
+		["tab-indented code at the root", ["\t```lang", ...real], 2],
+		["unclosed outer fence", [...real, "```text", "```md", "- 11:00 example"], 1],
+	] as const) {
+		await t.test(name, async () => {
+			const input = { sourcePath: "Daily/2026-08-22.md", logicalDate: "2026-08-22", bytes: Buffer.from(lines.join("\r\n")) };
+			const expected = [["## Memos", "real", realLine, realLine]];
+			const synchronous = await parser.parse(input);
+			assert.deepEqual(synchronous.observations.map(item => [item.section, item.content, item.startLine, item.endLine]), expected);
+			const cooperative = await parser.parse(input, { maxLinesPerSlice: 1, yieldControl: async () => {} });
+			assert.deepEqual(cooperative, synchronous);
+		});
+	}
+});
+
+test("an indented memo fence hides example metadata and preserves the real task offset", async () => {
+	const lines = ["## Memos", "-   10:00", "\t", "\t```text", "\t```ts",
+		"\t- [x] example [[Example]] ![[example.png]] #example @2026-08-21", "\t```` \t",
+		"\t- [ ] real [[Real]] ![photo](real.png) #real @2026-08-22", ""];
+	const source = lines.join("\r\n");
+	const result = await parser.parse({ sourcePath: "Daily/2026-08-22.md", logicalDate: "2026-08-22", bytes: Buffer.from(source) });
+	assert.equal(result.observations.length, 1);
+	const [memo] = result.observations;
+	assert.equal(memo.content, lines.slice(3, 8).map(line => line.slice(1)).join("\n"));
+	assert.deepEqual(memo.tasks.map(task => [task.taskIndex, task.lineOffset, task.marker]), [[0, 6, " "]]);
+	assert.equal(lines[memo.startLine + memo.tasks[0].lineOffset], lines[7]);
+	assert.deepEqual(memo.links.map(link => link.target), ["Real"]);
+	assert.deepEqual(memo.images.map(image => image.path), ["real.png"]);
+	assert.deepEqual(memo.tags, ["real"]);
+	assert.deepEqual(memo.timeBuoyDates, ["2026-08-22"]);
+});
+
 test("PARSE-EXISTING-BLOCK-ID：仅剥离合法首段 ID，非法 token 保留且源字节不变", async () => {
 	const filePath = fixturePath("PARSE-EXISTING-BLOCK-ID");
 	const before = fs.readFileSync(filePath);

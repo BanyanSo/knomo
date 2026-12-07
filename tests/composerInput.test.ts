@@ -143,6 +143,21 @@ test("continues nested and ordered Markdown task lists", () => {
 	});
 });
 
+test("editor Enter only continues tasks outside fenced examples", () => {
+	for (const indent of ["", "    "]) {
+		const prefix = indent === "" ? [] : ["1. parent"];
+		const example = [...prefix, indent + "```text", indent + "```ts", indent + "- [x] example"].join("\n");
+		assert.equal(getListEnterPatch(example, example.length, example.length), null);
+		const nativeExample = example + "\n";
+		assert.equal(getListEnterPatchForNativeInput(example, nativeExample, nativeExample.length, nativeExample.length), null);
+		const real = [example, indent + "```` \t", "- [x] real"].join("\n");
+		const expected = { value: real + "\n- [ ] ", cursor: real.length + 7 };
+		assert.deepEqual(getListEnterPatch(real, real.length, real.length), expected);
+		const nativeReal = real + "\n";
+		assert.deepEqual(getListEnterPatchForNativeInput(real, nativeReal, nativeReal.length, nativeReal.length), expected);
+	}
+});
+
 test("corrects native newline insertion in Markdown bullet lists", () => {
 	assert.deepEqual(getListEnterPatchAfterNativeNewline("- abc\n", 6, 6), {
 		value: "- abc\n- ",

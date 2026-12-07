@@ -1,4 +1,5 @@
 import type { MemoLinkSyntax } from "../types/memo";
+import { advanceMarkdownFence, readMarkdownSourceLines } from "./markdownLines";
 
 export interface MarkdownReference {
 	startOffset?: number;
@@ -12,14 +13,17 @@ export interface MarkdownReference {
 // 保留原文；仅提取正文链接，代码、注释和图片不构成 Memo backlink。
 export function parseMarkdownReferences(content: string): MarkdownReference[] {
 	const result: MarkdownReference[] = [];
+	const withoutComments = content.replace(/<!--[\s\S]*?-->/gu, (value) => value.replace(/[^\r\n]/g, " "));
 	let fence: string | null = null;
-	let offset = 0;
-	for (const line of content.replace(/<!--[\s\S]*?-->/gu, (value) => value.replace(/[^\r\n]/gu, " ")).split(/\n/u)) {
-		const lineOffset = offset;
-		offset += line.length + 1;
-		const marker = /^\s*(`{3,}|~{3,})/u.exec(line)?.[1];
-		if (marker !== undefined) { fence = fence === null ? marker[0] : fence === marker[0] ? null : fence; continue; }
-		if (fence !== null) continue;
+	for (const { line: sourceLine, start: lineOffset } of readMarkdownSourceLines(content)) {
+		const line = withoutComments.slice(lineOffset, lineOffset + sourceLine.length);
+		// 保留列表续行缩进；使用原文判断围栏，不能把行尾注释遮成可闭合的空格。
+		const fenceLine = sourceLine.trimStart();
+		const wasFenced = fence !== null;
+		if (wasFenced || line[sourceLine.length - fenceLine.length] === fenceLine[0]) {
+			fence = advanceMarkdownFence(fenceLine, fence);
+		}
+		if (wasFenced || fence !== null) continue;
 		const text = line.replace(/(`+)[\s\S]*?\1/gu, (value) => " ".repeat(value.length));
 		const pattern = /(!?\[\[([^\]]+)\]\])|(!?\[([^\]]*)\]\()/gu;
 		let match: RegExpExecArray | null;
@@ -27,7 +31,8 @@ export function parseMarkdownReferences(content: string): MarkdownReference[] {
 			if (match[1] !== undefined) {
 				if (match[1].startsWith("!") && !/#(?:\^|%5[eE])/u.test(match[2])) continue;
 				const [target, ...alias] = match[2].split("|");
-				result.push({ startOffset: lineOffset + match.index, raw: match[0], target, displayText: alias.length ? alias.join("|") : null, syntax: "wiki_link", valid: target.length > 0 });
+				const raw = sourceLine.slice(match.index, match.index + match[0].length);
+				result.push({ startOffset: lineOffset + match.index, raw, target, displayText: alias.length ? alias.join("|") : null, syntax: "wiki_link", valid: target.length > 0 });
 				continue;
 			}
 			let end = pattern.lastIndex;
@@ -44,7 +49,7 @@ export function parseMarkdownReferences(content: string): MarkdownReference[] {
 				if (!angled && char === "(") depth++;
 				if (!angled && char === ")" && --depth === 0) break;
 			}
-			const raw = line.slice(match.index, Math.min(end + 1, line.length));
+			const raw = sourceLine.slice(match.index, end + 1);
 			const destination = text.slice(pattern.lastIndex, end).trim();
 			const targetMatch = /^(?:<([^<>]*)>|((?:\\.|[^\s])+?))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?$/u.exec(destination);
 			pattern.lastIndex = end + 1;

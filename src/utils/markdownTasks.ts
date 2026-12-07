@@ -1,4 +1,5 @@
 import { parser } from "@lezer/markdown";
+import type { SyntaxNode } from "@lezer/common";
 import { splitMarkdownLines } from "./markdown";
 
 export type MarkdownTaskMarker = " " | "x" | "X" | "-";
@@ -101,12 +102,9 @@ export function getMarkdownTaskEnterPatch(value: string, start: number, end: num
 		return null;
 	}
 	const lineStart = value.lastIndexOf("\n", Math.max(0, start - 1)) + 1;
-	if (isOffsetInsideFencedCode(value, lineStart)) {
-		return null;
-	}
 	const line = value.slice(lineStart, start);
 	const task = parseMarkdownTaskLine(line);
-	if (task === null) {
+	if (task === null || isMarkdownFencedCodeAt(value.slice(0, start), lineStart + task.indent.length)) {
 		return null;
 	}
 	if (isEmptyTask(task)) {
@@ -130,12 +128,9 @@ export function getMarkdownTaskEnterPatchAfterNativeNewline(value: string, start
 	}
 	const newlineIndex = start - 1;
 	const lineStart = value.lastIndexOf("\n", Math.max(0, newlineIndex - 1)) + 1;
-	if (isOffsetInsideFencedCode(value, lineStart)) {
-		return null;
-	}
 	const line = value.slice(lineStart, newlineIndex);
 	const task = parseMarkdownTaskLine(line);
-	if (task === null) {
+	if (task === null || isMarkdownFencedCodeAt(value.slice(0, newlineIndex), lineStart + task.indent.length)) {
 		return null;
 	}
 	if (isEmptyTask(task)) {
@@ -169,40 +164,11 @@ function getNextTaskListMarker(task: ParsedMarkdownTaskLine): string {
 	return `${Number(ordered[1]) + 1}.`;
 }
 
-function isOffsetInsideFencedCode(content: string, offset: number): boolean {
-	const lines = splitMarkdownLines(content.slice(0, offset));
-	let fence: CodeFenceMarker | null = null;
-	for (const line of lines.slice(0, -1)) {
-		const marker = getCodeFenceMarker(line);
-		if (marker === null) {
-			continue;
-		}
-		if (fence === null) {
-			fence = marker;
-		} else if (isClosingCodeFence(fence, marker)) {
-			fence = null;
-		}
+export function isMarkdownFencedCodeAt(content: string, offset: number): boolean {
+	if (!content.includes("```") && !content.includes("~~~")) return false;
+	// 列表内围栏以容器为边界，不能只检查整行的起始缩进。
+	for (let node: SyntaxNode | null = parser.parse(content).resolveInner(offset, 1); node !== null; node = node.parent) {
+		if (node.name === "FencedCode") return true;
 	}
-	return fence !== null;
-}
-
-interface CodeFenceMarker {
-	char: "`" | "~";
-	length: number;
-}
-
-function getCodeFenceMarker(line: string): CodeFenceMarker | null {
-	const match = line.match(/^(?: {0,3})(`{3,}|~{3,})/);
-	if (match === null) {
-		return null;
-	}
-	const marker = match[1];
-	return {
-		char: marker.charAt(0) as "`" | "~",
-		length: marker.length,
-	};
-}
-
-function isClosingCodeFence(opening: CodeFenceMarker, candidate: CodeFenceMarker): boolean {
-	return candidate.char === opening.char && candidate.length >= opening.length;
+	return false;
 }

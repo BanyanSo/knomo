@@ -13,6 +13,18 @@ test("Markdown 引用保留编码、括号、标题和错误原文，跳过代�
 	for (const link of links) assert.equal(content.slice(link.startOffset, link.startOffset! + link.raw.length), link.raw);
 });
 
+test("fenced examples preserve reference boundaries and offsets in a CRLF source", () => {
+	const content = ["\uFEFF~~~text", "~~~ts", "[[Outer example#^id]]", "~~~ \t", "1. parent", "    ````text",
+		"    ```", "    ````ts", "    ````<!-- example -->", "    [[Nested example#^id]]", "    ````` \t",
+		"<!-- 🌱 --> 真实 [[Real#^anchor|source]] [ref](Other.md#^id)"].join("\r\n");
+	const links = parseMarkdownReferences(content);
+	assert.deepEqual(links.map(link => link.target), ["Real#^anchor", "Other.md#^id"]);
+	for (const link of links) {
+		assert.equal(link.startOffset, content.indexOf(link.raw));
+		assert.equal(content.slice(link.startOffset, link.startOffset! + link.raw.length), link.raw);
+	}
+});
+
 test("来源卡片只移走展示的正文链接，不移走代码、引用或其他链接", () => {
 	const raw = "[[Daily#^id|custom]]";
 	assert.equal(stripTrailingWikiLink(`\`${raw}\`\n> ${raw}\nsource ${raw} [[Other#^id]]`),

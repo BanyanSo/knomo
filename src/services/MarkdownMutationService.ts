@@ -16,6 +16,7 @@ import type {
 } from "../types/memoOperations";
 import { formatDatePart, formatTimePart } from "../utils/date";
 import { isMemoContinuationLine } from "../utils/markdown";
+import { advanceMarkdownFence } from "../utils/markdownLines";
 import type { DiaryMemoParseResult } from "./DiaryMemoParser";
 import {
 	DailyMemoWriteGateway,
@@ -549,7 +550,7 @@ function findHeadingOffsets(content: string, observations: readonly MemoObservat
 } {
 	const starts = getLineStarts(content);
 	const result: Array<{ start: number; contentStart: number; text: string }> = [];
-	let fence: { char: string; length: number } | null = null;
+	let fence: string | null = null;
 	let frontmatter = content.slice(0, getLineEnd(content, starts, 0)).trim() === "---";
 	let unsafeFrom: number | null = frontmatter ? 0 : null;
 	let observationIndex = 0;
@@ -562,7 +563,8 @@ function findHeadingOffsets(content: string, observations: readonly MemoObservat
 			continue;
 		}
 		const start = starts[lineIndex] ?? 0;
-		const line = content.slice(start, getLineEnd(content, starts, lineIndex));
+		const rawLine = content.slice(start, getLineEnd(content, starts, lineIndex));
+		const line = lineIndex === 0 ? rawLine.replace(/^\uFEFF/u, "") : rawLine;
 		if (frontmatter) {
 			if (lineIndex > 0 && (line.trim() === "---" || line.trim() === "...")) {
 				frontmatter = false;
@@ -570,18 +572,17 @@ function findHeadingOffsets(content: string, observations: readonly MemoObservat
 			}
 			continue;
 		}
-		const marker = /^ {0,3}(`{3,}|~{3,})/u.exec(line)?.[1];
-		if (marker !== undefined) {
-			if (fence === null) {
-				fence = { char: marker.charAt(0), length: marker.length };
-				unsafeFrom = start;
-			} else if (fence.char === marker.charAt(0) && marker.length >= fence.length) {
-				fence = null;
-				unsafeFrom = null;
-			}
+		const wasFenced = fence !== null;
+		fence = advanceMarkdownFence(line, fence);
+		if (fence !== null) {
+			if (!wasFenced) unsafeFrom = start;
 			continue;
 		}
-		if (fence === null && /^ {0,3}#{1,6}(?:\s|$)/u.test(line)) {
+		if (wasFenced) {
+			unsafeFrom = null;
+			continue;
+		}
+		if (/^ {0,3}#{1,6}(?:\s|$)/u.test(line)) {
 			result.push({ start, contentStart: starts[lineIndex + 1] ?? content.length, text: line });
 		}
 	}

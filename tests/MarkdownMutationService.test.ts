@@ -390,6 +390,17 @@ test("任务修改保留其他任务、缩进、正文格式与代码围栏，�
 	}
 });
 
+test("task toggle after an indented fence changes only the real checkbox in the Daily", async () => {
+	const path = "Daily/2026-08-22.md";
+	const initial = ["## Memos", "-   10:00", "\t", "\t```text", "\t```ts", "\t- [ ] example", "\t```` \t",
+		"\t- [ ] real", ""].join("\r\n");
+	const fixture = createFixture({ initialFiles: { [path]: initial } });
+	const memo = await fixture.getOnlyObservation("2026-08-22");
+	assert.equal(memo.tasks.length, 1);
+	await fixture.service.toggleTask({ observation: toHandle(memo), taskIndex: 0, checked: true });
+	assert.equal(fixture.vault.readText(path), initial.replace("\t- [ ] real", "\t- [x] real"));
+});
+
 test("任务列表起始的 memo 按原始 Daily 行切换 checkbox，不失败也不跳行", async () => {
 	const fixture = createFixture();
 	await fixture.service.create({ content: "- [ ] first\n- [ ] second" });
@@ -645,11 +656,29 @@ test("插入遵循 Parser 的 Memo 区间，内部标题和围栏不改变外层
 	}
 });
 
+test("create writes under the real Daily heading when a fenced example repeats it", async t => {
+	const path = "Daily/2026-08-22.md";
+	for (const eol of ["\n", "\r\n"]) for (const insertPosition of ["top", "bottom"] as const) {
+		for (const activeEditor of [false, true]) await t.test(JSON.stringify({ eol, insertPosition, activeEditor }), async () => {
+			const example = [eol === "\r\n" ? "\uFEFF```text" : "```text", "```ts", "## Memos", "- 09:00 example", "```"];
+			const initial = [...example, "## Memos", "- 10:00 real", ""].join(eol);
+			const fixture = createFixture({ initialFiles: { [path]: initial }, insertPosition, activeEditor });
+			const result = await fixture.service.create({ content: "new" });
+			const expected = insertPosition === "top" ? ["- 09:00 new", "- 10:00 real"] : ["- 10:00 real", "- 09:00 new"];
+			assert.equal(fixture.vault.readText(path), [...example, "## Memos", ...expected, ""].join(eol));
+			assert.deepEqual(fixture.committedPartitions[0]?.parsed.observations.map(memo => memo.content), expected.map(line => line.slice(8)));
+			assert.equal(result.observation?.section, "## Memos");
+			assert.deepEqual(fixture.writeCalls, { process: activeEditor ? 0 : 1, editor: activeEditor ? 1 : 0 });
+		});
+	}
+});
+
 test("不安全插入及数量校验失败不提交 Daily 或后续状态", async (context) => {
 	for (const activeEditor of [false, true]) for (const eol of ["\n", "\r\n"]) {
 		for (const scenario of [
 			{ initial: ["---", "title: unfinished"], content: "new", position: "top" },
 			{ initial: ["## Memos", "```md", "unfinished"], content: "new", position: "bottom" },
+			{ initial: ["## Memos", "```md", "```ts", "unfinished"], content: "new", position: "bottom" },
 			{ initial: ["```md", "unfinished"], content: "new", position: "top" },
 		] as const) {
 			await context.test(JSON.stringify({ activeEditor, eol, scenario }), async () => {

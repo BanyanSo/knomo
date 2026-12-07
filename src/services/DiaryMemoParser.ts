@@ -4,6 +4,7 @@ import type { MemoLinkRef } from "../types/memo";
 import { hashMemoContent, hashText } from "../utils/hash";
 import { sha256Bytes } from "../utils/sha256";
 import { getMarkdownTaskLines } from "../utils/markdownTasks";
+import { advanceMarkdownFence } from "../utils/markdownLines";
 import {
 	getFourColumnMemoPrefix,
 	isMarkdownHeadingLine,
@@ -20,7 +21,7 @@ import type { CooperativeTaskRuntime } from "./CooperativeTask";
 import { assignObservationOccurrences } from "./ObservationOccurrences";
 import { collectRelationBlockAnchors, findMemoBlockAnchor } from "../utils/memoRelations";
 
-export const CATALOG_PARSER_VERSION = 19;
+export const CATALOG_PARSER_VERSION = 20;
 
 export interface DiaryMemoParseInput {
 	sourcePath: string;
@@ -46,11 +47,6 @@ export interface DiaryMemoRevisionParseInput {
 }
 
 export type CatalogDigestBytes = (bytes: Uint8Array) => Promise<string>;
-
-interface CodeFenceMarker {
-	char: "`" | "~";
-	length: number;
-}
 
 interface ParsedDiaryMemoBlock {
 	startLine: number;
@@ -85,7 +81,7 @@ export class DiaryMemoParser {
 		const lines = splitMarkdownLines(content);
 		const observations: MemoObservation[] = [];
 		let currentSection: string | null = null;
-		let fence: CodeFenceMarker | null = null;
+		let fence: string | null = null;
 		let frontmatter = startsWithFrontmatter(lines);
 
 		for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
@@ -97,18 +93,9 @@ export class DiaryMemoParser {
 				continue;
 			}
 
-			const fenceMarker = getCodeFenceMarker(line);
-			if (fenceMarker !== null) {
-				if (fence === null) {
-					fence = fenceMarker;
-				} else if (isClosingCodeFence(fence, fenceMarker)) {
-					fence = null;
-				}
-				continue;
-			}
-			if (fence !== null) {
-				continue;
-			}
+			const wasFenced = fence !== null;
+			fence = advanceMarkdownFence(line, fence);
+			if (wasFenced || fence !== null) continue;
 
 			if (isMarkdownHeadingLine(line)) {
 				currentSection = line;
@@ -138,7 +125,7 @@ export class DiaryMemoParser {
 		const observations: MemoObservation[] = [];
 		const yieldController = new CooperativeYieldController(runtime, runtime.maxLinesPerSlice);
 		let currentSection: string | null = null;
-		let fence: CodeFenceMarker | null = null;
+		let fence: string | null = null;
 		let frontmatter = startsWithFrontmatter(lines);
 
 		for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
@@ -148,13 +135,9 @@ export class DiaryMemoParser {
 				if (lineIndex > 0 && isFrontmatterEnd(line)) frontmatter = false;
 				continue;
 			}
-			const fenceMarker = getCodeFenceMarker(line);
-			if (fenceMarker !== null) {
-				if (fence === null) fence = fenceMarker;
-				else if (isClosingCodeFence(fence, fenceMarker)) fence = null;
-				continue;
-			}
-			if (fence !== null) continue;
+			const wasFenced = fence !== null;
+			fence = advanceMarkdownFence(line, fence);
+			if (wasFenced || fence !== null) continue;
 			if (isMarkdownHeadingLine(line)) {
 				currentSection = line;
 				continue;
@@ -325,38 +308,14 @@ function hasValidMemoTime(line: string): boolean {
 	return /^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/u.test(time);
 }
 
-function getCodeFenceMarker(line: string): CodeFenceMarker | null {
-	const match = line.match(/^ {0,3}(`{3,}|~{3,})/u);
-	if (match === null) {
-		return null;
-	}
-	return {
-		char: match[1].charAt(0) as "`" | "~",
-		length: match[1].length,
-	};
-}
-
-function isClosingCodeFence(opening: CodeFenceMarker, candidate: CodeFenceMarker): boolean {
-	return opening.char === candidate.char && candidate.length >= opening.length;
-}
-
 function maskProtectedMarkdown(content: string): string {
 	const lines = splitMarkdownLines(content);
-	let fence: CodeFenceMarker | null = null;
+	let fence: string | null = null;
 	let htmlCommentOpen = false;
 	return lines.map((line) => {
-		const marker = getCodeFenceMarker(line);
-		if (marker !== null) {
-			if (fence === null) {
-				fence = marker;
-			} else if (isClosingCodeFence(fence, marker)) {
-				fence = null;
-			}
-			return " ".repeat(line.length);
-		}
-		if (fence !== null) {
-			return " ".repeat(line.length);
-		}
+		const wasFenced = fence !== null;
+		fence = advanceMarkdownFence(line, fence);
+		if (wasFenced || fence !== null) return " ".repeat(line.length);
 		const chars = [...line];
 		for (let index = 0; index < chars.length; index += 1) {
 			if (!htmlCommentOpen && line.startsWith("<!--", index)) {

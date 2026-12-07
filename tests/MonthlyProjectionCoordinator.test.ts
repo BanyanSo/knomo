@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
+import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { TFile } from "obsidian";
 
 import {
@@ -8,19 +9,86 @@ import {
 	MonthlyProjectionCoordinator,
 } from "../src/services/MonthlyProjectionCoordinator";
 import { MonthlyProjectionInputBuilder } from "../src/services/MonthlyProjectionInputBuilder";
-import { CATALOG_LAST_FULL_AUDIT_META_KEY, CatalogIndexCoordinator } from "../src/services/CatalogIndexCoordinator";
-import { DailyInventoryIndex } from "../src/services/DailyInventoryIndex";
+import { CATALOG_CHECKPOINT_META_KEY, CATALOG_LAST_FULL_AUDIT_META_KEY, CatalogIndexCoordinator } from "../src/services/CatalogIndexCoordinator";
+import { canonicalJson } from "../src/services/CanonicalJson";
+import { buildDailyInventoryScopeKey, DailyInventoryIndex } from "../src/services/DailyInventoryIndex";
 import type { MonthlyProjectionSettings } from "../src/services/MonthlyProjection";
-import { DiaryMemoParser } from "../src/services/DiaryMemoParser";
-import { InMemoryMemoCatalogStore } from "../src/services/MemoCatalogStore";
+import { CATALOG_PARSER_VERSION, DiaryMemoParser } from "../src/services/DiaryMemoParser";
+import { IndexedDbMemoCatalogStore } from "../src/services/IndexedDbMemoCatalogStore";
+import { InMemoryMemoCatalogStore, type MemoCatalogStore } from "../src/services/MemoCatalogStore";
 import { SelfWriteTracker } from "../src/services/SelfWriteTracker";
 import { LowPriorityWorkQueue } from "../src/services/LowPriorityWorkQueue";
 import type { LowPriorityWorkRunner } from "../src/services/LowPriorityWorkQueue";
 import { InMemoryVault } from "./helpers/InMemoryVault";
-import { MONTHLY_OUTPUT_RULE_VERSION } from "../src/services/MonthlyProjection";
-import { MemoCatalogService } from "../src/services/MemoCatalogService";
+import { buildMonthlyProjection, MONTHLY_OUTPUT_RULE_VERSION } from "../src/services/MonthlyProjection";
+import { buildCatalogPartition, MemoCatalogService } from "../src/services/MemoCatalogService";
+import type { CatalogCheckpoint } from "../src/types/catalog";
+import { hashText } from "../src/utils/hash";
 
 const MONTHLY_PATH = "Memos/2026-08.md";
+
+test("startup replaces version 19 fence observations and the historical Monthly without editing the Daily", async () => {
+	const logicalDate = "2026-07-01", period = "2026-07", sourcePath = `Daily/${logicalDate}.md`;
+	const source = ["```text", "```ts", "## Memos", "- 09:00 example", "```", "## Memos", "- 10:00 real", ""].join("\r\n");
+	const bytes = Buffer.from(source);
+	const sourceRevision = createHash("sha256").update(bytes).digest("hex");
+	const parserVersion = 19;
+	const store = new IndexedDbMemoCatalogStore("fence-upgrade", { factory: new IDBFactory(), keyRange: IDBKeyRange });
+	const dailyInventory = new DailyInventoryIndex();
+	const f = createFixture({ [sourcePath]: source }, () => true, { dailyInventory, checkpointStore: store });
+	const dailyFile = f.replica.app.vault.getAbstractFileByPath(sourcePath);
+	assert.ok(dailyFile instanceof TFile);
+	const { mtime, size } = dailyFile.stat;
+	const dailyScopeKey = buildDailyInventoryScopeKey({ folder: "Daily", format: "YYYY-MM-DD" });
+	const settingsFingerprint = hashText(JSON.stringify({ scope: dailyScopeKey, parserVersion }));
+	// 旧解析只收录示例。保留它在原始 Daily 中的行号及源摘要。
+	const { observations } = new DiaryMemoParser().parseRevision({ sourcePath, logicalDate, sourceRevision,
+		content: "\n\n## Memos\n- 09:00 example" });
+	const archive = await buildMonthlyProjection({ period, settings: f.settings, observations });
+	await f.replica.app.vault.create(archive.path, archive.content);
+	const legacyDigest = createHash("sha256").update(canonicalJson({
+		outputRuleVersion: MONTHLY_OUTPUT_RULE_VERSION, parserVersion, period,
+		daily: { scope: dailyScopeKey, files: [{ sourcePath, logicalDate, sourceRevision }] },
+		monthly: f.settings, targetPath: archive.path,
+	})).digest("hex");
+	const stamp = Date.now();
+	try {
+		await store.replaceFilePartition(buildCatalogPartition({ inventory: { sourcePath, logicalDate, mtime, size },
+			sourceRevision, observations, parserVersion, settingsFingerprint, auditedAt: stamp }));
+		await store.setMeta<CatalogCheckpoint>(CATALOG_CHECKPOINT_META_KEY, {
+			settingsFingerprint, parserVersion, pendingPaths: [], fullAudit: false,
+			completedFileCount: 1, totalFileCount: 1, startedAt: stamp, updatedAt: stamp,
+		});
+		await store.setMeta(CATALOG_LAST_FULL_AUDIT_META_KEY, stamp);
+		await store.setMeta(MONTHLY_PROJECTION_CHECKPOINT_META_KEY, {
+			dailyScopeKey, renderFingerprint: JSON.stringify({ outputRuleVersion: MONTHLY_OUTPUT_RULE_VERSION, settings: f.settings }),
+			discoveryPending: false, pending: [], metadata: { [period]: { sourceDigest: legacyDigest, outputHash: archive.outputHash } },
+		});
+		assert.deepEqual((await store.query({ limit: 10 })).items.map(item => item.content), ["example"]);
+		store.close();
+
+		const { catalog, stop } = startCatalogForMonthly(f, store, dailyInventory);
+		try {
+			await catalog.initialize();
+			await catalog.waitForIdle();
+			assert.equal((await store.getCoverage()).kind, "complete");
+			assert.deepEqual((await store.query({ limit: 10 })).items.map(item => item.content), ["real"]);
+			assert.equal((await store.count({ text: "example" })).count, 0);
+			assert.equal((await store.count({ text: "real" })).count, 1);
+			const partition = await store.getFile(sourcePath);
+			assert.ok(partition && partition.parserVersion === CATALOG_PARSER_VERSION && partition.parserVersion > parserVersion);
+			assert.equal(partition.sourceRevision, sourceRevision);
+
+			await f.coordinator.initialize();
+			assert.equal((await f.coordinator.run(true)).failed, 0);
+			const output = f.replica.read(archive.path)!;
+			assert.match(output, /^- 10:00 real$/mu);
+			assert.doesNotMatch(output, /example/u);
+			assert.deepEqual(Buffer.from(await f.replica.app.vault.readBinary(dailyFile)), bytes);
+			assert.deepEqual({ mtime: dailyFile.stat.mtime, size: dailyFile.stat.size }, { mtime, size });
+		} finally { stop(); }
+	} finally { store.close(); }
+});
 
 for (const clearedCatalog of [false, true]) test(`输出规则升级独立调度历史月份，Catalog 清空保留 checkpoint：${clearedCatalog}`, async () => {
 	const store = new InMemoryMemoCatalogStore();
@@ -1806,7 +1874,7 @@ function createFixture(
 		sliceBudgetMs?: number;
 		yieldControl?: () => Promise<void>;
 		workQueue?: LowPriorityWorkRunner;
-		checkpointStore?: InMemoryMemoCatalogStore;
+		checkpointStore?: MemoCatalogStore;
 		listCatalogPeriods?: () => Promise<string[]>;
 		dailyInventory?: DailyInventoryIndex;
 		now?: () => number;
@@ -1851,7 +1919,7 @@ function createFixture(
 	return { replica, inputBuilder, coordinator, settings };
 }
 
-function startCatalogForMonthly(f: ReturnType<typeof createFixture>, store: InMemoryMemoCatalogStore, dailyInventory: DailyInventoryIndex) {
+function startCatalogForMonthly(f: ReturnType<typeof createFixture>, store: MemoCatalogStore, dailyInventory: DailyInventoryIndex) {
 	const app = {
 		...f.replica.app,
 		vault: { ...f.replica.app.vault, on: () => ({}) },

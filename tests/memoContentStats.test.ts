@@ -61,6 +61,13 @@ test("ignores the internal trailing block reference for referenced memos", () =>
 	});
 });
 
+test("counts text around fences with invalid opening info and nonblank closing suffixes", () => {
+	const content = ["``` `", "first 1", "~~~text", "~~~\u00a0", "example 范例 9", "~~~~ \t", "last 2"].join("\r\n");
+	assert.deepEqual(getMemoContentStats(makeSource(content)), {
+		chineseCharacterCount: 0, englishWordCount: 2, numberCount: 2, wordCount: 4,
+	});
+});
+
 test("ignores punctuation, whitespace, and emoji", () => {
 	assert.equal(getMemoContentStats(makeSource("，。！？；：、,.!? 😄\n\t")).wordCount, 0);
 });

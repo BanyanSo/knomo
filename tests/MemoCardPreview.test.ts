@@ -122,6 +122,16 @@ test("skips fenced code blocks, inline code, and incomplete image syntax", () =>
 	assert.deepEqual(preview.images.map((image) => image.path), ["real.png"]);
 });
 
+test("preview extracts images outside valid fences without shifting CRLF source offsets", () => {
+	const firstImage = "![[first.png]]", lastImage = "![last](last.png)";
+	const content = ["```lang`info", `keep ${firstImage}`, "   ~~~text", "   ~~~\u00a0", "![example](example.png)",
+		" ~~~~ \t", `正文 ${lastImage}`].join("\r\n");
+	const preview = parseMemoCardPreviewLite(content);
+	assert.deepEqual(preview.imageRefs.map(image => image.path), ["first.png", "last.png"]);
+	assert.deepEqual(preview.imageRefs.map(image => content.slice(image.start, image.end)), [firstImage, lastImage]);
+	assert.equal(preview.text, content.replace(firstImage, "").replace(lastImage, ""));
+});
+
 test("rejects unsupported url schemes without using them as image src", () => {
 	const app = createAppStub([]);
 	const preview = parseMemoCardPreview(

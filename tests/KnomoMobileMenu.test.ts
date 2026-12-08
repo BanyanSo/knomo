@@ -63,7 +63,7 @@ interface MenuView {
 	viewStateController: KnomoViewStateController;
 	setTitleMode(mode: TitleMode): void;
 	getTitleState(): ViewTitleState;
-	toggleCardMenu(id: string | null): void;
+	toggleCardMenu(id: string | null, keyboard?: boolean, source?: HTMLElement): void;
 	toggleScopeMenu(): void;
 	openFavoriteSortMenu(trigger: HTMLButtonElement, mobileSearch: boolean): void;
 	registerMobileMenuTriggerEvents(): void;
@@ -594,7 +594,7 @@ test("desktop Card and Scope keep their existing popovers and never instantiate 
 	try {
 		h.view.currentLayout = "desktop-wide";
 		Object.assign(h.view, { positionOpenCardMenu: () => undefined });
-		h.view.toggleCardMenu(h.originalMemo.id);
+		h.view.toggleCardMenu(h.originalMemo.id, false, h.f.card.querySelector<HTMLElement>(".knomo-card-menu")!);
 		assert.equal(h.f.card.classList.contains("is-menu-open"), true);
 		h.view.toggleScopeMenu();
 		assert.equal(h.f.popup.activeMenuMemoId, null);
@@ -621,7 +621,7 @@ test("桌面仅同步打开的灯标菜单；手机原生菜单保留打开时�
 		});
 		h.view.currentLayout = "desktop-wide";
 		h.view.syncCardMenuState(); assert.equal(memoLookups, 0);
-		h.view.toggleCardMenu(h.originalMemo.id);
+		h.view.toggleCardMenu(h.originalMemo.id, false, h.f.card.querySelector<HTMLElement>(".knomo-card-menu")!);
 		const button = h.f.card.querySelector("[data-memo-action='remove-beacon']")!;
 		assert.equal(button.getAttribute("data-beacon-selection"), "8");
 		currentSelection = 9;

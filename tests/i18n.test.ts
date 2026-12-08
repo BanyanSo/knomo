@@ -1,6 +1,30 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { ensureObsidianStub } from "./helpers/obsidianStub";
+
+test("i18n check accepts reordered placeholders and reports missing or renamed ones", t => {
+	const fixture = mkdtempSync(join(tmpdir(), "knomo-i18n-"));
+	t.after(() => rmSync(fixture, { recursive: true, force: true }));
+	const locales = join(fixture, "src", "i18n");
+	mkdirSync(locales, { recursive: true });
+	writeFileSync(join(locales, "zh-CN.ts"), `export const zhCN = {
+		"range": "从 {{from}} 到 {{to}}",
+		"shared": "{{label}}",
+	} as const;`);
+	const english = 'export const en = { "range": "{{to}} ({{from}} to {{to}})", "shared": zhCN["shared"] };';
+	const runCheck = () => spawnSync(process.execPath, [resolve("scripts/check-i18n.mjs")], { cwd: fixture, encoding: "utf8" });
+	writeFileSync(join(locales, "en.ts"), english);
+	const matching = runCheck();
+	assert.equal(matching.status, 0, matching.stderr);
+	writeFileSync(join(locales, "en.ts"), english.replace(' ({{from}} to {{to}})', ' ({{start}})'));
+	const mismatch = runCheck();
+	assert.equal(mismatch.status, 1, mismatch.stderr);
+	assert.match(mismatch.stderr, /Mismatched placeholders for range \(from, to in zh-CN, start, to in en\)/u);
+});
 
 test("normalizes Knomo locale to zh-CN or en", async () => {
 	const { normalizeKnomoLocale } = await loadLocaleModule();

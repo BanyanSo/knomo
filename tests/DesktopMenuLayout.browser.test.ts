@@ -8,6 +8,7 @@ import { createCardMemo } from "./helpers/memoCardFixture";
 
 test("桌面菜单在宽窄面板、中英文、明暗主题、宿主字号覆盖与 Knomo Token 放大下显示图标并限制裁切", { skip: !process.env.KNOMO_LAYOUT_PLAYWRIGHT }, async () => {
 	const f = await createMobilePopupFixture();
+	f.mountDesktopMenu();
 	// 当前菜单仅在有直接引用者时显示关联入口，布局矩阵显式构造完整菜单。
 	assert.equal(f.card.querySelector('[data-memo-action="relations"]'), null);
 	const { syncMemoCardRelationsAction } = await import("../src/ui/KnomoCard");

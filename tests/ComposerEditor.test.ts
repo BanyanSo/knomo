@@ -1919,7 +1919,7 @@ test("Tag Suggest reuses calculations for unchanged candidates and query, includ
 		toggleClass(this: HTMLElement, name: string, enabled: boolean) { this.classList.toggle(name, enabled); },
 	});
 	let reads = 0;
-	const tags = new Proxy(["alpha", "beta"], { get(target, key, receiver) {
+	const tags = new Proxy(["alpha", "beta", "gamma"], { get(target, key, receiver) {
 		if (typeof key === "string" && /^\d+$/.test(key)) reads++;
 		return Reflect.get(target, key, receiver);
 	} });
@@ -1933,6 +1933,16 @@ test("Tag Suggest reuses calculations for unchanged candidates and query, includ
 			editor.reset(`#${query}`); editor.view.focus(); suggest.open();
 			const baseline = reads;
 			const popup = win.document.querySelector(".suggestion-container");
+			if (query === "") {
+				const options = popup!.querySelectorAll('[role="option"]');
+				const changes = new win.MutationObserver(() => {});
+				changes.observe(popup!, { subtree: true, attributes: true, attributeFilter: ["aria-selected"] });
+				editor.input.dispatchEvent(new win.KeyboardEvent("keydown", { key: "End" }));
+				assert.deepEqual(changes.takeRecords().map(record => record.target), [options[0], options[2]]);
+				changes.disconnect();
+				assert.equal(popup!.querySelector('[aria-selected="true"]'), options[2]);
+				assert.equal(editor.input.getAttribute("aria-activedescendant"), options[2].id);
+			}
 			for (let i = 0; i < 10; i++) {
 				suggest.refresh();
 				editor.input.dispatchEvent(new win.KeyboardEvent("keyup", { key: "ArrowLeft" }));
@@ -1942,7 +1952,7 @@ test("Tag Suggest reuses calculations for unchanged candidates and query, includ
 			snapshot.revision++;
 			suggest.refresh();
 			assert.equal(reads, baseline, "无关索引发布不重复过滤候选");
-			snapshot.suggestions = new Proxy(["alpha", "beta"], { get(target, key, receiver) {
+			snapshot.suggestions = new Proxy(["alpha", "beta", "gamma"], { get(target, key, receiver) {
 				if (typeof key === "string" && /^\d+$/.test(key)) reads++;
 				return Reflect.get(target, key, receiver);
 			} });

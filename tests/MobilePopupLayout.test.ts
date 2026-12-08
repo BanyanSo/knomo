@@ -8,6 +8,7 @@ import { createMobilePopupFixture } from "./helpers/mobilePopupFixture";
 // 宿主 Menu 的实际呈现需在 Obsidian 验收；这里验证 Knomo 的命中区、层级和桌面样式。
 test("mobile touch targets and confirm layering work across themes, host font overrides, Knomo Token scales and orientations; desktop popovers share the menu width", { skip: !process.env.KNOMO_LAYOUT_PLAYWRIGHT }, async () => {
 	const editFixture = await createMobilePopupFixture("cancel-edit");
+	editFixture.mountDesktopMenu();
 	const editingHtml = editFixture.layer.innerHTML, cardHtml = editFixture.card.outerHTML, scopeHtml = editFixture.scopeMenu.outerHTML;
 	editFixture.close();
 	const referenceFixture = await createMobilePopupFixture("clear-reference");

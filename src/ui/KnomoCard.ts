@@ -109,32 +109,10 @@ export function renderKnomoMemoCard<TMemo extends MemoRecord>(container: HTMLEle
 		menu.disabled = !cardMenuReady;
 		setIcon(menu, "more-horizontal");
 
-		if (cardMenuReady) {
-			const actions = head.createDiv({
-				cls: "knomo-card-actions",
-				attr: { role: "menu" },
+		if (cardMenuReady && options.activeMenuMemoId === memo.id) {
+			renderMemoCardMenu(head, memo, {
+				randomCard: options.randomCard, beaconSelection: options.beacon?.selection, favorite: options.favorite,
 			});
-			let previousSection: string | null = null;
-			for (const action of getMemoCardActions(memo, options.randomCard, false, options.beacon !== undefined, options.favorite)) {
-				const section = getMemoCardActionSection(action.action);
-				if (previousSection !== null && previousSection !== section) {
-					renderCardMenuSeparator(actions, section);
-				}
-				previousSection = section;
-				const button = renderCardAction(
-					actions,
-					memo.id,
-					action.action,
-					getMemoActionLabel(action.action),
-					action.className,
-				);
-				if (action.action === "star" || action.action === "unstar") syncFavoriteButton(button, options.favorite!);
-				if (action.action === "remove-beacon") button.setAttr("data-beacon-selection", String(options.beacon!.selection));
-			}
-			renderCardMenuSeparator(actions, "knomo-card-info");
-			const wordCount = actions.createDiv({ cls: "knomo-card-word-count" });
-			setIcon(wordCount.createSpan({ cls: "knomo-menu-icon", attr: { "aria-hidden": "true" } }), MEMO_WORD_COUNT_ICON);
-			wordCount.createSpan({ cls: "knomo-menu-label", text: t("card.wordCount", { count: getMemoContentStats(memo).wordCount }) });
 		}
 	}
 
@@ -155,6 +133,26 @@ export function renderKnomoMemoCard<TMemo extends MemoRecord>(container: HTMLEle
 	syncMemoCardFavorite(card, options.favorite);
 	if (options.beacon?.top) card.createSpan({ cls: "knomo-visually-hidden", text: t("beacon.name") });
 	return card;
+}
+
+export function renderMemoCardMenu(head: HTMLElement, memo: MemoRecord, options: {
+	randomCard: boolean; hasReferrers?: boolean; beaconSelection?: number; favorite?: FavoriteCardState;
+}): void {
+	const { randomCard, hasReferrers, beaconSelection, favorite } = options;
+	const menu = head.createDiv({ cls: "knomo-card-actions", attr: { role: "menu" } });
+	let previousSection: string | null = null;
+	for (const { action, className } of getMemoCardActions(memo, randomCard, hasReferrers, beaconSelection !== undefined, favorite)) {
+		const section = getMemoCardActionSection(action);
+		if (previousSection !== null && previousSection !== section) renderCardMenuSeparator(menu, section);
+		previousSection = section;
+		const button = renderCardAction(menu, memo.id, action, getMemoActionLabel(action), className);
+		if (favorite && (action === "star" || action === "unstar")) syncFavoriteButton(button, favorite);
+		if (action === "remove-beacon") button.setAttr("data-beacon-selection", String(beaconSelection));
+	}
+	renderCardMenuSeparator(menu, "knomo-card-info");
+	const wordCount = menu.createDiv({ cls: "knomo-card-word-count" });
+	setIcon(wordCount.createSpan({ cls: "knomo-menu-icon", attr: { "aria-hidden": "true" } }), MEMO_WORD_COUNT_ICON);
+	wordCount.createSpan({ cls: "knomo-menu-label", text: t("card.wordCount", { count: getMemoContentStats(memo).wordCount }) });
 }
 
 export function syncMemoCardFavoriteTime(card: HTMLElement, memo: MemoRecord, time: FavoriteTimePresentation): void {

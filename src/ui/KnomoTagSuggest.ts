@@ -243,17 +243,20 @@ export class KnomoTagSuggest {
 		return true;
 	}
 	private setSelectedIndex(index: number, scroll: boolean): void {
-		if (!this.listEl) return;
-		this.selectedIndex = index;
-		Array.from(this.listEl.children).forEach((child, childIndex) => {
-			child.classList.toggle("is-selected", childIndex === index);
-			child.setAttribute("aria-selected", String(childIndex === index));
-		});
-		this.inputEl.setAttribute("aria-activedescendant", `${this.popoverId}-${index}`);
-		if (scroll) {
-			const item = this.listEl.children[index] as HTMLElement | undefined;
-			if (item) scrollSuggestionIntoView(this.listEl, item);
+		const list = this.listEl;
+		if (!list) return;
+		const item = list.children[index] as HTMLElement | undefined;
+		if (!item) return;
+		if (index !== this.selectedIndex) {
+			const previous = list.children[this.selectedIndex];
+			previous.classList.remove("is-selected");
+			previous.setAttribute("aria-selected", "false");
+			item.classList.add("is-selected");
+			item.setAttribute("aria-selected", "true");
+			this.selectedIndex = index;
+			this.inputEl.setAttribute("aria-activedescendant", item.id);
 		}
+		if (scroll) scrollSuggestionIntoView(list, item);
 	}
 	private getSuggestions(): TagSuggestion[] {
 		const range = getTagQueryAtCursor(this.inputEl.value, this.inputEl.selectionStart);

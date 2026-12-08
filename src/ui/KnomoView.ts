@@ -105,7 +105,7 @@ import { getCatalogReadStatusHeaders, hasCatalogReadBlocker } from "./CatalogRea
 import { DelayedLoadingIndicator } from "./DelayedLoadingIndicator";
 import { DateChangeWatcher } from "./DateChangeWatcher";
 import { DesktopSidebarStateController } from "./DesktopSidebarStateController";
-import { getMemoActionLabel, renderKnomoMemoCard, renderKnomoTrashMemoCard } from "./KnomoCard";
+import { getMemoActionLabel, renderKnomoMemoCard, renderKnomoTrashMemoCard, renderMemoCardMenu } from "./KnomoCard";
 import { MemoRelationCards } from "./MemoRelationCards";
 import { MemoRelationsPage } from "./MemoRelationsPage";
 import type { ObservationHandle } from "../types/catalog";
@@ -4654,7 +4654,7 @@ export class KnomoView extends ItemView {
 		root.toggleClass("is-record-stats", this.activeNav === "record-stats");
 		root.toggleClass("is-time-buoy", this.activeNav === "time-buoy");
 		root.toggleClass("is-shuffle-day", this.activeNav === "shuffleDay");
-		root.setCssProps({ "--knomo-sidebar-width": `${sidebarState.width}px` });
+		this.syncSidebarWidth(sidebarState.width);
 		if (this.currentLayout !== "mobile") this.desktopDrawerFocus.sync(root, this.currentLayout === "desktop-narrow", this.mobileDrawerOpen, sidebarState.collapsed);
 		this.syncTooltipState(root);
 		this.syncManualRefreshButtonState();
@@ -4666,9 +4666,6 @@ export class KnomoView extends ItemView {
 		this.syncSearchControls();
 		this.mobileComposerController.syncViewportTracking();
 		this.mobileComposerController.syncLayer();
-		if (this.sidebarResizerEl !== null) {
-			this.sidebarResizerEl.setAttr("aria-valuenow", String(sidebarState.width));
-		}
 		this.rootEl?.findAll("[aria-expanded]").forEach((element) => {
 			if (element.getAttr("data-action") === "toggle-scope-menu") {
 				element.setAttr("aria-expanded", this.scopeMenuOpen ? "true" : "false");
@@ -6634,7 +6631,7 @@ export class KnomoView extends ItemView {
 			beacon: this.isCurrentBeacon(memo) ? { selection: this.beaconService!.getSnapshot().selection, top: surface === "card-flow" && this.isTopBeacon(memo) } : undefined,
 			timePresentation: surface === "card-flow" && this.isDefaultListState() && !this.isTopBeacon(memo)
 				? getRecentMemoPresentation(memo, this.recentTimeFlowContext).time : { mode: "full" },
-			activeMenuMemoId: this.activeMenuMemoId,
+			activeMenuMemoId: this.currentLayout === "mobile" ? null : this.activeMenuMemoId,
 			formatDisplayTime: formatMemoDisplayTime,
 			getMarkdownPriority: getMarkdownRenderPriority,
 			getMemoCardPreview: (memoRecord) => this.getMemoCardPreview(memoRecord),
@@ -7242,16 +7239,26 @@ export class KnomoView extends ItemView {
 			this.closeCardMenu();
 			return;
 		}
+		const trigger = sourceEl?.closest<HTMLButtonElement>(".knomo-card-menu");
+		const card = trigger?.closest<HTMLElement>(".knomo-card");
+		const head = trigger?.closest<HTMLElement>(".knomo-card-head");
+		if (!memoId || !trigger?.isConnected || trigger.disabled || trigger.getAttr("aria-disabled") === "true" || !head
+			|| !card || card.getAttr("data-memo-id") !== memoId || card.closest("[inert], [data-knomo-readonly-transition]")) return;
+		const surface = this.getMemoSurface(card);
+		const memo = this.findMemoById(memoId, surface);
+		if (!memo || !isMemoCardMenuReady(memo)) return;
+		const favorite = this.getMemoFavoriteState(memo);
+		const beaconSelection = this.isCurrentBeacon(memo) ? this.beaconService!.getSnapshot().selection : undefined;
+		head.querySelector(".knomo-card-actions")?.remove();
+		renderMemoCardMenu(head, memo, {
+			randomCard: surface === "card-flow" && this.activeNav === "random" && !this.randomDayOpen,
+			hasReferrers: card.hasAttribute("data-has-referrers"), beaconSelection, favorite,
+		});
 		this.desktopSearchOpen = false;
 		this.compactSearchOpen = false;
 		this.scopeMenuOpen = false;
 		this.activeMenuMemoId = memoId;
-		const card = sourceEl?.closest<HTMLElement>(".knomo-card");
-		if (memoId && card && this.favoriteService) {
-			const memo = this.findMemoById(memoId, this.getMemoSurface(card));
-			const state = memo && this.getMemoFavoriteState(memo);
-			if (memo && state) this.desktopFavoriteSelection = { card, memo, state };
-		}
+		if (favorite) this.desktopFavoriteSelection = { card, memo, state: favorite };
 		this.syncRootState();
 		this.syncCardMenuState();
 	}
@@ -9592,12 +9599,15 @@ export class KnomoView extends ItemView {
 			if (container === null) continue;
 			for (const card of container.findAll(".knomo-card")) {
 				const isOpen = this.activeMenuMemoId !== null && card.getAttr("data-memo-id") === this.activeMenuMemoId;
-				card.toggleClass("is-menu-open", isOpen && this.currentLayout !== "mobile");
-				if (isOpen && this.currentLayout !== "mobile") {
+				const menu = isOpen || card.classList.contains("is-menu-open") ? card.find(".knomo-card-actions") : null;
+				const desktopMenuOpen = isOpen && this.currentLayout !== "mobile" && menu !== null;
+				if (!desktopMenuOpen) menu?.remove();
+				card.toggleClass("is-menu-open", desktopMenuOpen);
+				if (desktopMenuOpen) {
 					this.syncOpenCardBeaconAction(card);
 					this.positionOpenCardMenu(card);
 				}
-				card.find(".knomo-card-menu")?.setAttr("aria-expanded", String(isOpen));
+				card.find(".knomo-card-menu")?.setAttr("aria-expanded", String(this.currentLayout === "mobile" ? isOpen : desktopMenuOpen));
 			}
 		}
 	}
@@ -9837,7 +9847,12 @@ export class KnomoView extends ItemView {
 		if (!this.desktopSidebarStateController.resize(event.pointerId, event.clientX)) {
 			return;
 		}
-		this.syncRootState();
+		this.syncSidebarWidth(this.desktopSidebarStateController.getSnapshot().width);
+	}
+
+	private syncSidebarWidth(width: number): void {
+		this.rootEl?.setCssProps({ "--knomo-sidebar-width": `${width}px` });
+		this.sidebarResizerEl?.setAttr("aria-valuenow", String(width));
 	}
 
 	private finishSidebarResize(): void {
@@ -9856,6 +9871,7 @@ export class KnomoView extends ItemView {
 			this.sidebarResizerEl.releasePointerCapture(event.pointerId);
 		}
 		this.rootEl?.toggleClass("is-resizing-sidebar", false);
+		this.syncRootState();
 		void this.persistSidebarPreferences();
 	}
 

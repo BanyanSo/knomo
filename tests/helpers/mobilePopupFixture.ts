@@ -45,7 +45,7 @@ export async function createMobilePopupFixture(action: MobilePopupAction = "save
 	const { KnomoView } = await import("../../src/ui/KnomoView");
 	const { renderComposerReferencePreview } = await import("../../src/ui/KnomoComposer");
 	const { renderKnomoScopePopover } = await import("../../src/ui/KnomoHeaderSearch");
-	const { renderKnomoMemoCard } = await import("../../src/ui/KnomoCard");
+	const { renderKnomoMemoCard, renderMemoCardMenu } = await import("../../src/ui/KnomoCard");
 	const errors: Error[] = [];
 	const virtualConsole = new VirtualConsole();
 	virtualConsole.on("jsdomError", error => errors.push(error));
@@ -155,6 +155,7 @@ export async function createMobilePopupFixture(action: MobilePopupAction = "save
 	const dailyButton = card.querySelector<HTMLButtonElement>("[data-memo-time-open='daily']")!;
 	return {
 		win, root, layer, view, popup, calls, button, dailyButton, scopeMenu, card,
+		mountDesktopMenu: () => renderMemoCardMenu(card.querySelector<HTMLElement>(".knomo-card-head")!, memo(), { randomCard: false }),
 		snapshot: () => ({ calls: [...calls], text: view.inputEl.value, editing: view.editingMemo?.id ?? null, reference: view.quoteReferenceText, composerOpen: view.composerOpen }),
 		openPopup(kind: MobilePopupKind) {
 			popup.scopeMenuOpen = kind === "scope";

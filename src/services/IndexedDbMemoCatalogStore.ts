@@ -674,7 +674,8 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 							};
 						} else {
 							const range = buildPostingRange(keyRange, request, selection);
-							const cursorRequest = transaction.objectStore(POSTINGS_STORE).index(BY_LOOKUP).openCursor(range, "prev");
+							// Posting 主键就是 observationKey，无需读取 posting 值。
+							const cursorRequest = transaction.objectStore(POSTINGS_STORE).index(BY_LOOKUP).openKeyCursor(range, "prev");
 							cursorRequest.onsuccess = () => {
 								if (signal.aborted) return;
 								const cursor = cursorRequest.result;
@@ -682,8 +683,7 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 									return;
 								}
 								cursorReads += 1;
-								const posting = cursor.value as CatalogPostingRecord;
-								const observationRequest = observations.get(posting.observationKey);
+								const observationRequest = observations.get(cursor.primaryKey);
 								observationRequest.onsuccess = () => {
 									if (signal.aborted) return;
 									const observation = observationRequest.result as CatalogObservation | undefined;
@@ -746,139 +746,143 @@ export class IndexedDbMemoCatalogStore implements MemoCatalogStore {
 		});
 	}
 
-	async count(request: CatalogQueryFilter, signal?: AbortSignal): Promise<CatalogQueryCountResult> {
+	count(request: CatalogQueryFilter, signal?: AbortSignal): Promise<CatalogQueryCountResult> {
+		return this.withQuerySignal(signal, querySignal => this.readCount(request, querySignal));
+	}
+
+	private async readCount(request: CatalogQueryFilter, signal: AbortSignal): Promise<CatalogQueryCountResult> {
 		request = { ...narrowCatalogQuery(request), text: undefined, textTerms: getCatalogTextTerms(request) };
-		signal?.throwIfAborted();
 		await this.openForOperation();
-		signal?.throwIfAborted();
+		signal.throwIfAborted();
 		const database = this.getDatabase();
 		const keyRange = this.getKeyRange();
-		return new Promise<CatalogQueryCountResult>((resolve, reject) => {
-			const transaction = this.beginTransaction([OBSERVATIONS_STORE, POSTINGS_STORE, META_STORE], "readonly", database);
-			const abort = () => {
-				try { transaction.abort(); }
-				catch { cleanup(); reject(createCatalogCountAbortError(signal)); }
-			};
-			const cleanup = () => signal?.removeEventListener("abort", abort);
-			signal?.addEventListener("abort", abort, { once: true });
-			const observations = transaction.objectStore(OBSERVATIONS_STORE);
-			const metadata = transaction.objectStore(META_STORE);
-			const revisionRequest = metadata.get(CATALOG_REVISION_META);
-			const coverageRequest = metadata.get(COVERAGE_META);
-			const matches = createCatalogQueryMatcher(request);
-			let count = 0;
-			let catalogRevision = 0;
-			let coverage: CatalogCoverage = { ...DEFAULT_CATALOG_COVERAGE };
-			let started = false;
+		const transaction = this.beginTransaction([OBSERVATIONS_STORE, POSTINGS_STORE, META_STORE], "readonly", database);
+		const done = waitForTransaction(transaction, signal);
+		const observations = transaction.objectStore(OBSERVATIONS_STORE);
+		const metadata = transaction.objectStore(META_STORE);
+		const revisionRequest = metadata.get(CATALOG_REVISION_META);
+		const coverageRequest = metadata.get(COVERAGE_META);
+		const matches = createCatalogQueryMatcher(request);
+		let count = 0;
+		let catalogRevision = 0;
+		let coverage: CatalogCoverage = { ...DEFAULT_CATALOG_COVERAGE };
+		let started = false;
+		let setupError: Error | undefined;
+		const abortOnError = (error: unknown) => {
+			setupError = error instanceof Error ? error : new Error(String(error));
+			transaction.abort();
+		};
 
-			const startCursor = () => {
-				if (signal?.aborted || started || revisionRequest.readyState !== "done" || coverageRequest.readyState !== "done") {
-					return;
-				}
-				started = true;
-				catalogRevision = (revisionRequest.result as CatalogMetaRecord<number> | undefined)?.value ?? 0;
-				coverage = (coverageRequest.result as CatalogMetaRecord<CatalogCoverage> | undefined)?.value
-					?? { ...DEFAULT_CATALOG_COVERAGE };
-				if (request.matchNone) return;
-				if (request.observationKeys !== undefined) {
-					const keys = new Set(request.observationKeys);
-					if (keys.size <= CATALOG_OBSERVATION_READ_BATCH_LIMIT) {
-						for (const key of keys) {
-							const read = observations.get(key);
-							read.onsuccess = () => {
-								if (signal?.aborted) return;
-								const observation = read.result as CatalogObservation | undefined;
-								if (observation && matches(observation)) count++;
-							};
-						}
-						return;
-					}
-					const metadataOnly = canCountObservationRange({ ...request, observationKeys: undefined });
-					const selected = observations.index(BY_CREATED_AT).openKeyCursor(buildObservationCountRange(keyRange, request), "prev");
-					selected.onsuccess = () => {
-						if (signal?.aborted) return;
-						const cursor = selected.result;
-						if (cursor === null) return;
-						if (!keys.has(String(cursor.primaryKey))) { cursor.continue(); return; }
-						// 日期及目标集合已由索引键确认；普通被引用计数不读取正文。
-						if (metadataOnly) { count++; cursor.continue(); return; }
-						const read = observations.get(cursor.primaryKey);
+		const startCursor = () => {
+			if (signal.aborted || started || revisionRequest.readyState !== "done" || coverageRequest.readyState !== "done") {
+				return;
+			}
+			started = true;
+			catalogRevision = (revisionRequest.result as CatalogMetaRecord<number> | undefined)?.value ?? 0;
+			coverage = (coverageRequest.result as CatalogMetaRecord<CatalogCoverage> | undefined)?.value
+				?? { ...DEFAULT_CATALOG_COVERAGE };
+			if (request.matchNone) return;
+			if (request.observationKeys !== undefined) {
+				const keys = new Set(request.observationKeys);
+				if (keys.size <= CATALOG_OBSERVATION_READ_BATCH_LIMIT) {
+					for (const key of keys) {
+						const read = observations.get(key);
 						read.onsuccess = () => {
-							if (signal?.aborted) return;
+							if (signal.aborted) return;
 							const observation = read.result as CatalogObservation | undefined;
 							if (observation && matches(observation)) count++;
-							cursor.continue();
 						};
-					};
+					}
 					return;
 				}
-				const startSelectedCursor = (selection: CatalogIndexSelection | null) => {
-					if (signal?.aborted) return;
-					try {
-						if (selection === null) {
-							const range = buildObservationCountRange(keyRange, request);
-							const cursorRequest = observations.index(BY_CREATED_AT).openCursor(range, "prev");
-							cursorRequest.onsuccess = () => {
-								if (signal?.aborted) return;
-								const cursor = cursorRequest.result;
-								if (cursor === null) return;
-								const observation = cursor.value as CatalogObservation;
-								if (matches(observation)) count += 1;
+				const metadataOnly = canCountObservationRange({ ...request, observationKeys: undefined });
+				const selected = observations.index(BY_CREATED_AT).openKeyCursor(buildObservationCountRange(keyRange, request), "prev");
+				selected.onsuccess = () => {
+					if (signal.aborted) return;
+					const cursor = selected.result;
+					if (cursor === null) return;
+					if (!keys.has(String(cursor.primaryKey))) { cursor.continue(); return; }
+					// 日期及目标集合已由索引键确认；普通被引用计数不读取正文。
+					if (metadataOnly) { count++; cursor.continue(); return; }
+					const read = observations.get(cursor.primaryKey);
+					read.onsuccess = () => {
+						if (signal.aborted) return;
+						const observation = read.result as CatalogObservation | undefined;
+						if (observation && matches(observation)) count++;
+						cursor.continue();
+					};
+				};
+				return;
+			}
+			const startSelectedCursor = (selection: CatalogIndexSelection | null) => {
+				if (signal.aborted) return;
+				try {
+					if (selection === null) {
+						const range = buildObservationCountRange(keyRange, request);
+						const cursorRequest = observations.index(BY_CREATED_AT).openCursor(range, "prev");
+						cursorRequest.onsuccess = () => {
+							if (signal.aborted) return;
+							const cursor = cursorRequest.result;
+							if (cursor === null) return;
+							const observation = cursor.value as CatalogObservation;
+							if (matches(observation)) count += 1;
+							cursor.continue();
+						};
+					} else {
+						const range = buildPostingCountRange(keyRange, request, selection);
+					const cursorRequest = transaction.objectStore(POSTINGS_STORE).index(BY_LOOKUP).openKeyCursor(range, "prev");
+						cursorRequest.onsuccess = () => {
+							if (signal.aborted) return;
+							const cursor = cursorRequest.result;
+							if (cursor === null) return;
+						const observationRequest = observations.get(cursor.primaryKey);
+							observationRequest.onsuccess = () => {
+								if (signal.aborted) return;
+								const observation = observationRequest.result as CatalogObservation | undefined;
+								if (observation !== undefined && matches(observation)) {
+									count += 1;
+								}
 								cursor.continue();
 							};
-						} else {
-							const range = buildPostingCountRange(keyRange, request, selection);
-							const cursorRequest = transaction.objectStore(POSTINGS_STORE).index(BY_LOOKUP).openCursor(range, "prev");
-							cursorRequest.onsuccess = () => {
-								if (signal?.aborted) return;
-								const cursor = cursorRequest.result;
-								if (cursor === null) return;
-								const posting = cursor.value as CatalogPostingRecord;
-								const observationRequest = observations.get(posting.observationKey);
-								observationRequest.onsuccess = () => {
-									if (signal?.aborted) return;
-									const observation = observationRequest.result as CatalogObservation | undefined;
-									if (observation !== undefined && matches(observation)) {
-										count += 1;
-									}
-									cursor.continue();
-								};
-							};
-						}
-					} catch (error) {
-						transaction.abort();
-						reject(error instanceof Error ? error : new Error(String(error)));
+						};
 					}
-				};
-				try {
-					if (canCountObservationRange(request)) {
-						const countRequest = observations.index(BY_CREATED_AT).count(buildObservationCountRange(keyRange, request));
-						countRequest.onsuccess = () => { count = countRequest.result; };
-						return;
-					}
-					selectCatalogIndex(transaction.objectStore(POSTINGS_STORE).index(BY_LOOKUP), request,
-						selection => buildPostingCountRange(keyRange, request, selection), startSelectedCursor);
 				} catch (error) {
-					transaction.abort();
-					reject(error instanceof Error ? error : new Error(String(error)));
+					abortOnError(error);
 				}
 			};
+			try {
+				if (canCountObservationRange(request)) {
+					const countRequest = observations.index(BY_CREATED_AT).count(buildObservationCountRange(keyRange, request));
+					countRequest.onsuccess = () => { count = countRequest.result; };
+					return;
+				}
+				selectCatalogIndex(transaction.objectStore(POSTINGS_STORE).index(BY_LOOKUP), request,
+					selection => buildPostingCountRange(keyRange, request, selection), startSelectedCursor);
+			} catch (error) {
+				abortOnError(error);
+			}
+		};
 
-			revisionRequest.onsuccess = startCursor;
-			coverageRequest.onsuccess = startCursor;
-			transaction.oncomplete = () => {
-				cleanup();
-				resolve({ count, catalogRevision, coverage, lifecycle: this.getLifecycle() });
-			};
-			transaction.onerror = () => {
-				cleanup();
-				reject(transaction.error ?? new Error("Memo Catalog count failed."));
-			};
-			transaction.onabort = () => {
-				cleanup();
-				reject(signal?.aborted ? createCatalogCountAbortError(signal) : transaction.error ?? new Error("Memo Catalog count aborted."));
-			};
-		});
+		revisionRequest.onsuccess = startCursor;
+		coverageRequest.onsuccess = startCursor;
+		try {
+			await done;
+		} catch (error) {
+			if (signal.aborted) throw createCatalogCountAbortError(signal);
+			if (setupError !== undefined) throw setupError;
+			// 浏览器可能先中止事务，再通知连接关闭。用一次元数据读取确认当前连接。
+			const probe = this.beginTransaction(META_STORE, "readonly", database);
+			const check = probe.objectStore(META_STORE).get(CATALOG_REVISION_META);
+			await new Promise<void>(resolve => {
+				const finish = () => { signal.removeEventListener("abort", finish); resolve(); };
+				signal.addEventListener("abort", finish, { once: true });
+				check.onsuccess = finish;
+				check.onerror = finish;
+			});
+			if (signal.aborted) throw createCatalogCountAbortError(signal);
+			throw error;
+		}
+		return { count, catalogRevision, coverage, lifecycle: this.getLifecycle() };
 	}
 
 	async listDailyAggregates(fromDate?: string, toDate?: string): Promise<CatalogDailyAggregate[]> {

@@ -21,7 +21,7 @@ import type { CooperativeTaskRuntime } from "./CooperativeTask";
 import { assignObservationOccurrences } from "./ObservationOccurrences";
 import { collectRelationBlockAnchors, findMemoBlockAnchor } from "../utils/memoRelations";
 
-export const CATALOG_PARSER_VERSION = 20;
+export const CATALOG_PARSER_VERSION = 21;
 
 export interface DiaryMemoParseInput {
 	sourcePath: string;

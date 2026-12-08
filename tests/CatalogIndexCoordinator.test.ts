@@ -460,6 +460,56 @@ test("搜索旧缓存自动更新未编辑 Daily 的 token，内存和 IndexedDB
 	});
 });
 
+test("version 20 reference cache is rebuilt from an unchanged Daily", async () => {
+	await ensureObsidianStub();
+	const { CatalogIndexCoordinator, CATALOG_CHECKPOINT_META_KEY, CATALOG_LAST_FULL_AUDIT_META_KEY } = await import("../src/services/CatalogIndexCoordinator");
+	const { buildDailyInventoryScopeKey } = await import("../src/services/DailyInventoryIndex");
+	const { DiaryMemoParser, CATALOG_PARSER_VERSION } = await import("../src/services/DiaryMemoParser");
+	const { MemoCatalogService, buildCatalogPartition } = await import("../src/services/MemoCatalogService");
+	const { IndexedDbMemoCatalogStore } = await import("../src/services/IndexedDbMemoCatalogStore");
+	const { IDBFactory, IDBKeyRange } = await import("fake-indexeddb");
+	const { hashText } = await import("../src/utils/hash");
+	const logicalDate = "2026-08-09", sourcePath = `Journal/${logicalDate}.md`;
+	const content = "- 09:00     ```js\n      ```ts\n  \n  [[Real#^id]]\n";
+	const fixture = await createCoordinatorFixture([{ path: sourcePath, content, mtime: 10 }]);
+	const { mtime, size } = fixture.file(sourcePath)!.stat;
+	const store = new IndexedDbMemoCatalogStore("reference-upgrade", { factory: new IDBFactory(), keyRange: IDBKeyRange });
+	const config = { folder: "Journal", format: "YYYY-MM-DD" };
+	const parser = new DiaryMemoParser();
+	const parserVersion = 20;
+	const settingsFingerprint = hashText(JSON.stringify({ scope: buildDailyInventoryScopeKey(config), parserVersion }));
+	const { sourceRevision, observations } = await parser.parse({ sourcePath, logicalDate, bytes: Buffer.from(content) });
+	const cached = buildCatalogPartition({ inventory: { sourcePath, logicalDate, mtime, size }, sourceRevision, observations,
+		parserVersion, settingsFingerprint, auditedAt: 1_000 });
+	// 版本 20 漏掉引用，但源 revision、mtime 和大小仍然有效。
+	cached.observations[0].explicitReferenceTargets = [];
+	cached.aggregate.explicitReferenceTargets = [];
+	cached.aggregate.explicitReferenceCount = 0;
+	cached.aggregate.explicitReferenceMemoCount = 0;
+	try {
+		await store.replaceFilePartition(cached);
+		await store.setMeta(CATALOG_CHECKPOINT_META_KEY, {
+			settingsFingerprint, parserVersion, pendingPaths: [], fullAudit: false,
+			completedFileCount: 1, totalFileCount: 1, startedAt: 1_000, updatedAt: 1_000,
+		});
+		await store.setMeta(CATALOG_LAST_FULL_AUDIT_META_KEY, 1_000);
+		assert.equal((await store.count({ hasReference: true })).count, 0);
+		store.close();
+
+		const coordinator = new CatalogIndexCoordinator(fixture.app, new MemoCatalogService(store), parser, async () => config,
+			{ now: () => 2_000, fullAuditIntervalMs: 10_000 });
+		coordinator.start(fixture.owner);
+		await coordinator.initialize();
+		await coordinator.waitForIdle();
+		assert.equal(fixture.readCount(), 1);
+		const record = await store.getFile(sourcePath);
+		assert.equal(record?.parserVersion, CATALOG_PARSER_VERSION);
+		assert.equal(record?.sourceRevision, sourceRevision);
+		const { items } = await store.query({ hasReference: true, limit: 10 });
+		assert.deepEqual(items.map(item => item.explicitReferenceTargets), [["Real#^id"]]);
+	} finally { fixture.unload(); store.close(); }
+});
+
 test("历史关系锚点旧缓存自动刷新未编辑 Daily，重启后复用新分区", async () => {
 	await ensureObsidianStub();
 	const { CatalogIndexCoordinator, CATALOG_CHECKPOINT_META_KEY } = await import("../src/services/CatalogIndexCoordinator");

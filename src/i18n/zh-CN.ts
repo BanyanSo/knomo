@@ -34,6 +34,8 @@ export const zhCN = {
 	"beacon.removeFailed": "未能移出灯标，请重试。",
 	"beacon.saveDailyFirst": "请先保存日记，再从当前卡片重新设置灯标。",
 	"share.title": "分享图片",
+	"share.close": "关闭图片分享",
+	"share.templates": "图片模板",
 	"share.paper": "素页",
 	"share.reflection": "观照",
 	"share.daybook": "日序",

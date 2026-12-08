@@ -36,6 +36,8 @@ export const en: Record<TranslationKey, string> = {
 	"beacon.removeFailed": "Couldn't remove the Beacon. Try again.",
 	"beacon.saveDailyFirst": "Save the daily note, then set the Beacon from its current card.",
 	"share.title": "Share image",
+	"share.close": "Close image sharing",
+	"share.templates": "Image templates",
 	"share.paper": "Paper",
 	"share.reflection": "Reflection",
 	"share.daybook": "Daybook",

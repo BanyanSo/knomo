@@ -1737,14 +1737,30 @@ test("原文变化后保留恢复文字和旧句柄，仅显式重选目标沿�
 	const f = environment("valuable edit");
 	try {
 		const view = await draftSession(f.editor, f.win);
-		const { TFile } = await import("obsidian");
+		const { Notice, TFile } = await import("obsidian");
+		const { t } = await import("../src/i18n");
+		const notices = (Notice as unknown as { messages: string[] }).messages;
+		const initialNoticeCount = notices.length;
 		const memo = sessionMemo("old-revision"); view.editingMemo = memo;
 		const originalHandle = memo.catalog!.observationHandle;
 		view.app = { vault: { getAbstractFileByPath: () => new TFile(), read: async () => "changed source" } };
 		await view.validateRestoredDraft(view.captureLocalDraft());
 		assert.equal(view.restoredEditNeedsTarget, true);
 		assert.equal(memo.catalog!.observationHandle, originalHandle);
-		await view.saveInput(); assert.equal(f.editor.input.value, "valuable edit");
+		const feedback: Array<{ message: string; error: boolean }> = [];
+		Object.assign(view, {
+			currentLayout: "mobile", statusEl: { isConnected: true },
+			updateStatus: (message: string, error: boolean) => { feedback.push({ message, error }); },
+		});
+		await view.saveInput();
+		assert.deepEqual(feedback, [{ message: t("composer.draftTargetChanged"), error: true }]);
+		assert.equal(notices.length, initialNoticeCount);
+		assert.equal(f.editor.input.value, "valuable edit");
+
+		view.currentLayout = "desktop";
+		await view.saveInput();
+		assert.deepEqual(notices.slice(initialNoticeCount), [t("composer.draftTargetChanged")]);
+		assert.equal(f.editor.input.value, "valuable edit");
 		const freshTarget = sessionMemo("explicit-new-selection");
 		Object.assign(freshTarget.catalog!.observationHandle, { startLine: 0, endLine: 1, rawBlockHash: "raw" });
 		const before = f.editor.view.state;

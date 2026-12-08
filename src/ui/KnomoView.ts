@@ -7610,7 +7610,16 @@ export class KnomoView extends ItemView {
 			return;
 		}
 		if (this.draftConfirmationOpen) return;
-		if (this.restoredEditNeedsTarget) { new Notice(t("composer.draftTargetChanged")); return; }
+		if (this.restoredEditNeedsTarget) {
+			const message = t("composer.draftTargetChanged");
+			// 移动编辑器的遮罩会盖住宿主 Notice。
+			if (this.currentLayout === "mobile" && this.composerOpen && this.statusEl?.isConnected) {
+				this.updateStatus(message, true);
+			} else {
+				new Notice(message);
+			}
+			return;
+		}
 		if (this.composerImages?.pending) { this.updateSendButtonState(); return; }
 		if (this.composerIsComposing || this.inputEl.composer.composing) { new Notice(t("composer.finishComposition")); return; }
 		const pending = this.localDraftStore?.pending;

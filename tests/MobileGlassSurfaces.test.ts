@@ -99,6 +99,11 @@ test("contrast preferences make owned glass solid without changing host menus", 
 			if (forcedColors === "none") {
 				assert.equal(await page.locator("#picker").evaluate((el: HTMLElement) => getComputedStyle(el).backgroundColor), theme === "theme-light" ? "rgb(255, 255, 255)" : "rgb(32, 32, 32)");
 				assert.equal(await page.locator("#host-menu").evaluate((el: HTMLElement) => getComputedStyle(el).borderTopColor), "rgb(255, 0, 0)");
+				const actionEdges = await page.locator(".knomo-mobile-create-fab, .knomo-send-button").evaluateAll((buttons: HTMLElement[]) =>
+					buttons.map(button => getComputedStyle(button, button.classList.contains("knomo-send-button") ? "::before" : null).boxShadow));
+				for (const edge of actionEdges) {
+					assert.match(edge, /^rgb\(255, 255, 255\) 0px 0px 0px 1px inset/, `${theme}: action edge uses opaque text-on-accent`);
+				}
 			}
 		}
 	} finally { await browser.close(); }

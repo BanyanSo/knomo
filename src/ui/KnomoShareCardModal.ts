@@ -55,12 +55,16 @@ export class KnomoShareCardModal extends Modal {
 		removeObsidianModalCloseButtons(this.modalEl); this.titleEl.setText(t("share.title"));
 		const header = this.modalEl.createDiv({ cls: "knomo-share-header" });
 		this.titleEl.before(header); header.append(this.titleEl);
-		const close = header.createEl("button", { cls: "knomo-share-close", text: "×", attr: { type: "button" } });
+		const close = header.createEl("button", {
+			cls: "knomo-share-close", text: "×", attr: { type: "button", "aria-label": t("share.close") },
+		});
 		close.addEventListener("click", event => { this.focusVisible = isKeyboardActivation(event); this.close(); });
 		this.contentEl.empty(); this.contentEl.addClass("knomo-share-content");
 		this.previewEl = this.contentEl.createDiv({ cls: "knomo-share-preview", attr: { tabindex: "0" } });
 		const footer = this.contentEl.createDiv({ cls: "knomo-share-footer" });
-		const templates = footer.createDiv({ cls: "knomo-share-templates", attr: { role: "group" } });
+		const templates = footer.createDiv({
+			cls: "knomo-share-templates", attr: { role: "group", "aria-label": t("share.templates") },
+		});
 		for (const template of SHARE_CARD_TEMPLATES) {
 			const button = templates.createEl("button", { text: t(`share.${template.id}`), attr: { type: "button", "aria-pressed": String(template.id === this.selected), "data-template": template.id } });
 			button.addEventListener("click", () => this.select(template.id)); this.templateButtons.push(button);

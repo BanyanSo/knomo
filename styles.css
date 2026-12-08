@@ -5508,7 +5508,8 @@ body.is-mobile :is(.workspace-leaf-content[data-type="knomo-view"], .knomo-plugi
 	--knomo-glass-depth: 0 4px 12px rgba(0, 0, 0, 0.14);
 }
 
-body.is-mobile.theme-dark :is(.workspace-leaf-content[data-type="knomo-view"], .knomo-plugin.is-layout-mobile, .knomo-mobile-glass-surface, .mobile-navbar.knomo-mobile-navbar-compact) {
+/* 暗色默认值维持基础优先级，便于后面的增强对比度规则覆盖。 */
+body.is-mobile:where(.theme-dark) :is(.workspace-leaf-content[data-type="knomo-view"], .knomo-plugin.is-layout-mobile, .knomo-mobile-glass-surface, .mobile-navbar.knomo-mobile-navbar-compact) {
 	--knomo-glass-highlight: rgba(255, 255, 255, 0.18);
 	--knomo-glass-rim: rgba(255, 255, 255, 0.26);
 	--knomo-glass-depth: 0 4px 14px rgba(0, 0, 0, 0.26);

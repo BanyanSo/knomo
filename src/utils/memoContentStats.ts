@@ -14,7 +14,6 @@ type MemoContentStatsSource = Pick<MemoRecord, "contentSnapshot">;
 
 interface MemoContentStatsCacheEntry {
 	contentSnapshot: string;
-	hasReference: boolean;
 	stats: MemoContentStats;
 }
 
@@ -29,21 +28,14 @@ const BLOCK_ID_PATTERN = /\^[A-Za-z0-9_-]+\b/g;
 const statsCache = new WeakMap<MemoContentStatsSource, MemoContentStatsCacheEntry>();
 
 export function getMemoContentStats(memo: MemoContentStatsSource): MemoContentStats {
-	const hasReference = getPreferredMemoBlockReferenceText(memo.contentSnapshot) !== null;
+	const contentSnapshot = memo.contentSnapshot;
 	const cached = statsCache.get(memo);
-	if (
-		cached !== undefined &&
-		cached.contentSnapshot === memo.contentSnapshot &&
-		cached.hasReference === hasReference
-	) {
+	if (cached?.contentSnapshot === contentSnapshot) {
 		return cached.stats;
 	}
-	const stats = getMemoContentStatsFromContent(memo.contentSnapshot, hasReference);
-	statsCache.set(memo, {
-		contentSnapshot: memo.contentSnapshot,
-		hasReference,
-		stats,
-	});
+	const hasReference = getPreferredMemoBlockReferenceText(contentSnapshot) !== null;
+	const stats = getMemoContentStatsFromContent(contentSnapshot, hasReference);
+	statsCache.set(memo, { contentSnapshot, stats });
 	return stats;
 }
 

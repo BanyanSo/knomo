@@ -528,6 +528,8 @@ obsidian://knomo?vault=ef6ca3e3b524d22f&command=shuffle-day
 obsidian://knomo?vault=ef6ca3e3b524d22f&command=time-buoy
 obsidian://knomo?vault=ef6ca3e3b524d22f&command=record-stats
 obsidian://knomo?vault=ef6ca3e3b524d22f&command=on-this-day
+obsidian://knomo?vault=ef6ca3e3b524d22f&command=favorites
+obsidian://knomo?vault=ef6ca3e3b524d22f&command=things
 ```
 
 | command | 行为 |
@@ -539,6 +541,8 @@ obsidian://knomo?vault=ef6ca3e3b524d22f&command=on-this-day
 | `time-buoy` | 时光浮标，需先启用该功能 |
 | `record-stats` | 记录统计 |
 | `on-this-day` | 那年今日 |
+| `favorites` | 拾星集 |
+| `things` | 勾事记 |
 
 在 iOS「快捷指令」中添加「URL」操作，填入所需链接，再添加「打开 URL」操作。`new-memo` 只打开输入界面，不会自动保存 Memo；所有命令均不支持通过 URL 传入 Memo 正文。缺失、空值或未知的 `command` 不执行功能，也不创建 Knomo 视图。
 

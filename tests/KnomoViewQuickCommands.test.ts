@@ -126,10 +126,11 @@ test("保存或输入法组合期间的新建不重开或聚焦编辑器", async
 	}
 });
 
-test("五个功能命令调用共享入口且收起输入时保留会话", async () => {
+test("导航命令调用共享入口且收起输入时保留会话", async () => {
 	for (const [command, expected] of [
 		["random-revisit", "random"], ["shuffle-day", "shuffleDay"], ["time-buoy", "time-buoy"],
 		["record-stats", "record-stats"], ["on-this-day", "anniversary"],
+		["favorites", "favorites"], ["things", "things"],
 	] as const) {
 		const h = await harness();
 		const editing = { observationHandle: {} };

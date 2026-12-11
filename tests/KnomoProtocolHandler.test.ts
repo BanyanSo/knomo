@@ -88,7 +88,7 @@ test("URL open-view 仅打开 Knomo，重复调用复用已有视图", async () 
 	assert.deepEqual(h.calls, []);
 });
 
-test("六个 URL 命令逐一走真实 QuickCommandController 并复用同一个 View", async () => {
+test("所有功能 URL 命令逐一走真实 QuickCommandController 并复用同一个 View", async () => {
 	const h = harness();
 	const ids = createCommands(async () => {}).map((command) => command.id);
 	for (const command of ids) {

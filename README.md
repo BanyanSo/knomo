@@ -528,6 +528,8 @@ obsidian://knomo?vault=ef6ca3e3b524d22f&command=shuffle-day
 obsidian://knomo?vault=ef6ca3e3b524d22f&command=time-buoy
 obsidian://knomo?vault=ef6ca3e3b524d22f&command=record-stats
 obsidian://knomo?vault=ef6ca3e3b524d22f&command=on-this-day
+obsidian://knomo?vault=ef6ca3e3b524d22f&command=favorites
+obsidian://knomo?vault=ef6ca3e3b524d22f&command=things
 ```
 
 | Command | Behavior |
@@ -539,6 +541,8 @@ obsidian://knomo?vault=ef6ca3e3b524d22f&command=on-this-day
 | `time-buoy` | Time buoy; requires the feature to be enabled |
 | `record-stats` | Record statistics |
 | `on-this-day` | On this day |
+| `favorites` | Favorites |
+| `things` | Things |
 
 In iOS Shortcuts, add a **URL** action with the desired URL, followed by **Open URLs**. `new-memo` opens the writing interface; it does not save a Memo automatically. No command accepts Memo content through the URL. Missing, empty, or unknown `command` values do nothing and do not create a Knomo view.
 

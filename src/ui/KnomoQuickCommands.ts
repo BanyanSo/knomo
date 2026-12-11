@@ -8,6 +8,8 @@ const QUICK_COMMANDS = [
 	["time-buoy", "nav.timeBuoy"],
 	["record-stats", "nav.recordStats"],
 	["on-this-day", "filter.anniversary"],
+	["favorites", "favorite.title"],
+	["things", "nav.things"],
 ] as const satisfies ReadonlyArray<readonly [string, TranslationKey]>;
 
 export type KnomoQuickCommand = typeof QUICK_COMMANDS[number][0];

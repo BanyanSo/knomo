@@ -5,7 +5,8 @@ import { prepareFuzzySearch, renderResults } from "obsidian";
 import type { App, SearchResult } from "obsidian";
 
 import type { VaultTagIndex } from "../services/VaultTagIndex";
-import { getTagQueryAtCursor, replaceTagQueryWithSuggestion } from "../utils/composerInput";
+import { getTagQueryAtCursor, replaceTagQueryWithSuggestion, type TagQueryRange } from "../utils/composerInput";
+import { normalizeTagKey } from "../utils/tags";
 import {
 	clamp,
 	getDesktopSuggestionPosition,
@@ -16,7 +17,13 @@ import {
 
 interface TagSuggestion {
 	tag: string;
+	key: string;
 	result: SearchResult | null;
+}
+
+interface TagQueryContext {
+	range: TagQueryRange;
+	editor: ReturnType<ComposerInput["composer"]["capture"]>;
 }
 
 export class KnomoTagSuggest {
@@ -25,7 +32,11 @@ export class KnomoTagSuggest {
 	private listEl: HTMLElement | null = null;
 	private suggestions: TagSuggestion[] = [];
 	private selectedIndex = 0;
-	private renderedQuery: string | null = null;
+	private queryContext: TagQueryContext | null = null;
+	private selectedByUser = false;
+	private keyboardScrollTop: number | null = null;
+	private popoverInteractive = false;
+	private mousePosition: { x: number; y: number } | null = null;
 	private calculated: { tags: readonly string[]; query: string; suggestions: TagSuggestion[] } | null = null;
 	private requestGeneration = 0;
 	private pendingRequest: number | null = null;
@@ -55,6 +66,8 @@ export class KnomoTagSuggest {
 		this.failedRevision = null;
 		this.dismissed = this.inputEl.composer.capture();
 		this.calculated = null;
+		this.queryContext = null;
+		this.selectedByUser = false;
 		this.cancelRequest();
 		this.stopCandidateSession();
 		this.clearPopover();
@@ -78,6 +91,8 @@ export class KnomoTagSuggest {
 		this.popoverEl = null;
 		this.listEl = null;
 		this.suggestions = [];
+		this.keyboardScrollTop = null;
+		this.popoverInteractive = false;
 		if (this.inputEl.getAttribute("aria-controls") === this.popoverId) {
 			this.inputEl.setAttribute("aria-expanded", "false");
 			this.inputEl.removeAttribute("aria-activedescendant");
@@ -116,14 +131,20 @@ export class KnomoTagSuggest {
 		const current = this.inputEl.composer.capture();
 		if (this.dismissed?.valid() && this.dismissed.anchor === current.anchor && this.dismissed.head === current.head) return;
 		this.dismissed = null;
-		if (getTagQueryAtCursor(this.inputEl.value, this.inputEl.selectionStart) === null) {
+		const range = this.getCurrentQuery();
+		if (range === null) {
 			this.failedRevision = null;
 			this.calculated = null;
+			this.queryContext = null;
+			this.selectedByUser = false;
 			this.cancelRequest();
 			this.stopCandidateSession();
 			this.clearPopover();
 			return;
 		}
+		const sameQuery = this.matchesQuery(this.queryContext, range);
+		const sameText = this.queryContext?.range.query === range.query;
+		if (!sameQuery || !this.queryContext?.editor.valid()) this.queryContext = { range, editor: current };
 		if (this.lifecycleActive && this.releaseCandidateSession === null) {
 			const context = this.inputEl.composer.capture();
 			const generation = this.candidateSessionGeneration;
@@ -134,75 +155,119 @@ export class KnomoTagSuggest {
 			}, this.inputEl.ownerDocument);
 		}
 		this.prepareSuggestions();
-		const selected = this.suggestions[this.selectedIndex]?.tag;
-		const suggestions = this.getSuggestions();
-		const query = getTagQueryAtCursor(this.inputEl.value, this.inputEl.selectionStart)?.query ?? null;
-		const sameQuery = query === this.renderedQuery;
+		const selected = sameQuery && this.selectedByUser ? this.suggestions[this.selectedIndex]?.key : undefined;
+		const suggestions = this.getSuggestions(range.query);
+		const retained = selected === undefined ? -1 : suggestions.findIndex(suggestion => suggestion.key === selected);
+		this.selectedByUser = retained !== -1;
 		const scrollTop = sameQuery ? this.listEl?.scrollTop ?? 0 : 0;
-		// 导航和松键不重建候选 DOM，保留滚动位置与鼠标目标。
-		if (this.popoverEl && sameQuery && (suggestions === this.suggestions
-			|| suggestions.length === this.suggestions.length
-			&& suggestions.every((suggestion, index) => suggestion.tag === this.suggestions[index].tag))) {
+		const followKeyboard = sameQuery && this.keyboardScrollTop === scrollTop;
+		// 相同查询的宿主高亮只依赖展示名。移动到同名标签时可复用行，但要重置选择和视野。
+		if (this.listEl && (suggestions === this.suggestions || sameText && suggestions.length === this.suggestions.length
+				&& suggestions.every((suggestion, index) => suggestion.tag === this.suggestions[index].tag))) {
 			this.suggestions = suggestions;
+			this.setSelectedIndex(Math.max(0, retained), false);
+			if (!followKeyboard) this.keyboardScrollTop = null;
+			if (!sameQuery) this.listEl.scrollTop = 0;
 			this.queuePopoverReposition();
 			return;
 		}
 		this.clearPopover();
 		if (!suggestions.length) return;
-		this.renderedQuery = query;
 		this.suggestions = suggestions;
-		this.selectedIndex = sameQuery ? Math.max(0, suggestions.findIndex(suggestion => suggestion.tag === selected)) : 0;
+		this.selectedIndex = Math.max(0, retained);
 		const mobile = this.inputEl.closest(".knomo-mobile-composer-layer") !== null;
+		this.popoverInteractive = !mobile;
 		const container = this.inputEl.ownerDocument.body.createDiv({
-			cls: `suggestion-container knomo-tag-suggest-popover knomo-native-suggest${mobile ? " knomo-tag-suggest-mobile knomo-suggest-mobile" : ""}`,
+			cls: `suggestion-container knomo-tag-suggest-popover knomo-tag-suggest-positioning knomo-native-suggest${mobile ? " knomo-tag-suggest-mobile knomo-suggest-mobile" : ""}`,
 		});
 		this.popoverEl = container;
 		this.releaseGlassSurface = this.registerGlassSurface?.(container) ?? null;
 		container.id = this.popoverId;
-		this.hidePopoverUntilPositioned();
 		this.inputEl.setAttribute("aria-controls", this.popoverId);
-		this.inputEl.setAttribute("aria-expanded", "true");
+		this.inputEl.setAttribute("aria-expanded", String(this.popoverInteractive));
 		container.setAttribute("role", "listbox");
 		const list = this.listEl = container.createDiv({ cls: "suggestion knomo-suggest-list" });
 		// 与工具栏共用触摸手势：松手点选、滑动/取消不选，阻止兼容鼠标事件夺走焦点。
 		this.clearGesture = registerComposerToolGesture(container, (action, event) => {
-			const suggestion = this.suggestions[Number(action)];
-			if (this.popoverEl !== container || !suggestion || this.inputEl.composer.readOnly || this.inputEl.composer.composing) return;
+			if (this.popoverEl !== container) return;
 			if (event.type === "pointerup" || event.type === "touchend") {
 				event.stopImmediatePropagation();
-				this.clearTouchClickGuard?.();
-				this.clearTouchClickGuard = guardSuggestionTouchClickThrough(event, container, () => { this.clearTouchClickGuard = null; });
+				this.guardTouchClick(event, container);
 			}
-			this.selectSuggestion(suggestion);
-		}, mobile ? {
+			this.confirmSuggestion(action);
+		}, {
 			scrollElement: list,
+			validateMousePress: true,
+			onInterruptedTouch: event => this.guardTouchClick(event, container),
 			capture: () => {
-				const context = this.inputEl.composer.capture();
-				const canStart = !this.inputEl.composer.readOnly && !this.inputEl.composer.composing;
-				return () => {
-					const current = this.inputEl.composer.capture();
-					return canStart && this.popoverEl === container && context.valid()
-						&& current.anchor === context.anchor && current.head === context.head
-						&& !this.inputEl.composer.readOnly && !this.inputEl.composer.composing;
-				};
+				const context = this.queryContext;
+				const canStart = this.getConfirmableRange(context) !== null;
+				return () => canStart && this.popoverEl === container && this.getConfirmableRange(context) !== null;
 			},
-		} : undefined);
+		});
+		const rows: HTMLElement[] = [];
+		const fragment = this.inputEl.ownerDocument.createDocumentFragment();
 		for (const [index, suggestion] of suggestions.entries()) {
-			const item = list.createDiv({ cls: "suggestion-item" });
+			const item = fragment.appendChild(this.inputEl.ownerDocument.createElement("div"));
+			rows.push(item);
 			item.setAttribute("role", "option");
-			item.setAttribute("data-action", String(index));
+			item.setAttribute("data-action", suggestion.key);
 			item.id = `${this.popoverId}-${index}`;
 			item.setAttribute("aria-selected", String(index === this.selectedIndex));
-			item.toggleClass("is-selected", index === this.selectedIndex);
+			item.className = index === this.selectedIndex ? "suggestion-item is-selected" : "suggestion-item";
 			const label = mobile ? item.createSpan() : item;
 			this.renderSuggestion(suggestion, label);
-			item.addEventListener("pointermove", event => {
-				if (event.pointerType === "mouse") this.setSelectedIndex(index, false);
-			});
 		}
+		list.appendChild(fragment);
+		list.addEventListener("pointermove", event => {
+			if (event.pointerType !== "mouse" || this.listEl !== list) return;
+			const previous = this.mousePosition;
+			this.mousePosition = { x: event.clientX, y: event.clientY };
+			if (previous?.x === event.clientX && previous.y === event.clientY) return;
+			const target = event.target as Element;
+			const row = target.closest<HTMLElement>(".suggestion-item");
+			if (!row || row === rows[this.selectedIndex]) return;
+			const index = rows.indexOf(row);
+			if (index < 0) return;
+			this.selectedByUser = true;
+			this.keyboardScrollTop = null;
+			this.setSelectedIndex(index, false);
+		});
+		list.addEventListener("scroll", () => {
+			// 程序滚动也会异步派发 scroll；只有离开记录的位置才结束键盘跟随。
+			if (this.listEl === list && this.keyboardScrollTop !== null && list.scrollTop !== this.keyboardScrollTop) {
+				this.keyboardScrollTop = null;
+			}
+		});
 		list.scrollTop = scrollTop;
-		this.inputEl.setAttribute("aria-activedescendant", `${this.popoverId}-${this.selectedIndex}`);
+		if (followKeyboard) this.keyboardScrollTop = list.scrollTop;
+		if (this.popoverInteractive) this.inputEl.setAttribute("aria-activedescendant", rows[this.selectedIndex].id);
 		this.queuePopoverReposition();
+	}
+
+	private guardTouchClick(event: MouseEvent | TouchEvent, container: HTMLElement): void {
+		this.clearTouchClickGuard?.();
+		this.clearTouchClickGuard = guardSuggestionTouchClickThrough(event, container, () => { this.clearTouchClickGuard = null; });
+	}
+
+	private getCurrentQuery(): TagQueryRange | null {
+		const { composer, value } = this.inputEl;
+		const selection = composer.view.state.selection;
+		if (selection.ranges.length !== 1) return null;
+		return getTagQueryAtCursor(value, selection.main.from, selection.main.to);
+	}
+
+	private matchesQuery(context: TagQueryContext | null, range: TagQueryRange): boolean {
+		return context !== null && context.editor.sameSession() && context.range.from === range.from
+			&& context.range.to === range.to && context.range.query === range.query;
+	}
+
+	private getConfirmableRange(context: TagQueryContext | null): TagQueryRange | null {
+		const { composer, ownerDocument } = this.inputEl;
+		if (!context || context !== this.queryContext || !context.editor.valid() || !this.popoverInteractive
+			|| composer.readOnly || composer.composing || !this.inputEl.contains(ownerDocument.activeElement)) return null;
+		const range = this.getCurrentQuery();
+		return range && this.matchesQuery(context, range) ? range : null;
 	}
 	registerLifecycle(): () => void {
 		this.lifecycleActive = true;
@@ -210,11 +275,25 @@ export class KnomoTagSuggest {
 		const keyup = (event: KeyboardEvent) => { if (!(event.ctrlKey || event.metaKey)) this.refresh(); };
 		const close = () => this.close();
 		const reset = () => { this.clearTouchClickGuard?.(); this.close(); };
+		const selectionChanged = (event: HTMLElementEventMap["composer-transactions"]) => {
+			if (event.detail.some(tr => tr.docChanged)) return;
+			if (event.detail.some(tr => tr.selection && !tr.startState.selection.eq(tr.state.selection))
+				|| this.inputEl.composer.readOnly && this.queryContext) this.refresh();
+		};
+		const reposition = () => { if (this.popoverEl) this.queuePopoverReposition(); };
+		const win = this.inputEl.ownerDocument.defaultView;
+		const viewport = win?.visualViewport;
+		const editorScroll = this.inputEl.composer.view.scrollDOM;
 		this.inputEl.addEventListener("keydown", keydown, true);
 		this.inputEl.addEventListener("keyup", keyup);
 		this.inputEl.addEventListener("blur", close);
 		this.inputEl.addEventListener("compositionstart", close);
 		this.inputEl.addEventListener("composer-reset", reset);
+		this.inputEl.addEventListener("composer-transactions", selectionChanged);
+		editorScroll.addEventListener("scroll", reposition);
+		win?.addEventListener("resize", reposition);
+		viewport?.addEventListener("resize", reposition);
+		viewport?.addEventListener("scroll", reposition);
 		return () => {
 			this.lifecycleActive = false;
 			this.inputEl.removeEventListener("keydown", keydown, true);
@@ -222,22 +301,42 @@ export class KnomoTagSuggest {
 			this.inputEl.removeEventListener("blur", close);
 			this.inputEl.removeEventListener("compositionstart", close);
 			this.inputEl.removeEventListener("composer-reset", reset);
+			this.inputEl.removeEventListener("composer-transactions", selectionChanged);
+			editorScroll.removeEventListener("scroll", reposition);
+			win?.removeEventListener("resize", reposition);
+			viewport?.removeEventListener("resize", reposition);
+			viewport?.removeEventListener("scroll", reposition);
 			this.clearTouchClickGuard?.();
 			this.close();
 		};
 	}
 	handleKeydown(event: KeyboardEvent): boolean {
-		if (event.key === "Escape" && this.pendingRequest !== null && !event.isComposing && !this.inputEl.composer.composing) {
+		if (event.isComposing || event.keyCode === 229 || this.inputEl.composer.composing || this.inputEl.composer.readOnly) return false;
+		const modified = event.ctrlKey || event.metaKey || event.altKey || event.shiftKey;
+		if (event.key === "Escape" && !modified && this.queryContext && (this.listEl || this.pendingRequest !== null)) {
 			event.preventDefault(); event.stopImmediatePropagation(); this.close(); return true;
 		}
-		if (!this.listEl || event.isComposing || this.inputEl.composer.composing) return false;
-		const nextIndex = getSuggestionNavigationIndex(event, this.selectedIndex, this.listEl);
-		if ((event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) && nextIndex === null) return false;
-		if (!["Enter", "Tab", "Escape"].includes(event.key) && nextIndex === null) return false;
+		const list = this.listEl;
+		if (!list) return false;
+		const confirming = event.key === "Enter" || event.key === "Tab";
+		if (confirming && modified) return false;
+		let nextIndex = confirming ? null : getSuggestionNavigationIndex(event, this.selectedIndex, list);
+		if (!confirming && nextIndex === null) return false;
+		const context = this.queryContext;
+		// 快照更新可能重建列表，先刷新，再检查新列表能否确认。
+		if (confirming && this.calculated?.tags !== this.vaultTagIndex.getSnapshot().suggestions) this.refresh();
+		if (!this.listEl) return false;
+		if (this.popoverEl?.classList.contains("knomo-tag-suggest-mobile")
+			&& (this.popoverRepositionFrameId !== null || !this.popoverInteractive)) {
+			this.clearPopoverReposition();
+			this.repositionPopover();
+			if (!confirming) nextIndex = getSuggestionNavigationIndex(event, this.selectedIndex, list);
+		}
+		if (!this.getConfirmableRange(context)) return false;
 		event.preventDefault(); event.stopImmediatePropagation();
-		if (event.key === "Escape") this.close();
-		else if (event.key === "Enter" || event.key === "Tab") this.selectSuggestion(this.suggestions[this.selectedIndex], event);
+		if (confirming) this.confirmSuggestion(this.suggestions[this.selectedIndex].key, event.key === "Tab");
 		else {
+			this.selectedByUser = true;
 			this.setSelectedIndex(nextIndex!, true);
 		}
 		return true;
@@ -254,51 +353,40 @@ export class KnomoTagSuggest {
 			item.classList.add("is-selected");
 			item.setAttribute("aria-selected", "true");
 			this.selectedIndex = index;
-			this.inputEl.setAttribute("aria-activedescendant", item.id);
+			if (this.popoverInteractive) this.inputEl.setAttribute("aria-activedescendant", item.id);
 		}
-		if (scroll) scrollSuggestionIntoView(list, item);
+		if (scroll) {
+			scrollSuggestionIntoView(list, item);
+			this.keyboardScrollTop = list.scrollTop;
+		}
 	}
-	private getSuggestions(): TagSuggestion[] {
-		const range = getTagQueryAtCursor(this.inputEl.value, this.inputEl.selectionStart);
-		if (range === null) {
-			return [];
-		}
-		const snapshot = this.vaultTagIndex.getSnapshot();
-		if (this.calculated?.tags === snapshot.suggestions && this.calculated.query === range.query) {
+	private getSuggestions(query: string): TagSuggestion[] {
+		const tags = this.vaultTagIndex.getSnapshot().suggestions;
+		if (this.calculated?.tags === tags && this.calculated.query === query) {
 			return this.calculated.suggestions;
 		}
-		const tags = snapshot.suggestions;
-		const suggestions = range.query.length === 0
-			? tags.map((tag) => ({ tag, result: null }))
-			: this.getFuzzySuggestions(tags, range.query);
+		const suggestions = query.length === 0
+			? tags.map(tag => ({ tag, key: normalizeTagKey(tag), result: null }))
+			: this.getFuzzySuggestions(tags, query);
 		// 只保留当前查询，空结果也复用；关闭与 trigger 失效时释放。
-		this.calculated = { tags, query: range.query, suggestions };
-		if (suggestions.length > 0) {
-			this.queuePopoverReposition();
-		}
+		this.calculated = { tags, query, suggestions };
 		return suggestions;
 	}
 
-	renderSuggestion(value: TagSuggestion, el: HTMLElement): void {
-		if (value.result === null) {
+	private renderSuggestion(value: TagSuggestion, el: HTMLElement): void {
+		if (!value.result?.matches?.length) {
 			el.setText(value.tag);
-			this.queuePopoverReposition();
 			return;
 		}
-		el.empty();
 		renderResults(el, value.tag, value.result);
-		this.queuePopoverReposition();
 	}
 
-	selectSuggestion(value: TagSuggestion, event?: MouseEvent | KeyboardEvent): void {
-		// 已发布的新结果优先于旧 DOM 或延迟触摸事件。
-		if (!value || !this.getSuggestions().some(suggestion => suggestion.tag === value.tag)) { this.refresh(); return; }
-		const range = getTagQueryAtCursor(this.inputEl.value, this.inputEl.selectionStart);
-		if (range === null) {
-			this.close();
-			return;
-		}
-		const completing = event?.type === "keydown" && (event as KeyboardEvent).key === "Tab";
+	private confirmSuggestion(key: string, completing = false): void {
+		const range = this.getConfirmableRange(this.queryContext);
+		if (!range) return;
+		// 松手时重新查找按下的规范键，并使用此刻快照中的展示名。
+		const value = this.getSuggestions(range.query).find(suggestion => suggestion.key === key);
+		if (!value) { this.refresh(); return; }
 		const replacement = `#${value.tag.replace(/^#/, "")}`;
 		const next = completing ? {
 			value: `${this.inputEl.value.slice(0, range.from)}${replacement}${this.inputEl.value.slice(range.to)}`,
@@ -311,29 +399,31 @@ export class KnomoTagSuggest {
 		else this.close();
 	}
 
-	private hidePopoverUntilPositioned(): void {
-		const container = this.getSuggestionContainer();
-		if (container === null) {
-			return;
-		}
-		container.addClass("knomo-tag-suggest-popover");
-		container.addClass("knomo-tag-suggest-positioning");
-	}
-
-	private showPositionedPopover(container = this.getSuggestionContainer()): void {
-		container?.removeClass("knomo-tag-suggest-positioning");
+	private setMobilePopoverVisible(container: HTMLElement, list: HTMLElement, visible: boolean): void {
+		this.popoverInteractive = visible;
+		container.classList.toggle("knomo-tag-suggest-positioning", !visible);
+		this.inputEl.setAttribute("aria-expanded", String(visible));
+		if (visible) this.inputEl.setAttribute("aria-activedescendant", list.children[this.selectedIndex].id);
+		else this.inputEl.removeAttribute("aria-activedescendant");
 	}
 
 	private getFuzzySuggestions(tags: readonly string[], query: string): TagSuggestion[] {
 		const search = prepareFuzzySearch(query);
-		const suggestions: TagSuggestion[] = [];
+		const queryKey = normalizeTagKey(query);
+		const exact: TagSuggestion[] = [];
+		const prefixes: TagSuggestion[] = [];
+		const fuzzy: TagSuggestion[] = [];
 		for (const tag of tags) {
+			const key = normalizeTagKey(tag);
 			const result = search(tag);
-			if (result !== null) {
-				suggestions.push({ tag, result });
-			}
+			if (key === queryKey) exact.push({ tag, key, result });
+			else if (key.startsWith(queryKey)) prefixes.push({ tag, key, result });
+			else if (result !== null) fuzzy.push({ tag, key, result });
 		}
-		return suggestions;
+		// 稳定排序保留同分项的快照顺序，未评分的候选留在同级末尾。
+		const byScore = (a: TagSuggestion, b: TagSuggestion) =>
+			(b.result?.score ?? -Infinity) - (a.result?.score ?? -Infinity);
+		return exact.concat(prefixes.sort(byScore), fuzzy.sort(byScore));
 	}
 
 	private queuePopoverReposition(): void {
@@ -352,17 +442,17 @@ export class KnomoTagSuggest {
 	}
 
 	private repositionPopover(): void {
-		const range = getTagQueryAtCursor(this.inputEl.value, this.inputEl.selectionStart);
-		if (range === null) {
+		const { popoverEl: container, listEl: list } = this;
+		if (!container || !list) return;
+		const mobile = container.classList.contains("knomo-tag-suggest-mobile");
+		const range = this.getCurrentQuery();
+		const anchor = range && getTextareaCharacterRect(this.inputEl, range.to);
+		if (!anchor) {
+			if (mobile) this.setMobilePopoverVisible(container, list, false);
 			return;
 		}
-		const anchor = getTextareaCharacterRect(this.inputEl, range.to);
-		const container = this.getSuggestionContainer();
-		if (anchor === null || container === null) {
-			return;
-		}
-		const layer = this.inputEl.closest(".knomo-mobile-composer-layer");
-		if (layer !== null) {
+		const followKeyboard = this.keyboardScrollTop !== null && this.keyboardScrollTop === list.scrollTop;
+		if (mobile) {
 			const win = this.inputEl.ownerDocument.defaultView;
 			const viewport = win?.visualViewport ?? null;
 			const viewportTop = viewport ? Math.max(0, viewport.offsetTop) : 0;
@@ -371,7 +461,6 @@ export class KnomoTagSuggest {
 			const maxHeightLimit = 240;
 			const availableAbove = Math.max(0, anchor.top - viewportTop - topGuard - gap);
 			const maxHeight = Math.min(maxHeightLimit, availableAbove);
-			container.addClass("knomo-tag-suggest-popover");
 			const inputRect = this.inputEl.getBoundingClientRect();
 			const viewportLeft = viewport ? Math.max(0, viewport.offsetLeft) : 0;
 			const viewportRight = viewport
@@ -390,10 +479,11 @@ export class KnomoTagSuggest {
 			const maxLeft = Math.max(minLeft, viewportRight - viewportMargin - width);
 			const left = clamp(anchor.left, minLeft, maxLeft);
 			this.setPopoverOffsetPosition(container, left, top, width, maxHeight);
-			this.showPositionedPopover(container);
+			const visible = this.hasRoomForMobileRow(list);
+			this.setMobilePopoverVisible(container, list, visible);
+			if (visible && followKeyboard) this.setSelectedIndex(this.selectedIndex, true);
 			return;
 		}
-		container.addClass("knomo-tag-suggest-popover");
 		const win = this.inputEl.ownerDocument.defaultView;
 		const viewport = win?.visualViewport ?? null;
 		const viewportLeft = viewport ? Math.max(0, viewport.offsetLeft) : 0;
@@ -418,7 +508,24 @@ export class KnomoTagSuggest {
 		const position = getDesktopSuggestionPosition(anchor,
 			measureSuggestionContentHeight(this.inputEl, container, ".suggestion-item"), viewportTop, viewportBottom);
 		this.setPopoverOffsetPosition(container, left, position.top, width, position.maxHeight);
-		this.showPositionedPopover(container);
+		container.classList.remove("knomo-tag-suggest-positioning");
+		if (followKeyboard) this.setSelectedIndex(this.selectedIndex, true);
+	}
+
+	private hasRoomForMobileRow(list: HTMLElement): boolean {
+		const first = list.firstElementChild as HTMLElement;
+		const rowHeight = first.offsetHeight;
+		const available = list.clientHeight - first.offsetTop;
+		if (rowHeight <= 0 || available <= 0) return false;
+		const style = list.ownerDocument.defaultView?.getComputedStyle(first);
+		if (!style) return rowHeight <= available;
+		const pixels = (value: string) => Number.parseFloat(value) || 0;
+		const line = pixels(style.lineHeight) || pixels(style.fontSize);
+		const inset = pixels(style.paddingTop) + pixels(style.paddingBottom)
+			+ pixels(style.borderTopWidth) + pixels(style.borderBottomWidth);
+		// 超长标签可换行并滚动。可用空间只需容纳一行文字及其触摸区域。
+		const oneLine = Math.min(rowHeight, Math.ceil(Math.max(pixels(style.minHeight), line + inset)));
+		return oneLine <= available;
 	}
 
 	private setPopoverOffsetPosition(container: HTMLElement, left: number, top: number, width: number, maxHeight: number): void {
@@ -444,6 +551,4 @@ export class KnomoTagSuggest {
 		win.cancelAnimationFrame(this.popoverRepositionFrameId);
 		this.popoverRepositionFrameId = null;
 	}
-
-	private getSuggestionContainer(): HTMLElement | null { return this.popoverEl; }
 }

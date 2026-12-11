@@ -1,13 +1,16 @@
 interface ComposerToolTouchOptions {
 	capture: () => (() => boolean);
 	scrollElement: HTMLElement;
+	validateMousePress?: boolean;
+	onInterruptedTouch?: (event: MouseEvent | TouchEvent) => void;
 }
 
 export function registerComposerToolGesture(tools: HTMLElement, run: (action: string, event: MouseEvent | TouchEvent) => void,
 	touchOptions?: ComposerToolTouchOptions, mouseDragScroll = false): () => void {
 	let pointer: { id: number; x: number; y: number; moved: boolean; button: HTMLElement | null; touch: boolean;
-		toolsScrollLeft: number;
+		toolsScrollLeft: number; origin: PointerEvent;
 		valid?: () => boolean; scrollTop?: number; scrollLeft?: number; touchId?: number; awaitingTouchEnd?: boolean } | null = null;
+	let mouseRelease: { button: HTMLElement; valid: () => boolean } | null = null;
 	let suppressClickUntil = 0;
 	let suppressMouseClick = false;
 	const releaseCapture = (id: number) => {
@@ -17,6 +20,7 @@ export function registerComposerToolGesture(tools: HTMLElement, run: (action: st
 		? target.closest<HTMLElement>("[data-action]") : null;
 	const down = (event: PointerEvent) => {
 		if (event.pointerType === "mouse" && event.button !== 0) return;
+		mouseRelease = null;
 		if (touchOptions && pointer && pointer.id !== event.pointerId) {
 			pointer = null;
 			suppressClickUntil = Date.now() + 600;
@@ -26,7 +30,7 @@ export function registerComposerToolGesture(tools: HTMLElement, run: (action: st
 		if (!button && !(mouseDragScroll && event.pointerType === "mouse")) return;
 		if (event.pointerType === "mouse") suppressMouseClick = false;
 		pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false, button, touch: event.pointerType !== "mouse",
-			toolsScrollLeft: tools.scrollLeft,
+			toolsScrollLeft: tools.scrollLeft, origin: event,
 			valid: touchOptions?.capture(), scrollTop: touchOptions?.scrollElement.scrollTop,
 			scrollLeft: touchOptions?.scrollElement.scrollLeft };
 		if (!pointer.touch) event.preventDefault();
@@ -57,6 +61,9 @@ export function registerComposerToolGesture(tools: HTMLElement, run: (action: st
 		pointer = null;
 		if (!current.touch) {
 			suppressMouseClick = mouseDragScroll && current.moved;
+			if (current.button && current.valid && !current.moved && buttonAt(event.target) === current.button) {
+				mouseRelease = { button: current.button, valid: current.valid };
+			}
 			releaseCapture(current.id);
 			return;
 		}
@@ -66,7 +73,7 @@ export function registerComposerToolGesture(tools: HTMLElement, run: (action: st
 			&& current.valid?.()) && current.button && buttonAt(event.target) === current.button) {
 			event.preventDefault();
 			run(current.button.dataset.action!, event);
-		}
+		} else touchOptions?.onInterruptedTouch?.(event);
 	};
 	const cancel = (event: PointerEvent) => {
 		if (!pointer || pointer.id !== event.pointerId) return;
@@ -74,7 +81,10 @@ export function registerComposerToolGesture(tools: HTMLElement, run: (action: st
 		if (event.type === "lostpointercapture" && pointer.awaitingTouchEnd) return;
 		const current = pointer;
 		pointer = null;
-		if (current.touch) suppressClickUntil = Date.now() + 600;
+		if (current.touch) {
+			suppressClickUntil = Date.now() + 600;
+			touchOptions?.onInterruptedTouch?.(event);
+		}
 		else suppressMouseClick = mouseDragScroll && current.moved;
 		releaseCapture(current.id);
 	};
@@ -97,7 +107,10 @@ export function registerComposerToolGesture(tools: HTMLElement, run: (action: st
 			|| Math.hypot(point.clientX - current.x, point.clientY - current.y) > 8
 			|| touchOptions.scrollElement.scrollTop !== current.scrollTop || touchOptions.scrollElement.scrollLeft !== current.scrollLeft
 			|| !current.valid?.() || !current.button?.isConnected
-			|| buttonAt(tools.ownerDocument.elementFromPoint(point.clientX, point.clientY)) !== current.button) return;
+			|| buttonAt(tools.ownerDocument.elementFromPoint(point.clientX, point.clientY)) !== current.button) {
+			touchOptions.onInterruptedTouch?.(event);
+			return;
+		}
 		event.preventDefault();
 		run(current.button.dataset.action!, event);
 	};
@@ -110,8 +123,12 @@ export function registerComposerToolGesture(tools: HTMLElement, run: (action: st
 		const button = buttonAt(event.target);
 		if (!button) return;
 		event.preventDefault(); event.stopImmediatePropagation();
+		const released = mouseRelease;
+		mouseRelease = null;
 		if (pointer?.touchId !== undefined && event.detail !== 0) return;
 		if (suppressMouseClick && event.detail !== 0) { suppressMouseClick = false; return; }
+		if (touchOptions?.validateMousePress && event.detail !== 0
+			&& (released?.button !== button || !released.valid())) return;
 		if (Date.now() >= suppressClickUntil || event.detail === 0) run(button.dataset.action!, event);
 	};
 	tools.addEventListener("pointerdown", down);
@@ -131,6 +148,7 @@ export function registerComposerToolGesture(tools: HTMLElement, run: (action: st
 	return () => {
 		const current = pointer;
 		pointer = null;
+		if (current?.touch) touchOptions?.onInterruptedTouch?.(current.origin);
 		if (current) releaseCapture(current.id);
 		tools.removeEventListener("pointerdown", down); tools.removeEventListener("pointermove", move);
 		touchOptions?.scrollElement.removeEventListener("scroll", scroll);

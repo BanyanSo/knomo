@@ -33,6 +33,17 @@ test("detects tag query around the cursor", () => {
 	assert.equal(getTagQueryAtCursor("今天#pro", 6), null);
 });
 
+test("requires a collapsed cursor at the tag end and accepts adjacent punctuation", () => {
+	for (const suffix of ["ning", "123", "/5k", "步", "_log", "-log", "𠮷", "\u0301", "😀", "🇨🇳", "★"]) {
+		assert.equal(getTagQueryAtCursor("#run" + suffix, 4), null, suffix);
+	}
+	for (const suffix of ["，今天", ", today", "。", "+", "]", "\n"]) {
+		assert.deepEqual(getTagQueryAtCursor("#run" + suffix, 4), { from: 0, to: 4, query: "run" });
+	}
+	assert.equal(getTagQueryAtCursor("#run", 1, 4), null);
+	assert.deepEqual(getTagQueryAtCursor("#运动/跑步", 6), { from: 0, to: 6, query: "运动/跑步" });
+});
+
 test("replaces current tag query with selected suggestion", () => {
 	assert.deepEqual(replaceTagQueryWithSuggestion("今天 #pro 明天", { from: 3, to: 7, query: "pro" }, "project/knomo"), {
 		value: "今天 #project/knomo 明天",

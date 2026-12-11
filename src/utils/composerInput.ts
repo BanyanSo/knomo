@@ -24,9 +24,16 @@ export function getHashInsertionText(value: string, cursor: number): string {
 	return /\s/.test(previousChar) ? "#" : " #";
 }
 
-export function getTagQueryAtCursor(value: string, cursor: number): TagQueryRange | null {
-	if (cursor < 0 || cursor > value.length) {
+export function getTagQueryAtCursor(value: string, cursor: number, selectionEnd = cursor): TagQueryRange | null {
+	if (cursor !== selectionEnd || cursor < 0 || cursor > value.length) {
 		return null;
+	}
+	// 光标右侧的标点可以保留，标签正文和下级路径只能在词尾补全。
+	const next = value.codePointAt(cursor);
+	if (next !== undefined) {
+		const char = String.fromCodePoint(next);
+		// 宿主也允许表情等 Unicode 符号，ASCII 符号（如 +）仍是分隔符。
+		if (/[\p{L}\p{M}\p{N}_/-]/u.test(char) || next > 0x7f && /\p{S}/u.test(char)) return null;
 	}
 	let hashIndex = cursor - 1;
 	while (hashIndex >= 0) {

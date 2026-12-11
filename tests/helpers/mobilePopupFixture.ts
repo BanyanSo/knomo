@@ -16,6 +16,30 @@ export const mobilePopupText = {
 	reference: "> 引用原文：保留引用，直到用户明确清除。",
 };
 
+// JSDOM 没有布局，候选交互用例显式提供锚点和可见行的尺寸。
+export function mockMobileTagSuggestionLayout(input: ComposerInput): void {
+	const win = input.ownerDocument.defaultView!;
+	input.composer.coordsAtPos = () => new win.DOMRect(20, 400, 0, 24);
+	const prototype = win.HTMLElement.prototype;
+	prototype.setCssProps ??= function (props) {
+		for (const [name, value] of Object.entries(props)) this.style.setProperty(name, value);
+	};
+	prototype.detach ??= function () { this.remove(); };
+	if (!win.Node.prototype.instanceOf) Object.assign(win.Node.prototype, {
+		instanceOf(this: Node, type: new () => Node) { return this instanceof type; },
+	});
+	const offsetHeight = Object.getOwnPropertyDescriptor(prototype, "offsetHeight")!.get!;
+	const clientHeight = Object.getOwnPropertyDescriptor(win.Element.prototype, "clientHeight")!.get!;
+	Object.defineProperties(prototype, {
+		offsetHeight: { configurable: true, get(this: HTMLElement) {
+			return this.matches(".knomo-tag-suggest-mobile .suggestion-item") ? 44 : offsetHeight.call(this);
+		} },
+		clientHeight: { configurable: true, get(this: HTMLElement) {
+			return this.matches(".knomo-tag-suggest-mobile .knomo-suggest-list") ? 88 : clientHeight.call(this);
+		} },
+	});
+}
+
 interface FixtureView {
 	composerEl: HTMLElement;
 	inputEl: ComposerInput;

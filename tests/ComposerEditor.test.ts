@@ -1,4 +1,5 @@
 import { controlWindowClock } from "./helpers/windowClock";
+import { mockMobileTagSuggestionLayout } from "./helpers/mobilePopupFixture";
 import { LocalComposerDraftStore, type LocalComposerDraft } from "../src/ui/LocalComposerDraftStore";
 import test, { before } from "node:test";
 import assert from "node:assert/strict";
@@ -650,6 +651,7 @@ test("mobile Tag Suggest accepts row taps and rejects stale or scrolling gesture
 	prototype.removeClass = function(this: HTMLElement, name: string) { this.classList.remove(name); };
 	prototype.toggleClass = function(this: HTMLElement, name: string, enabled: boolean) { this.classList.toggle(name, enabled); };
 	(win.document.getElementById("host") as HTMLElement).classList.add("knomo-mobile-composer-layer");
+	mockMobileTagSuggestionLayout(editor.input);
 	let selections = 0;
 	let tags = ["alpha"];
 	let tagRevision = 1;
@@ -658,11 +660,12 @@ test("mobile Tag Suggest accepts row taps and rejects stale or scrolling gesture
 	} as never);
 	const unregister = suggest.registerLifecycle();
 	const initial = "before #alph after";
-	const open = (count = 1) => {
+	const open = async (count = 1) => {
 		editor.reset(initial);
 		editor.input.setSelectionRange(12, 12);
 		editor.view.focus();
 		suggest.open();
+		await clock.advance(16);
 		const popup = win.document.querySelector<HTMLElement>(".knomo-tag-suggest-mobile")!;
 		assert.ok(popup);
 		const list = popup.querySelector<HTMLElement>(".knomo-suggest-list")!;
@@ -677,7 +680,7 @@ test("mobile Tag Suggest accepts row taps and rejects stale or scrolling gesture
 	};
 	try {
 		for (const targetKind of ["row", "label", "held-label"] as const) {
-			const { row } = open();
+			const { row } = await open();
 			const target = targetKind === "row" ? row : row.firstElementChild as HTMLElement;
 			const before = selections;
 			pointer(target, "pointerdown");
@@ -711,7 +714,7 @@ test("mobile Tag Suggest accepts row taps and rejects stale or scrolling gesture
 			assert.equal(editor.input.value, "before #alpha after");
 		}
 		for (const invalid of ["up-distance", "return", "scroll", "scroll-event", "outside", "cancel", "second-finger", "selection", "composition", "readonly", "reset"] as const) {
-			const { popup, list, row } = open();
+			const { popup, list, row } = await open();
 			const before = selections;
 			pointer(row, "pointerdown");
 			if (invalid === "return") { pointer(row, "pointermove", 40); pointer(row, "pointermove"); }
@@ -736,7 +739,7 @@ test("mobile Tag Suggest accepts row taps and rejects stale or scrolling gesture
 		}
 		tags = ["alpha", "alphabet"];
 		tagRevision++;
-		const { popup, list, row } = open(2);
+		const { popup, list, row } = await open(2);
 		assert.equal(list.children.length, 2);
 		pointer(row, "pointerdown");
 		pointer(list.children[1] as HTMLElement, "pointerup");

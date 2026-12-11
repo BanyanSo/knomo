@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createMobilePopupFixture } from "./helpers/mobilePopupFixture";
+import { createMobilePopupFixture, mockMobileTagSuggestionLayout } from "./helpers/mobilePopupFixture";
 import type { KnomoTagSuggest } from "../src/ui/KnomoTagSuggest";
 import type { KnomoWikiLinkSuggest } from "../src/ui/KnomoWikiLinkSuggest";
 
@@ -32,14 +32,17 @@ test("detached tag and link surfaces initialize, update in place and release the
 		f.win.HTMLElement.prototype.setCssProps = function(props: Record<string, string>) {
 			for (const [name, value] of Object.entries(props)) this.style.setProperty(name, value);
 		};
+		mockMobileTagSuggestionLayout(input);
 		for (const kind of ["tag", "link"] as const) {
 			reduced = true;
 			view.syncReducedGlassEffects();
 			input.value = kind === "tag" ? "#one" : "[[Al]]";
 			input.setSelectionRange(4, 4);
 			input.composer.view.focus();
-			if (kind === "tag") view.tagSuggest.open();
-			else view.wikiLinkSuggest.openForCurrentRange();
+			if (kind === "tag") {
+				view.tagSuggest.open();
+				await new Promise<void>(resolve => f.win.requestAnimationFrame(() => resolve()));
+			} else view.wikiLinkSuggest.openForCurrentRange();
 			const selector = kind === "tag" ? ".knomo-tag-suggest-popover" : ".knomo-link-suggest-popover";
 			const popup = f.win.document.querySelector<HTMLElement>(selector)!;
 			assert.ok(popup, kind);

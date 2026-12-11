@@ -4,8 +4,14 @@ import { redo, undo, undoDepth } from "@codemirror/commands";
 import type { TFile } from "obsidian";
 import type { KnomoTagSuggest } from "../src/ui/KnomoTagSuggest";
 import type { KnomoWikiLinkSuggest } from "../src/ui/KnomoWikiLinkSuggest";
-import { createMobilePopupFixture } from "./helpers/mobilePopupFixture";
+import { createMobilePopupFixture, mockMobileTagSuggestionLayout } from "./helpers/mobilePopupFixture";
 import { ComposerSaveShortcutController } from "../src/ui/ComposerSaveShortcutController";
+
+function mousePointer(target: HTMLElement, type: "pointerdown" | "pointerup"): void {
+	const event = new target.ownerDocument.defaultView!.MouseEvent(type, { bubbles: true, cancelable: true });
+	Object.defineProperties(event, { pointerType: { value: "mouse" }, pointerId: { value: 1 } });
+	target.dispatchEvent(event);
+}
 
 async function fixture(kind: "tag" | "link", mobile = true) {
 	const f = await createMobilePopupFixture();
@@ -33,7 +39,11 @@ async function fixture(kind: "tag" | "link", mobile = true) {
 	const input = f.view.inputEl;
 	const suggest = kind === "tag" ? view.tagSuggest : view.wikiLinkSuggest;
 	const initial = kind === "tag" ? "prefix #" : "prefix [[]]";
-	const open = () => {
+	if (kind === "tag" && mobile) mockMobileTagSuggestionLayout(input);
+	const waitForTagLayout = async () => {
+		if (kind === "tag" && mobile) await new Promise<void>(resolve => f.win.requestAnimationFrame(() => resolve()));
+	};
+	const open = async () => {
 		input.composer.setSaving(false);
 		input.composer.reset(initial);
 		const cursor = kind === "tag" ? initial.length : initial.length - 2;
@@ -50,6 +60,7 @@ async function fixture(kind: "tag" | "link", mobile = true) {
 			offsetTop: { configurable: true, value: index * 44 }, offsetHeight: { configurable: true, value: 44 },
 			clientHeight: { configurable: true, value: 44 },
 		});
+		await waitForTagLayout();
 		return { popup, list, rows };
 	};
 	const key = (key: string, options: KeyboardEventInit = {}) => {
@@ -58,7 +69,7 @@ async function fixture(kind: "tag" | "link", mobile = true) {
 		input.dispatchEvent(new f.win.KeyboardEvent("keyup", { key, bubbles: true, ...options }));
 		return event.defaultPrevented;
 	};
-	return { ...f, input, suggest, initial, open, key };
+	return { ...f, input, suggest, initial, open, key, waitForTagLayout };
 }
 
 for (const method of ["Enter", "mouse", "touch", "Tab"] as const) test(`tag: ${method} keeps the completed tag cursor on its line`, async () => {
@@ -68,12 +79,13 @@ for (const method of ["Enter", "mouse", "touch", "Tab"] as const) test(`tag: ${m
 	try {
 		for (const [suffix, confirmedSuffix] of [
 			["\n下一行", " \n下一行"], ["\n", " \n"], ["\n\n下一行", " \n\n下一行"], [" \n下一行", " \n下一行"],
-			[" 正文", " 正文"], ["\t正文", "\t正文"], ["正文", " 正文"], ["", " "],
+			[" 正文", " 正文"], ["\t正文", "\t正文"], ["，正文", " ，正文"], [", text", " , text"], ["", " "],
 		] as const) {
 			f.input.composer.reset(initial + suffix);
 			f.input.setSelectionRange(initial.length, initial.length);
 			f.input.composer.view.focus();
 			(f.suggest as KnomoTagSuggest).open();
+			await f.waitForTagLayout();
 			const row = f.win.document.querySelector<HTMLElement>(".knomo-tag-suggest-popover .suggestion-item")!;
 			assert.equal(row.textContent, "alpha");
 			if (method === "Enter" || method === "Tab") assert.equal(f.key(method), true);
@@ -135,14 +147,147 @@ for (const mobile of [false, true]) test(`tag/${mobile ? "mobile" : "desktop"}: 
 		assert.deepEqual(Array.from(list.children, row => row.textContent), ["beta", "gamma"]);
 		assert.equal(list.querySelector(".is-selected")?.textContent, "beta");
 		assert.equal(list.scrollTop, 32);
+		await f.waitForTagLayout();
+		const beta = list.children[0] as HTMLElement;
+		mousePointer(beta, "pointerdown");
 		publish(["gamma"]);
-		(f.suggest as KnomoTagSuggest).selectSuggestion({ tag: "beta", result: null });
+		mousePointer(beta, "pointerup");
+		beta.click();
 		assert.equal(f.input.value, "#", "旧事件不能选择已移除候选");
 		f.key("Enter");
 		assert.equal(f.input.value, "#gamma ");
 		assert.equal(listeners.size, 0);
 		publish(["later"]);
 		assert.equal(f.win.document.querySelector(".knomo-tag-suggest-popover"), null);
+	} finally { f.close(); }
+});
+
+test("tag: ranks full paths and renders only the host's match ranges", async t => {
+	const f = await fixture("tag", false);
+	const host = require("obsidian") as typeof import("obsidian");
+	const tags = ["daily_run", "run/slow", "running", "运动/run", "run/fast", "runner", "Run", "运动/跑步"];
+	const calls: Array<[string, string]> = [];
+	const scored: Record<string, number> = { daily_run: 9, running: 2, "运动/run": 10, "run/fast": 3, runner: 2 };
+	t.mock.method(host, "prepareFuzzySearch", (query: string) => (tag: string) => {
+		calls.push([query, tag]);
+		const score = scored[tag];
+		if (query.toLowerCase() !== "run" || score === undefined) return null;
+		return { score, matches: tag === "运动/run" ? [[3, 6]] : [] };
+	});
+	t.mock.method(host, "renderResults", (el: HTMLElement, text: string, result: { matches: [number, number][] }) => {
+		const [from, to] = result.matches[0];
+		el.append(text.slice(0, from), el.ownerDocument.createElement("mark"), text.slice(to));
+		el.querySelector("mark")!.textContent = text.slice(from, to);
+	});
+	Object.assign(f.suggest, { vaultTagIndex: {
+		watchSuggestions: () => () => {},
+		getSnapshot: () => ({ status: "ready", suggestions: tags, displayByKey: new Map([["运动", "运动"]]) }),
+	} });
+	const rows = () => Array.from(f.win.document.querySelectorAll(".knomo-tag-suggest-popover .suggestion-item"), el => el.textContent);
+	const type = (value: string) => f.input.composer.apply({ value, anchor: value.length, head: value.length });
+	try {
+		f.input.composer.reset("#"); f.input.composer.view.focus(); (f.suggest as KnomoTagSuggest).open();
+		assert.deepEqual(rows(), tags);
+		assert.deepEqual(calls, []);
+		type("#RUN");
+		assert.deepEqual(rows(), ["Run", "run/fast", "running", "runner", "run/slow", "运动/run", "daily_run"]);
+		assert.equal(f.win.document.querySelector(".suggestion-item mark")?.textContent, "run");
+		assert.deepEqual(calls, tags.map(tag => ["RUN", tag]));
+		(f.suggest as KnomoTagSuggest).refresh();
+		assert.equal(calls.length, tags.length);
+		assert.equal(f.key("Enter"), true);
+		assert.equal(f.input.value, "#Run ");
+		type("#运动/");
+		assert.deepEqual(rows(), ["运动/run", "运动/跑步"]);
+		type("#运动");
+		assert.deepEqual(rows(), ["运动/run", "运动/跑步"]);
+		type("#");
+		assert.deepEqual(rows(), tags);
+		type("#unmatched");
+		assert.deepEqual(rows(), []);
+		const searched = calls.length;
+		(f.suggest as KnomoTagSuggest).refresh();
+		assert.equal(calls.length, searched, "没有命中也复用查询结果");
+	} finally { f.close(); }
+});
+
+test("tag: follows the new default, retains explicit Home selection, and resets at another occurrence", async () => {
+	const f = await fixture("tag", false);
+	let tags: readonly string[] = ["running", "runner"];
+	let refresh = () => {};
+	Object.assign(f.suggest, { vaultTagIndex: {
+		watchSuggestions: (listener: () => void) => { refresh = listener; return () => {}; },
+		getSnapshot: () => ({ status: "ready", suggestions: tags }),
+	} });
+	const publish = (next: string[]) => { tags = next; refresh(); };
+	const active = () => f.win.document.querySelector(".knomo-tag-suggest-popover .is-selected");
+	const open = (text: string, at: number) => {
+		f.input.composer.reset(text); f.input.setSelectionRange(at, at);
+		f.input.composer.view.focus(); (f.suggest as KnomoTagSuggest).open();
+	};
+	try {
+		open("#run", 4);
+		assert.equal(active()?.textContent, "running");
+		publish(["running", "runner", "run"]);
+		assert.equal(active()?.textContent, "run");
+		f.key("Enter");
+		assert.equal(f.input.value, "#run ");
+		publish(["running", "runner"]);
+		open("#run #run", 4);
+		assert.equal(f.key("Home"), true);
+		publish(["run", "runner", "Running"]);
+		assert.equal(active()?.textContent, "Running");
+		const list = active()!.parentElement!;
+		list.scrollTop = 64;
+		f.input.setSelectionRange(9, 9);
+		assert.equal(active()?.textContent, "run");
+		assert.equal(list.scrollTop, 0);
+		assert.equal(f.input.getAttribute("aria-activedescendant"), active()?.id);
+		f.key("ArrowDown");
+		publish(["run", "Running"]);
+		assert.equal(active()?.textContent, "run");
+		f.key("Enter");
+		assert.equal(f.input.value, "#run #run ");
+	} finally { f.close(); }
+});
+
+for (const method of ["mouse", "touch"] as const) test(`tag: ${method} confirms the original key or cancels after an intervening change`, async () => {
+	const f = await fixture("tag", method === "touch");
+	let tags = ["run", "running"];
+	let refresh = () => {};
+	Object.assign(f.suggest, { vaultTagIndex: {
+		watchSuggestions: (listener: () => void) => { refresh = listener; return () => {}; },
+		getSnapshot: () => ({ status: "ready", suggestions: tags }),
+	} });
+	try {
+		for (const change of ["word", "selection", "same-query", "removed-reordered", "case-only"] as const) {
+			tags = ["run", "running"];
+			const value = "#run #running #run";
+			f.input.composer.reset(value); f.input.composer.view.focus();
+			f.input.setSelectionRange(4, 4); (f.suggest as KnomoTagSuggest).open();
+			await f.waitForTagLayout();
+			const row = f.win.document.querySelectorAll<HTMLElement>(".knomo-tag-suggest-popover .suggestion-item")[1];
+			const pointer = method === "mouse" ? mousePointer : f.pointer;
+			pointer(row, "pointerdown");
+			if (change === "word") f.input.setSelectionRange(9, 9);
+			if (change === "selection") f.input.setSelectionRange(1, 4);
+			if (change === "same-query") f.input.setSelectionRange(value.length, value.length);
+			if (change === "removed-reordered") { tags = ["run/5k", "run"]; refresh(); }
+			// 快照已发布，但列表还没收到此次变化的回调。
+			if (change === "case-only") tags = ["run", "Running"];
+			const release = f.win.document.querySelectorAll<HTMLElement>(".knomo-tag-suggest-popover .suggestion-item")[1] ?? row;
+			pointer(release, "pointerup");
+			if (method === "mouse") release.dispatchEvent(new f.win.MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+			assert.equal(f.input.value, change === "case-only" ? "#Running #running #run" : value, change);
+			if (change === "word" || change === "selection") {
+				assert.equal(f.win.document.querySelector(".knomo-tag-suggest-popover"), null);
+				for (const key of ["Tab", "Enter"]) {
+					assert.equal((f.suggest as KnomoTagSuggest).handleKeydown(new f.win.KeyboardEvent("keydown", { key })), false);
+				}
+				f.input.setSelectionRange(4, 4);
+				assert.equal(f.win.document.querySelector(".knomo-tag-suggest-popover .is-selected")?.textContent, "run");
+			}
+		}
 	} finally { f.close(); }
 });
 
@@ -183,7 +328,7 @@ for (const action of ["escape", "blur", "ime", "reset", "close", "destroy"] as c
 		watchSuggestions: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); },
 	} });
 	try {
-		f.open();
+		await f.open();
 		const queued = [...listeners];
 		if (action === "escape") f.key("Escape");
 		if (action === "blur") { f.input.blur(); f.input.composer.view.focus(); }
@@ -248,7 +393,7 @@ for (const mobile of [false, true]) for (const kind of ["tag", "link"] as const)
 	test(`${context}: native list navigation and hover retain rows, scroll and editor focus`, async () => {
 		const f = await fixture(kind, mobile);
 		try {
-			const { popup, list, rows } = f.open();
+			const { popup, list, rows } = await f.open();
 			assert.equal(rows.length, 10);
 			assert.equal(popup.classList.contains("suggestion-container"), true);
 			assert.equal(rows[0].classList.contains("suggestion-item"), true);
@@ -281,10 +426,10 @@ for (const mobile of [false, true]) for (const kind of ["tag", "link"] as const)
 	test(`${context}: Tab continues completion, Enter finishes and Escape stays dismissed after keyup`, async () => {
 		const f = await fixture(kind, mobile);
 		try {
-			f.open();
+			await f.open();
 			assert.equal(f.key("Escape"), true);
 			assert.equal(f.win.document.querySelector(".knomo-native-suggest"), null);
-			f.open();
+			await f.open();
 			assert.equal(f.key("Tab"), true);
 			assert.equal(f.input.value, kind === "tag" ? "prefix #alpha" : "prefix [[Alpha]]");
 			assert.equal(f.input.selectionStart, kind === "tag" ? "prefix #alpha".length : "prefix [[Alpha".length);
@@ -302,7 +447,7 @@ for (const mobile of [false, true]) for (const kind of ["tag", "link"] as const)
 	test(`${context}: mouse confirmation commits once and retains input focus`, async () => {
 		const f = await fixture(kind, mobile);
 		try {
-			const { rows } = f.open();
+			const { rows } = await f.open();
 			const row = rows[1];
 			for (const type of ["pointerdown", "mousedown", "pointerup"] as const) {
 				const event = new f.win.MouseEvent(type, { bubbles: true, cancelable: true, button: 0 });
@@ -323,7 +468,7 @@ for (const mobile of [false, true]) for (const kind of ["tag", "link"] as const)
 		const f = await fixture(kind);
 		try {
 			for (const invalid of ["swipe", "scroll", "cancel", "multitouch", "selection", "composition", "readonly", "reset"]) {
-				const { list, rows } = f.open();
+				const { list, rows } = await f.open();
 				const row = rows[0];
 				f.pointer(row, "pointerdown");
 				if (invalid === "swipe") f.pointer(row, "pointermove", { x: 50 });
@@ -343,7 +488,7 @@ for (const mobile of [false, true]) for (const kind of ["tag", "link"] as const)
 					await new Promise(resolve => f.win.setTimeout(resolve, 70));
 				}
 			}
-			const { rows } = f.open();
+			const { rows } = await f.open();
 			const target = rows[0].firstElementChild ?? rows[0];
 			f.pointer(target, "pointerdown");
 			f.pointer(target, "pointerup");

@@ -34,6 +34,13 @@ export class MemoCardFolding {
 	private readonly cards = new Map<HTMLElement, FoldCard>();
 	private readonly pending = new Set<FoldCard>();
 	private readonly selected = new Set<FoldCard>();
+	private pressed?: { card: FoldCard; pointerId: number };
+	private readonly endPress = (event: PointerEvent | Event) => {
+		if (!this.pressed || ("pointerId" in event && event.pointerId !== this.pressed.pointerId)) return;
+		const { card } = this.pressed;
+		this.pressed = undefined;
+		if (this.pending.has(card)) this.scheduleFrame();
+	};
 	private readonly onSelectionChange = () => {
 		for (const card of this.selected) {
 			if (!hasSelectedText(card.content)) {
@@ -199,6 +206,7 @@ export class MemoCardFolding {
 	}
 
 	private forget(card: FoldCard): void {
+		if (this.pressed?.card === card) this.pressed = undefined;
 		if (this.readingText?.card === card) this.readingText = undefined;
 		this.removeButton(card);
 		this.clearPreview(card);
@@ -225,6 +233,9 @@ export class MemoCardFolding {
 		this.mutations.observe(root, { childList: true, subtree: true, characterData: true,
 			attributes: true, attributeFilter: ["class", "open", "src", "style", "hidden"] });
 		win.addEventListener("resize", this.remeasure);
+		win.addEventListener("pointerup", this.endPress, true);
+		win.addEventListener("pointercancel", this.endPress, true);
+		win.addEventListener("blur", this.endPress);
 		win.document.fonts?.addEventListener("loadingdone", this.remeasure);
 		win.document.addEventListener("selectionchange", this.onSelectionChange);
 		root.addEventListener("wheel", this.cancelReading, { passive: true });
@@ -240,6 +251,9 @@ export class MemoCardFolding {
 		this.mutations?.disconnect();
 		this.resize = this.mutations = undefined;
 		this.win?.removeEventListener("resize", this.remeasure);
+		this.win?.removeEventListener("pointerup", this.endPress, true);
+		this.win?.removeEventListener("pointercancel", this.endPress, true);
+		this.win?.removeEventListener("blur", this.endPress);
 		this.win?.document.fonts?.removeEventListener("loadingdone", this.remeasure);
 		this.win?.document.removeEventListener("selectionchange", this.onSelectionChange);
 		this.root?.removeEventListener("wheel", this.cancelReading);
@@ -300,8 +314,9 @@ export class MemoCardFolding {
 		const win = this.win, root = this.root;
 		if (!win || !root) return;
 		this.onMutations(this.mutations?.takeRecords() ?? [], false);
-		const cards = [...this.pending];
-		this.pending.clear();
+		// 续读文字失焦会触发重测。按下到松开期间保留原按钮，否则浏览器会取消 click。
+		const cards = [...this.pending].filter(card => card !== this.pressed?.card);
+		for (const card of cards) this.pending.delete(card);
 		const point = this.readingText;
 		const reflow = point && cards.includes(point.card) && this.sizeChanged(point.card)
 			&& point.card.content.contains(point.node) && !this.hasPendingScrollRestore();
@@ -465,6 +480,9 @@ export class MemoCardFolding {
 				card.content.setAttribute("data-knomo-fold-id", "");
 			}
 			button.setAttribute("aria-controls", card.content.id);
+			button.addEventListener("pointerdown", event => {
+				if (event.isPrimary && event.button === 0) this.pressed = { card, pointerId: event.pointerId };
+			});
 			button.addEventListener("click", event => this.toggle(card, isKeyboardActivation(event)));
 			card.button = button;
 		}

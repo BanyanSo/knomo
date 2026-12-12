@@ -135,6 +135,75 @@ test("Chromium 测量六行预算、完整清单、图文顺序和复杂块回�
 				await page.waitForFunction(length => (document.querySelector("[data-knomo-fold-excerpt]")?.textContent?.length ?? Infinity) < length, original.length);
 			} finally { await page.close(); }
 		});
+		await t.test("a single sustained click collapses from the reading continuation on every cycle", async () => {
+			const page = await browser.newPage();
+			try {
+				await boot(page, article("note", `<p>${zh}</p>`) + '<a href="#next">Next</a>', bundle, 640);
+				await page.evaluate(() => (window as any).fold.track());
+				const toggle = page.locator(button);
+				for (let i = 0; i < 2; i++) {
+					await toggle.hover();
+					assert.ok(await toggle.evaluate(el => {
+						const style = getComputedStyle(el);
+						return style.borderTopWidth === "0px" && style.backgroundColor === "rgba(0, 0, 0, 0)" && style.boxShadow === "none";
+					}));
+					await toggle.click();
+					assert.equal(await page.locator("[data-knomo-fold-continuation]:focus").count(), 1);
+					assert.equal(await page.evaluate(() => getComputedStyle(document.activeElement!).outlineStyle), "none");
+					await toggle.click({ delay: 100 });
+					assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+					assert.equal(await toggle.evaluate(el => getComputedStyle(el).outlineStyle), "none");
+				}
+				await page.keyboard.press("Tab");
+				await page.keyboard.press("Shift+Tab");
+				assert.equal(await toggle.evaluate(el => getComputedStyle(el).textDecorationLine), "underline");
+			} finally { await page.close(); }
+		});
+		await t.test("mobile actions share the last text line with full touch targets", async () => {
+			const page = await browser.newPage({ hasTouch: true });
+			try {
+				await boot(page, article("note", `<p>${zh}<br>${"读".repeat(15)}。</p>`) + article("after", lines(4)), bundle, 320, "theme-light", "zh", true);
+				await page.evaluate(() => (window as any).fold.track());
+				const toggle = page.locator(button);
+				for (const state of ["false", "true"]) {
+					assert.equal(await toggle.getAttribute("aria-expanded"), state);
+					await toggle.scrollIntoViewIfNeeded();
+					const hit = await toggle.evaluate(el => {
+						el.scrollIntoView({ block: "center" });
+						const rect = el.getBoundingClientRect();
+						const prev = el.previousSibling;
+						const text = prev?.nodeType === 3 ? prev : prev?.previousSibling;
+						if (text?.nodeType !== 3) return null;
+						const range = document.createRange();
+						range.selectNodeContents(text);
+						const last = Array.from(range.getClientRects()).pop()!;
+						const p = el.parentElement!;
+						const line = parseFloat(getComputedStyle(p).lineHeight);
+						const lines = p.getBoundingClientRect().height / line;
+						if (rect.height > line || Math.abs(lines - Math.round(lines)) > 0.03 ||
+							last.bottom <= rect.top || last.top >= rect.bottom || last.right > rect.left) return null;
+						const area = getComputedStyle(el, "::after");
+						const top = rect.top + parseFloat(area.top);
+						for (const x of [rect.left + 1, rect.left + 43]) {
+							for (const y of [top + 1, top + 43]) if (document.elementFromPoint(x, y) !== el) return null;
+						}
+						return { x: rect.left + 12, y: rect.bottom + 6 };
+					});
+					assert.ok(hit, state);
+					await page.touchscreen.tap(hit.x, hit.y);
+				}
+				assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+				assert.ok(await toggle.evaluate(el => {
+					el.scrollIntoView({ block: "center" });
+					const meta = document.createElement("div");
+					meta.className = "knomo-card-meta knomo-source-reference";
+					meta.innerHTML = '<a href="#source" style="display:block;width:100%">Source</a>';
+					el.closest("article")!.append(meta);
+					const link = meta.firstElementChild!;
+					return document.elementFromPoint(el.getBoundingClientRect().left + 5, link.getBoundingClientRect().top + 2) === link;
+				}));
+			} finally { await page.close(); }
+		});
 		await t.test("mobile controls and continuation stay outside header and bottom overlays", async () => {
 			const page = await browser.newPage();
 			try {
@@ -160,7 +229,7 @@ test("Chromium 测量六行预算、完整清单、图文顺序和复杂块回�
 					return { height, width, bottom, top: el.getBoundingClientRect().top - top };
 				});
 				assert.ok(Math.abs(result.top - 64) <= 1 && result.bottom <= 351, JSON.stringify(result));
-				assert.ok(result.height >= 44 && result.width >= 44, JSON.stringify(result));
+				assert.ok(result.height < 28 && result.width > 0, JSON.stringify(result));
 			} finally { await page.close(); }
 		});
 		await t.test("struck text keeps its meaning and trailing links remain navigable after expansion", async () => {
@@ -233,7 +302,8 @@ test("Chromium 测量六行预算、完整清单、图文顺序和复杂块回�
 						assert.ok(record.height <= full.line * 6 + 0.5, id);
 						assert.ok(full.height - record.F >= full.line - 0.5, id);
 					}
-					assert.equal(measured["line-7"].control, mobile ? null : "inline");
+					assert.equal(measured["line-7"].control, "inline");
+					for (const id of ["english", "chinese", "line-8"]) assert.equal(measured[id].control, "inline", id);
 					assert.equal(measured.list.control, "below");
 					assert.equal(await page.locator(`#english ${button}`).innerText(), lang === "zh" ? "展开全文" : "Read full memo");
 					assert.match(measured["similar-a"].visible, /Blue ink/);

@@ -1944,13 +1944,14 @@ export class KnomoView extends ItemView {
 			const snapshot = this.beaconService?.getSnapshot();
 			if (previous && snapshot && snapshot.selection === this.beaconPresentation?.selection
 				&& (snapshot.state === "locating" || snapshot.state === "ready") && !this.beaconPlaceholder) {
-				this.beaconPlaceholder = { memo: previous, card: makeReadonlyMemoCard(top), selection: snapshot.selection,
+				this.beaconPlaceholder = { memo: previous, card: this.keepReadonlyCard(top), selection: snapshot.selection,
 					scope: this.getCardFlowViewStateKey() };
-				this.memoMarkdownRenderer.releaseCard(top, "card-flow");
-				this.relationCards?.release(top);
-				this.removeCardImageTargets(top);
+			} else if (top.querySelector("[data-knomo-fold-control]")) {
+				// 移动端可能延迟重绘，撤权时先冻结原卡高度，避免隐形全文撑开列表。
+				this.keepReadonlyCard(top);
+			} else {
+				this.cardFolding?.releaseCard(top);
 			}
-			this.cardFolding?.releaseCard(top);
 		}
 		this.renderCardFlow();
 		this.syncOpenCardBeaconActions();

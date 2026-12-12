@@ -2919,6 +2919,27 @@ test("拾星重读期间保留卡片节点，取消当前卡片后接续相邻�
 	} finally { dom.dispose(); }
 });
 
+test("revoking a folded beacon freezes its height while mobile rendering is deferred", async t => {
+	const h = await fixture({ immediate: true });
+	const dom = new JSDOM('<main><article data-beacon-top><div class="knomo-card-content"><p data-knomo-fold-excerpt>Preview</p><p data-knomo-fold-hidden>Long tail</p></div><button data-knomo-fold-control></button></article></main>');
+	t.after(() => dom.window.close());
+	const root = dom.window.document.querySelector("main")!, card = root.querySelector("article")!;
+	Object.assign(card, { getAttr: () => "key", setAttr: card.setAttribute.bind(card) });
+	Object.assign(card.firstElementChild!, { getBoundingClientRect: () => ({ top: 10, bottom: 170 }) });
+	Object.assign(card.lastElementChild!, { getBoundingClientRect: () => ({ bottom: 220 }) });
+	const view = Object.assign(h.view, {
+		cardFlowEl: root, renderedCardMemos: new Map([["key", h.memos[0]]]),
+		isCurrentBeacon: () => false, beaconService: { getSnapshot: () => ({ state: "unset" }) },
+		syncBeaconMotion() {}, renderCardFlow() {}, syncOpenCardBeaconActions() {}, removeCardImageTargets() {},
+		memoMarkdownRenderer: { releaseCard() {} }, cardFolding: { releaseCard() { card.firstElementChild!.textContent = "Long tail"; } },
+	}) as unknown as { handleBeaconChanged(): void };
+	view.handleBeaconChanged();
+	assert.ok(root.querySelector("[data-beacon-placeholder][inert][aria-hidden=true]"));
+	assert.equal(root.querySelector<HTMLElement>(".knomo-card-content")!.style.minHeight, "210px");
+	assert.equal(root.textContent, "Preview");
+	assert.equal(root.querySelector("button"), null);
+});
+
 test("displayed fold scope survives waiting and releases revoked beacons", async t => {
 	const h = await fixture({ immediate: true });
 	const dom = new JSDOM('<main><article data-beacon-top><div class="knomo-card-content"></div></article></main>', { pretendToBeVisual: true });

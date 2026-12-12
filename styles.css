@@ -3289,6 +3289,8 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 	height: auto;
 	margin: 0;
 	padding: 2px 4px;
+	border: 0;
+	-webkit-tap-highlight-color: transparent;
 	background: transparent;
 	box-shadow: none;
 	color: var(--text-accent);
@@ -3309,17 +3311,53 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 	white-space: nowrap;
 }
 
-.knomo-plugin.is-layout-mobile .knomo-card-body button[data-knomo-fold-control] {
+.knomo-plugin.is-layout-mobile .knomo-card-body > button[data-knomo-fold-control] {
 	min-width: var(--knomo-touch-target);
 	min-height: var(--knomo-touch-target);
 }
 
-.knomo-plugin .knomo-card-body button[data-knomo-fold-control]:hover {
-	color: var(--text-accent-hover);
-	background: var(--background-modifier-hover);
+/* 行内文字按正文基线排版，触摸区主要向下方留白延伸，避开上一行和句末文字。 */
+.knomo-plugin.is-layout-mobile .knomo-card-content p > button[data-knomo-fold-control] {
+	position: relative;
+	overflow: visible;
+	min-height: 0;
+	padding-block: 0;
+	vertical-align: baseline;
 }
 
-.knomo-plugin .knomo-card-body button[data-knomo-fold-control]:focus-visible,
+.knomo-plugin.is-layout-mobile .knomo-card-content p > button[data-knomo-fold-control]::after {
+	content: "";
+	position: absolute;
+	inset-inline-start: 0;
+	top: -0.35em;
+	width: 100%;
+	min-width: var(--knomo-touch-target);
+	height: var(--knomo-touch-target);
+}
+
+/* 相邻来源与引用优先接收点击，触摸区只借用空白。 */
+.knomo-plugin.is-layout-mobile .knomo-card-body:has(.knomo-card-content button[data-knomo-fold-control]) ~ :is(.knomo-card-meta, .knomo-memo-referrers) {
+	position: relative;
+}
+
+/* 末行空间不足时尽量让收起按钮和末尾文字一起换行。 */
+.knomo-plugin .knomo-card-content p:has(> button[data-knomo-fold-control][aria-expanded="true"]) {
+	text-wrap: pretty;
+}
+
+.knomo-plugin .knomo-card-body button[data-knomo-fold-control]:hover,
+.knomo-plugin .knomo-card-body button[data-knomo-fold-control]:is(:focus, :active) {
+	color: var(--text-accent-hover);
+	background: transparent;
+	box-shadow: none;
+	outline: none;
+}
+
+.knomo-plugin .knomo-card-body button[data-knomo-fold-control]:focus-visible {
+	text-decoration: underline;
+	text-underline-offset: 0.2em;
+}
+
 .knomo-plugin .knomo-card-content [data-knomo-fold-continuation]:focus-visible:not([data-knomo-pointer-focus]) {
 	outline: 2px solid var(--interactive-accent);
 	outline-offset: 2px;

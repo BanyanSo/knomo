@@ -25,6 +25,7 @@ export interface KnomoSettings {
 	timeBuoyIntroDismissed?: boolean;
 	mobileCompactMode: MobileCompactMode;
 	reduceGlassEffects?: boolean;
+	autoFoldLongCards?: boolean;
 	desktopSidebarWidth: number;
 	desktopSidebarCollapsed: boolean;
 	excludeMonthlyMemosFromObsidian: boolean;

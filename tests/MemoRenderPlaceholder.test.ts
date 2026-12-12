@@ -1,8 +1,32 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
-import { createMemoRenderPlaceholders } from "../src/ui/MemoRenderPlaceholder";
+import { createMemoRenderPlaceholders, makeReadonlyMemoCard } from "../src/ui/MemoRenderPlaceholder";
 import type { MemoViewItem } from "../src/types/memoView";
+
+test("只读卡片及其正文占位保留可见预览并移除折叠操作、ID 和任务句柄", () => {
+	const dom = new JSDOM('<article id="old-card"><div class="knomo-card-content" id="knomo-fold-content-1" data-knomo-fold-id>'
+		+ '<p><input data-knomo-memo-id="old" data-knomo-task-index="2" data-knomo-source-revision="old" type="checkbox"> Task</p>'
+		+ '<p data-knomo-fold-excerpt>Preview</p><p data-knomo-fold-hidden>Memo continues</p></div>'
+		+ '<button data-knomo-fold-control aria-controls="knomo-fold-content-1">Read</button></article>');
+	const doc = dom.window.document, old = doc.querySelector("article")!;
+	const memo = { id: "old", contentSnapshot: "Memo continues", dailyRef: { path: "Daily.md" } } as MemoViewItem;
+	const readonly = makeReadonlyMemoCard(old);
+	const seed = createMemoRenderPlaceholders([{ memo, card: readonly }]);
+	const fresh = doc.createElement("article");
+	fresh.innerHTML = '<div class="knomo-card-content"></div>';
+	seed(memo, fresh);
+	for (const snapshot of [fresh, readonly]) {
+		assert.equal(snapshot.textContent, " TaskPreview");
+		assert.equal(snapshot.querySelector("[data-knomo-fold-hidden], [data-knomo-fold-continuation], [data-knomo-fold-control], [id], [data-knomo-memo-id], [data-knomo-task-index], [data-knomo-source-revision]"), null);
+		assert.equal(snapshot.querySelector("input")!.disabled, true);
+	}
+	assert.equal(readonly.id, "");
+	assert.equal(readonly.hasAttribute("inert"), true);
+	assert.equal(fresh.querySelector("[data-knomo-render-placeholder]")?.hasAttribute("inert"), true);
+	assert.ok(old.querySelector("[data-knomo-fold-control]"));
+	dom.window.close();
+});
 
 test("revision 更新时复用静态显示，不转移旧句柄且同文卡片独立", () => {
 	const dom = new JSDOM("<body></body>");

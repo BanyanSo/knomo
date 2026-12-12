@@ -7,6 +7,8 @@ import { getRecordStatsSearchFilterKey } from "./viewFilters";
 import type { SidebarNav } from "./viewNavigation";
 import type { CatalogCoverage } from "../types/catalog";
 import type { FavoriteSort } from "../types/favorite";
+import type { SearchSourceContext } from "./SearchSourceScope";
+import type { AcceptedSearch } from "./SearchSession";
 
 export function catalogCoverageKey(coverage: CatalogCoverage | null): string {
 	return JSON.stringify(coverage == null ? null : [coverage.kind, coverage.configurationComplete, coverage.coveredFromDate, coverage.pendingFileCount, coverage.coveredFileCount, coverage.totalFileCount]);
@@ -39,6 +41,16 @@ export function getStateKey(parts: readonly (string | number)[]): string {
 		const value = String(part);
 		return `${value.length}:${value}`;
 	}).join("");
+}
+
+export function getCardFlowFoldScope(current: SearchSourceContext, result: AcceptedSearch | null): string | null {
+	// 已提交的查询仍描述屏幕上的列表，输入中或请求等待的查询不能改变卡片显示。
+	const source = result?.source ?? current;
+	if (source.activeNav !== current.activeNav) return null;
+	if (result && (result.terms.length > 0 || result.dateOrigin !== null || result.searchDate !== null)) return null;
+	if (source.recordStatsSearchFilter !== null || source.activeNav !== "all" && source.activeNav !== "favorites") return null;
+	if (!["all", "week", "month", "last-month", "last-7", "last-30"].includes(source.scopeFilter)) return null;
+	return getStateKey([source.activeNav, source.scopeFilter, source.activeTagKey ?? ""]);
 }
 
 export function getCardFlowViewStateKey(options: CardFlowViewStateKeyOptions): string {

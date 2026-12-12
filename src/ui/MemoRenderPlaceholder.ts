@@ -1,13 +1,17 @@
 import type { MemoViewItem } from "../types/memoView";
 import { retainReadonlyCardImages } from "./KnomoCardImages";
+import { clearMemoFoldSnapshot, FOLD_CONTROL, FOLD_EXCERPT, FOLD_HIDDEN } from "./MemoCardFoldPreview";
 
 export function makeReadonlyMemoCard(card: HTMLElement): HTMLElement {
 	const snapshot = card.cloneNode(true) as HTMLElement;
+	preserveReadonlyMemoPreview(card, snapshot);
+	clearMemoFoldSnapshot(snapshot);
 	snapshot.setAttribute("data-knomo-readonly-transition", "");
 	snapshot.setAttribute("inert", "");
 	for (const element of [snapshot, ...Array.from(snapshot.querySelectorAll<HTMLElement>("*"))]) {
 		for (const attribute of Array.from(element.attributes)) {
-			if (attribute.name === "data-action" || attribute.name === "data-memo-id" || attribute.name === "href"
+			if (attribute.name === "id" || attribute.name === "aria-controls" || attribute.name === "data-action"
+				|| attribute.name === "data-memo-action" || attribute.name === "data-memo-id" || attribute.name === "href"
 				|| attribute.name === "data-href" || attribute.name === "tabindex" || attribute.name === "contenteditable"
 				|| attribute.name.startsWith("data-knomo-") && attribute.name !== "data-knomo-readonly-transition"
 				|| attribute.name.startsWith("data-relation-")) element.removeAttribute(attribute.name);
@@ -17,6 +21,25 @@ export function makeReadonlyMemoCard(card: HTMLElement): HTMLElement {
 	retainReadonlyCardImages(card, snapshot);
 	card.replaceWith(snapshot);
 	return snapshot;
+}
+
+function preserveReadonlyMemoPreview(card: HTMLElement, snapshot: HTMLElement): void {
+	const original = card.querySelector<HTMLElement>(".knomo-card-content");
+	const control = original?.nextElementSibling;
+	const content = snapshot.querySelector<HTMLElement>(".knomo-card-content");
+	if (!original || !control?.hasAttribute(FOLD_CONTROL) || !content) return;
+
+	// 保留原正文和按钮合计占用的空间，匹配正文的静态占位也可沿用这个高度。
+	const height = control.getBoundingClientRect().bottom - original.getBoundingClientRect().top;
+	if (height > 0) {
+		content.style.boxSizing = "border-box";
+		content.style.minHeight = `${height}px`;
+	}
+	content.querySelectorAll(`[${FOLD_HIDDEN}]`).forEach(element => element.remove());
+	content.querySelectorAll(`[${FOLD_EXCERPT}]`).forEach(element => {
+		element.classList.add("knomo-card-fold-excerpt");
+		element.removeAttribute(FOLD_EXCERPT);
+	});
 }
 
 // 只保存本次重绘期间的静态显示，不复用旧 occurrence 句柄或交互监听。
@@ -60,12 +83,13 @@ export function createMemoRenderPlaceholders(entries: readonly { memo: MemoViewI
 			const content = card.querySelector<HTMLElement>(selector);
 			if (!previous || !content || (content.childNodes.length > 0 && !content.querySelector(":scope > [data-knomo-render-placeholder]"))) continue;
 			const snapshot = (previous.querySelector(":scope > [data-knomo-render-placeholder]") ?? previous).cloneNode(true) as HTMLElement;
+			clearMemoFoldSnapshot(snapshot);
 			snapshot.className = snapshot.classList.contains("knomo-card-text-placeholder") ? "knomo-card-text-placeholder" : "";
 			snapshot.setAttribute("data-knomo-render-placeholder", "");
 			snapshot.setAttribute("inert", "");
 			// 新 Markdown 完成渲染前，正文和来源快照只供显示；同文卡片也各自使用独立克隆。
-			snapshot.querySelectorAll("[data-knomo-memo-id], [data-action]").forEach(element => {
-				element.removeAttribute("data-knomo-memo-id"); element.removeAttribute("data-action");
+			snapshot.querySelectorAll("[data-knomo-memo-id], [data-knomo-task-index], [data-knomo-source-revision], [data-action]").forEach(element => {
+				for (const attr of ["data-knomo-memo-id", "data-knomo-task-index", "data-knomo-source-revision", "data-action"]) element.removeAttribute(attr);
 			});
 			snapshot.querySelectorAll<HTMLInputElement>("input").forEach(input => { input.disabled = true; });
 			content.replaceChildren(snapshot);

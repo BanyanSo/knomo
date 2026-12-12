@@ -34,6 +34,7 @@ import { positionDesktopMenu } from "./DesktopMenuPosition";
 import { getMemoContentStats } from "../utils/memoContentStats";
 import { createMemoRenderPlaceholders, makeReadonlyMemoCard } from "./MemoRenderPlaceholder";
 import { MemoFocusRestore, MemoReadingPosition } from "./MemoReadingContinuity";
+import { MemoCardFolding } from "./MemoCardFolding";
 import { DailyBodyReadingContinuity } from "./DailyBodyReadingContinuity";
 import { updateComposerToolbar } from "./KnomoComposer";
 import { runComposerCommand, type ComposerCommand } from "../utils/composerCommands";
@@ -231,6 +232,7 @@ import { KnomoUserActionController } from "./KnomoUserActionController";
 import {
 	catalogCoverageKey,
 	getCardFlowChangeIntent as getCardFlowChangeIntentKey,
+	getCardFlowFoldScope,
 	getCardFlowStateKey as getCardFlowStateKeyValue,
 	getCardFlowViewStateKey as getCardFlowViewStateKeyValue,
 } from "./KnomoViewStateKeys";
@@ -626,6 +628,7 @@ export class KnomoView extends ItemView {
 	private mobileNavbarCompactController: MobileNavbarCompactController | null = null;
 	private imagePreviewRenderGeneration = 0;
 	private readonly renderedCardMemos = new Map<string, MemoRecord>();
+	private cardFolding?: MemoCardFolding;
 	private readonly taskUpdateQueues = new Map<string, Promise<void>>();
 	private readonly renderedPreviewImages = new WeakMap<HTMLElement, readonly MemoPreviewImage[]>();
 	private readonly imageResourceCache = new ImageResourceCache();
@@ -912,6 +915,12 @@ export class KnomoView extends ItemView {
 			getSearchFilter: surface => surface === "relations" ? {} : surface === "mobile-search"
 				? this.mobileSearchController.getDisplayedFilter()
 				: (["all", "things", "review", "favorites"].includes(this.activeNav) ? this.viewStateController.search.result?.filter ?? {} : {}),
+			beforeMemoPublish: (content, surface) => {
+				if (surface === "card-flow") this.cardFolding?.beforePublish(content);
+			},
+			onMemoPublished: (content, surface, ready) => {
+				if (surface === "card-flow") this.cardFolding?.published(content, ready);
+			},
 			concurrency: Platform.isMobile
 				? MOBILE_MARKDOWN_RENDER_CONCURRENCY
 				: MARKDOWN_RENDER_CONCURRENCY,
@@ -1419,6 +1428,7 @@ export class KnomoView extends ItemView {
 		let recentEnabled = this.settingsService.getSettings().recentTimeFlowEnabled;
 		this.recentPreferenceUnsubscribe = this.settingsService.onChanged(() => {
 			this.syncReducedGlassEffects();
+			this.syncCardFoldingPreference();
 			const tools = this.composerBarEl?.querySelector<HTMLElement>(".knomo-tool-group");
 			if (tools) updateComposerToolbar(tools, this.settingsService.getSettings().composerToolbar);
 			const next = this.settingsService.getSettings().recentTimeFlowEnabled;
@@ -1496,6 +1506,10 @@ export class KnomoView extends ItemView {
 		this.presentationVisibilityReady = true;
 		this.register(this.containerEl.onWindowMigrated(() => {
 			this.startLayoutObserver();
+			if (this.cardFlowEl && this.cardFolding?.isEnabled()) {
+				this.cardFolding.bind(this.cardFlowEl);
+				for (const { memo, card } of this.getMountedCardFlowMemos()) this.trackCardFolding(card, memo);
+			}
 			const pending = this.favoriteRefresh;
 			if (pending) this.queueFavoriteRefresh(pending.refreshList, pending.paths);
 		}));
@@ -1510,6 +1524,7 @@ export class KnomoView extends ItemView {
 			this.syncPresentationVisibility();
 			this.syncLayoutMeasurements();
 		}));
+		this.registerEvent(this.app.workspace.on("css-change", () => this.cardFolding?.remeasure()));
 		this.startDateChangeWatcher();
 	}
 
@@ -1634,6 +1649,8 @@ export class KnomoView extends ItemView {
 		this.cardFlowCoordinator.removeSentinel();
 		this.renderGeneration += 1;
 		this.mobileSearchRenderGeneration += 1;
+		this.cardFolding?.dispose();
+		this.cardFolding = undefined;
 		this.memoMarkdownRenderer.clear();
 		this.memoMarkdownRenderer.clear("mobile-search");
 		this.contentEl.removeClass("knomo-view-host");
@@ -1797,6 +1814,7 @@ export class KnomoView extends ItemView {
 			const memo = this.renderedCardMemos.get(card.getAttribute("data-memo-render-key") ?? "");
 			if (memo?.dailyRef.path !== path) continue;
 			makeReadonlyMemoCard(card);
+			this.cardFolding?.releaseCard(card);
 			this.memoMarkdownRenderer.releaseCard(card, "card-flow");
 			this.relationCards?.release(card);
 			this.removeCardImageTargets(card);
@@ -1928,6 +1946,7 @@ export class KnomoView extends ItemView {
 				&& (snapshot.state === "locating" || snapshot.state === "ready") && !this.beaconPlaceholder) {
 				this.beaconPlaceholder = { memo: previous, card: makeReadonlyMemoCard(top), selection: snapshot.selection,
 					scope: this.getCardFlowViewStateKey() };
+				this.cardFolding?.releaseCard(top);
 				this.memoMarkdownRenderer.releaseCard(top, "card-flow");
 				this.relationCards?.release(top);
 				this.removeCardImageTargets(top);
@@ -2374,6 +2393,7 @@ export class KnomoView extends ItemView {
 			if (id !== current.id && this.activeMenuMemoId === id) this.closeCardMenu();
 			rebindMemoCard(card, current);
 			this.memoMarkdownRenderer.retainCard(card, current);
+			this.cardFolding?.rebind(card, getMemoRenderKey(current));
 			this.relationCards?.observe(card, current);
 			this.renderedCardMemos.delete(getMemoRenderKey(before));
 			this.renderedCardMemos.set(getMemoRenderKey(current), current);
@@ -3015,6 +3035,8 @@ export class KnomoView extends ItemView {
 		this.cardFlowEl = contentColumn.createDiv({
 			cls: "knomo-card-flow",
 		});
+		this.cardFolding?.bind(this.cardFlowEl);
+		this.syncCardFoldingPreference();
 		this.cardImageLoadQueue.bindSurface("card-flow", this.cardFlowEl);
 		this.getRenderScope().registerDomEvent(this.cardFlowEl, "scroll", () => this.handleCardFlowScroll());
 		this.getRenderScope().registerDomEvent(this.cardFlowEl, "touchstart", () => this.cancelCardFlowScrollRestore());
@@ -5223,6 +5245,44 @@ export class KnomoView extends ItemView {
 		});
 	}
 
+	private getDisplayedCardFoldScope(): string | null {
+		return getCardFlowFoldScope(this.viewStateController.getSearchSourceContext(), this.viewStateController.search.result);
+	}
+
+	private syncCardFoldingPreference(): void {
+		const flow = this.cardFlowEl;
+		if (!flow || this.trashViewClosed) return;
+		const enabled = this.settingsService.getSettings().autoFoldLongCards === true;
+		if (!enabled || this.cardFolding?.isEnabled()) {
+			this.cardFolding?.setEnabled(enabled);
+			return;
+		}
+		const folding = this.cardFolding ??= new MemoCardFolding(() => this.getMountedCardFlowMemos(),
+			() => this.cardFlowCoordinator.getPendingVisibleCount(this.renderGeneration) !== null);
+		folding.bind(flow);
+		folding.setEnabled(true);
+		const presentation = this.getCurrentCardFlowPresentation();
+		this.syncCardFoldingList(presentation);
+		for (const { memo, card } of this.getMountedCardFlowMemos()) this.trackCardFolding(card, memo);
+	}
+
+	private syncCardFoldingList(presentation: CardFlowPresentation): void {
+		if (!this.cardFolding?.isEnabled()) return;
+		const scope = (presentation.type === "items" && presentation.mode === "memo") || presentation.loading
+			? this.getDisplayedCardFoldScope() : null;
+		this.cardFolding.setList(scope, presentation.type === "items" ? presentation.memos : undefined, this.cardFlowMemoChanges);
+	}
+
+	private trackCardFolding(card: HTMLElement, memo: MemoRecord): void {
+		if (!this.cardFolding?.isEnabled()) return;
+		if (card.parentElement !== this.cardFlowEl || card.matches("[data-beacon-top], [data-knomo-readonly-transition]")) {
+			this.cardFolding.releaseCard(card);
+			return;
+		}
+		const content = card.querySelector<HTMLElement>(".knomo-card-content");
+		if (content) this.cardFolding.track(content, getMemoRenderKey(memo), this.memoMarkdownRenderer.hasRenderedMemo(content, "card-flow"));
+	}
+
 	private getCardFlowChangeIntent(previousViewStateKey: string): CardFlowChangeIntent {
 		return getCardFlowChangeIntentKey(previousViewStateKey, {
 			activeNav: this.activeNav,
@@ -5288,6 +5348,7 @@ export class KnomoView extends ItemView {
 		if (cardFlow === null) {
 			return;
 		}
+		this.cardFolding?.setList(null);
 		this.clearLoadingIndicators("cards");
 		const snapshot = this.recordStatsService.getSnapshot();
 		const headers = getCatalogReadStatusHeaders({ status: { ...this.catalogStatus, relations: undefined }, coverage: this.catalogCoverage });
@@ -5366,6 +5427,7 @@ export class KnomoView extends ItemView {
 		if (cardFlow === null) {
 			return;
 		}
+		this.cardFolding?.setList(null);
 		const snapshot = this.timeBuoyViewController.getSnapshot();
 		const nextItems = snapshot[snapshot.activeTab];
 		if (this.timeBuoyPanelEl?.id === `${this.getA11yId("time-buoy")}-panel-${snapshot.activeTab}`
@@ -5655,6 +5717,8 @@ export class KnomoView extends ItemView {
 			return memo ? [{ memo, card }] : [];
 		}));
 		this.cardImageCache.capture(this.cardFlowEl, Platform.isMobile ? this.cardFlowEl : null, scrollTop);
+		this.cardFolding?.resetCards();
+		this.syncCardFoldingList(presentation);
 		this.memoMarkdownRenderer.clear();
 		this.cardImageLoadQueue.clear("card-flow");
 		this.cardFlowCoordinator.resetFlowRuntime(this.containerEl.win);
@@ -6150,6 +6214,7 @@ export class KnomoView extends ItemView {
 		if (this.cardFlowEl === null) {
 			return;
 		}
+		this.syncCardFoldingList(presentation);
 		let visible = false;
 		let showLoadingText = false;
 		if (presentation.loading) {
@@ -6220,6 +6285,7 @@ export class KnomoView extends ItemView {
 		// 提升或移出的卡片改用相邻记录作阅读锚点，不能把当前位置跟随它跳到顶部。
 		const reading = new MemoReadingPosition(cardFlow, mounted.filter(({ memo, card }) =>
 			card.hasAttribute("data-beacon-top") === this.isTopBeacon(memo))), focus = new MemoFocusRestore(cardFlow, mounted);
+		this.syncCardFoldingList(presentation);
 		const pendingVisibleCount = this.cardFlowCoordinator.getPendingVisibleCount(this.renderGeneration);
 		const readingChanges = this.cardFlowMemoChanges ?? this.dailyReadingBodies?.match(mounted.map(item => item.memo), presentation.memos);
 		const seedPlaceholder = createMemoRenderPlaceholders(mounted, readingChanges);
@@ -6282,6 +6348,7 @@ export class KnomoView extends ItemView {
 				if (presentation.mode === "memo") seedPlaceholder(memo, card);
 			}
 			if (this.isDailyMemoRevoked(memo)) card = this.keepReadonlyCard(card);
+			if (presentation.mode === "memo") this.trackCardFolding(card, memo);
 			if (syncFavorites) syncMemoCardFavorite(card, this.getMemoFavoriteState(memo));
 			this.renderedCardMemos.set(renderKey, memo);
 			renderedCards.push(card);
@@ -6324,6 +6391,7 @@ export class KnomoView extends ItemView {
 	private keepReadonlyCard(card: HTMLElement): HTMLElement {
 		if (card.hasAttribute("data-knomo-readonly-transition")) return card;
 		const snapshot = makeReadonlyMemoCard(card);
+		this.cardFolding?.releaseCard(card);
 		this.memoMarkdownRenderer.releaseCard(card, "card-flow");
 		this.relationCards?.release(card);
 		this.removeCardImageTargets(card);
@@ -6363,6 +6431,7 @@ export class KnomoView extends ItemView {
 			handoff,
 		);
 		existingCard.replaceWith(replacement);
+		this.cardFolding?.releaseCard(existingCard);
 		this.memoMarkdownRenderer.releaseCard(existingCard, "card-flow");
 		this.relationCards?.release(existingCard);
 		this.removeCardImageTargets(existingCard);
@@ -6416,6 +6485,7 @@ export class KnomoView extends ItemView {
 		if (this.beaconMotion?.card === card) this.syncBeaconMotion(undefined);
 		// 同批接续已按旧布局选好图片，不再读取分组重建期间的临时几何。
 		this.cardImageCache.capture(card, measureViewport && Platform.isMobile ? this.cardFlowEl : null);
+		this.cardFolding?.releaseCard(card);
 		this.memoMarkdownRenderer.releaseCard(card, "card-flow");
 		this.relationCards?.release(card);
 		this.removeCardImageTargets(card);
@@ -6595,6 +6665,7 @@ export class KnomoView extends ItemView {
 			"card-flow",
 		);
 		seedPlaceholder?.(memo, card);
+		this.trackCardFolding(card, memo);
 		this.renderedCardMemos.set(getMemoRenderKey(memo), memo);
 	}
 
@@ -8226,12 +8297,16 @@ export class KnomoView extends ItemView {
 		return this.cardFlowEl?.scrollTop ?? null;
 	}
 
-	private captureCardFlowReadingAnchor(changes?: ReadonlyMap<string, MemoRecord | null>): CardFlowReadingAnchor | null {
-		const flow = this.cardFlowEl;
-		const cards = Array.from(flow?.querySelectorAll<HTMLElement>(".knomo-card[data-memo-id], .knomo-card[data-knomo-readonly-transition]") ?? []).flatMap(card => {
+	private getMountedCardFlowMemos(): { memo: MemoRecord; card: HTMLElement }[] {
+		return Array.from(this.cardFlowEl?.querySelectorAll<HTMLElement>(".knomo-card[data-memo-id], .knomo-card[data-knomo-readonly-transition]") ?? []).flatMap(card => {
 			const memo = this.renderedCardMemos.get(card.getAttribute("data-memo-render-key") ?? card.getAttribute("data-memo-id")!);
 			return memo ? [{ memo, card }] : [];
 		});
+	}
+
+	private captureCardFlowReadingAnchor(changes?: ReadonlyMap<string, MemoRecord | null>): CardFlowReadingAnchor | null {
+		const flow = this.cardFlowEl;
+		const cards = this.getMountedCardFlowMemos();
 		if (!flow || cards.length === 0) return null;
 		return { position: new MemoReadingPosition(flow, cards), changes };
 	}
@@ -8239,10 +8314,7 @@ export class KnomoView extends ItemView {
 	private restoreCardFlowReadingAnchor(anchor: CardFlowReadingAnchor | null): boolean {
 		const flow = this.cardFlowEl;
 		if (!flow || !anchor) return false;
-		const cards = Array.from(flow.querySelectorAll<HTMLElement>(".knomo-card[data-memo-id], .knomo-card[data-knomo-readonly-transition]")).flatMap(card => {
-			const memo = this.renderedCardMemos.get(card.getAttribute("data-memo-render-key") ?? card.getAttribute("data-memo-id")!);
-			return memo ? [{ memo, card }] : [];
-		});
+		const cards = this.getMountedCardFlowMemos();
 		if (cards.length === 0) return false;
 		anchor.position.restore(cards, anchor.changes);
 		return true;
@@ -10147,8 +10219,9 @@ export class KnomoView extends ItemView {
 
 	private getCardFlowStateKey(): string {
 		const recordStatsState = this.recordStatsViewStateController.getSnapshot();
+		const recent = this.getRecentPresentationStateKey();
 		return getCardFlowStateKeyValue({
-			presentationContextKey: this.getRecentPresentationStateKey(),
+			presentationContextKey: this.cardFolding?.isEnabled() ? JSON.stringify([recent, this.getDisplayedCardFoldScope()]) : recent,
 			activeNav: this.activeNav,
 			recordStatsSnapshot: this.recordStatsService.getSnapshot(),
 			recordStatsView: recordStatsState.view,

@@ -27,6 +27,8 @@ interface MemoMarkdownRendererOptions {
 	getGeneration: (surface: MemoMarkdownSurface) => number;
 	getSearchFilter?: (surface: MemoMarkdownSurface) => CatalogQueryFilter;
 	getSearchVersion?: (surface: MemoMarkdownSurface) => number;
+	beforeMemoPublish?: (container: HTMLElement, surface: MemoMarkdownSurface) => void;
+	onMemoPublished?: (container: HTMLElement, surface: MemoMarkdownSurface, ready: boolean) => void;
 	concurrency: number;
 	scheduleTask?: (callback: () => void) => number;
 	cancelTask?: (id: number) => void;
@@ -221,6 +223,10 @@ export class MemoMarkdownRenderer {
 		if (this.options.getSearchFilter) renderSearchHits(container, memo, this.options.getSearchFilter(surface));
 	}
 
+	hasRenderedMemo(container: HTMLElement, surface: MemoMarkdownSurface): boolean {
+		return this.activeComponents[surface].has(container);
+	}
+
 	private getQueue(surface: MemoMarkdownSurface): MarkdownRenderQueue {
 		return surface === "relations" ? this.relationsQueue : surface === "card-flow" ? this.cardFlowQueue : this.mobileSearchQueue;
 	}
@@ -259,6 +265,7 @@ export class MemoMarkdownRenderer {
 			if (!this.isCurrentRender(container, token, surface)) {
 				return;
 			}
+			this.options.beforeMemoPublish?.(container, surface);
 			this.releaseContainerComponent(container, surface);
 			container.empty();
 			while (renderTarget.firstChild !== null) {
@@ -274,6 +281,7 @@ export class MemoMarkdownRenderer {
 			if (!this.isCurrentRender(container, token, surface)) {
 				return;
 			}
+			this.options.beforeMemoPublish?.(container, surface);
 			this.releaseContainerComponent(container, surface);
 			container.setText(previewText);
 			this.refreshSearchHits(memo, container, surface);
@@ -282,6 +290,7 @@ export class MemoMarkdownRenderer {
 				this.releasePendingComponent(component, surface);
 			}
 		}
+		this.options.onMemoPublished?.(container, surface, adopted);
 	}
 
 	private async renderSourceReferenceMarkdown(

@@ -3262,6 +3262,50 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 	white-space: pre-wrap;
 }
 
+.knomo-plugin .knomo-card-flow.knomo-fold-layout {
+	overflow-anchor: none;
+}
+
+.knomo-plugin .knomo-card-content[data-knomo-fold-placeholder] > [data-knomo-render-placeholder] {
+	max-height: 6lh;
+	overflow: hidden;
+}
+
+.knomo-plugin .knomo-card-content [data-knomo-fold-hidden] {
+	display: none !important;
+}
+
+.knomo-plugin .knomo-card-content :is([data-knomo-fold-excerpt], .knomo-card-fold-excerpt) {
+	margin-bottom: 0;
+	white-space: pre-line;
+}
+
+.knomo-plugin .knomo-card-body > button[data-knomo-fold-control] {
+	align-self: flex-start;
+	min-height: 24px;
+	height: auto;
+	margin: 0;
+	padding: 2px 4px;
+	background: transparent;
+	box-shadow: none;
+	color: var(--text-accent);
+	font: inherit;
+	font-size: var(--knomo-text-meta);
+	line-height: 1.3;
+	cursor: pointer;
+}
+
+.knomo-plugin .knomo-card-body > button[data-knomo-fold-control]:hover {
+	color: var(--text-accent-hover);
+	background: var(--background-modifier-hover);
+}
+
+.knomo-plugin .knomo-card-body > button[data-knomo-fold-control]:focus-visible,
+.knomo-plugin .knomo-card-content [data-knomo-fold-continuation]:focus-visible:not([data-knomo-pointer-focus]) {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 2px;
+}
+
 .knomo-plugin .knomo-card-image-item.is-loading .knomo-card-image-button::before {
 	content: "";
 	position: absolute;

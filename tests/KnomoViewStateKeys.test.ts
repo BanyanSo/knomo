@@ -2,6 +2,44 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { ensureObsidianStub } from "./helpers/obsidianStub";
+import type { SearchSourceContext } from "../src/ui/SearchSourceScope";
+
+test("折叠范围使用已展示结果，搜索请求等待期间维持原列表规则", async () => {
+	await ensureObsidianStub();
+	const { getCardFlowFoldScope } = await import("../src/ui/KnomoViewStateKeys");
+	const { SearchSession } = await import("../src/ui/SearchSession");
+	const source: SearchSourceContext = { activeNav: "all", scopeFilter: "all", activeTag: null, activeTagKey: null, recordStatsSearchFilter: null };
+	const session = new SearchSession();
+	const accept = (scope: SearchSourceContext) => session.commitResult(session.getFilter(), 0, "", { source: scope, sourceFilter: {}, today: new Date() });
+	const ordinary = getCardFlowFoldScope(source, null);
+	assert.ok(ordinary);
+	accept(source);
+	session.updateDraft("matching words");
+	session.submit();
+	session.beginRequest();
+	assert.equal(getCardFlowFoldScope(source, session.result), ordinary);
+	accept(source);
+	assert.equal(getCardFlowFoldScope(source, session.result), null);
+	session.updateDraft("");
+	session.submit();
+	session.beginRequest();
+	assert.equal(getCardFlowFoldScope(source, session.result), null);
+	accept(source);
+	assert.equal(getCardFlowFoldScope(source, session.result), ordinary);
+	const tag = getCardFlowFoldScope({ ...source, activeTagKey: "reading" }, null);
+	const date = getCardFlowFoldScope({ ...source, scopeFilter: "week" }, null);
+	assert.ok(tag && date && new Set([ordinary, tag, date]).size === 3);
+	session.toggleShortcut("week");
+	accept(source);
+	assert.equal(getCardFlowFoldScope(source, session.result), null);
+	assert.ok(getCardFlowFoldScope({ ...source, activeNav: "favorites" }, null));
+	for (const nav of ["things", "review", "record-stats", "random", "trash", "shuffleDay", "time-buoy"] as const) {
+		assert.equal(getCardFlowFoldScope({ ...source, activeNav: nav }, null), null);
+	}
+	assert.equal(getCardFlowFoldScope({ ...source, recordStatsSearchFilter: {
+		type: "things", startDate: "2026-12-01", endDateExclusive: "2027-01-01",
+	} }, null), null);
+});
 
 test("结果数字槽从等待到终态即使 count 仍为 null 也改变渲染键", async () => {
 	await ensureObsidianStub();

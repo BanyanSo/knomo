@@ -28,6 +28,7 @@ export const DEFAULT_KNOMO_SETTINGS: KnomoSettings = {
 	timeBuoyIntroDismissed: false,
 	mobileCompactMode: "auto",
 	reduceGlassEffects: false,
+	autoFoldLongCards: false,
 	desktopSidebarWidth: DEFAULT_DESKTOP_SIDEBAR_WIDTH,
 	desktopSidebarCollapsed: false,
 	excludeMonthlyMemosFromObsidian: true,

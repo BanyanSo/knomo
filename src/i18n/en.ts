@@ -116,7 +116,7 @@ export const en: Record<TranslationKey, string> = {
 	"settings.presentation.heading": "Display preferences",
 	"settings.recentTimeFlow.name": "Recent 3-day time flow",
 	"settings.autoFoldLongCards.name": "Automatically fold long cards",
-	"settings.autoFoldLongCards.desc": "Try shorter previews in note lists on this device.",
+	"settings.autoFoldLongCards.desc": "Preview about six lines of long notes on this device. Text searches and task lists always show the full note.",
 	"card.fold.expand": "Read full memo",
 	"card.fold.collapse": "Collapse",
 	"settings.reduceGlass.name": "Reduce glass effects",

@@ -20,6 +20,7 @@ export type RandomReunionStatus =
 
 export interface RandomReunionSnapshot<TMemo extends MemoRecord = MemoRecord> {
 	batchId: number;
+	acceptedBatchId: number | null;
 	memos: TMemo[] | null;
 	status: RandomReunionStatus;
 	error: string | null;
@@ -40,6 +41,7 @@ export class RandomReunionController<TMemo extends MemoRecord = MemoRecord> {
 	private error: string | null = null;
 	private runId = 0;
 	private batchId = 0;
+	private acceptedBatchId: number | null = null;
 	private request: AbortController | null = null;
 	private shownBatches: string[][] = [];
 	private readonly openingMemoIds = new Set<string>();
@@ -49,6 +51,7 @@ export class RandomReunionController<TMemo extends MemoRecord = MemoRecord> {
 	getSnapshot(): RandomReunionSnapshot<TMemo> {
 		return {
 			batchId: this.batchId,
+			acceptedBatchId: this.acceptedBatchId,
 			memos: this.memos,
 			status: this.status,
 			error: this.error,
@@ -59,6 +62,7 @@ export class RandomReunionController<TMemo extends MemoRecord = MemoRecord> {
 		this.batchId++;
 		this.cancelPending(false);
 		this.memos = null;
+		this.acceptedBatchId = null;
 		this.status = "idle";
 		this.error = null;
 	}
@@ -102,6 +106,7 @@ export class RandomReunionController<TMemo extends MemoRecord = MemoRecord> {
 				return;
 			}
 			this.memos = memos;
+			this.acceptedBatchId = this.batchId;
 			this.status = this.memos.length === 0 ? "empty" : "ready";
 			if (memos.length > 0) this.shownBatches = [...this.shownBatches, memos.slice(0, RANDOM_REUNION_DEFAULT_COUNT).map(memo => memo.id)].slice(-3);
 		} catch (error) {

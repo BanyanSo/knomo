@@ -3280,7 +3280,10 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 	white-space: pre-line;
 }
 
-.knomo-plugin .knomo-card-body > button[data-knomo-fold-control] {
+.knomo-plugin .knomo-card-body button[data-knomo-fold-control] {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
 	align-self: flex-start;
 	min-height: 24px;
 	height: auto;
@@ -3289,23 +3292,34 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 	background: transparent;
 	box-shadow: none;
 	color: var(--text-accent);
-	font: inherit;
+	font-family: var(--knomo-content-font);
 	font-size: var(--knomo-text-meta);
 	line-height: 1.3;
 	cursor: pointer;
 }
 
-.knomo-plugin.is-layout-mobile .knomo-card-body > button[data-knomo-fold-control] {
+.knomo-plugin .knomo-card-body :is(button[data-knomo-fold-control], .knomo-fold-ellipsis) {
+	-webkit-user-select: none;
+	user-select: none;
+}
+
+.knomo-plugin .knomo-card-content p > button[data-knomo-fold-control] {
+	vertical-align: middle;
+	margin-inline-start: 4px;
+	white-space: nowrap;
+}
+
+.knomo-plugin.is-layout-mobile .knomo-card-body button[data-knomo-fold-control] {
 	min-width: var(--knomo-touch-target);
 	min-height: var(--knomo-touch-target);
 }
 
-.knomo-plugin .knomo-card-body > button[data-knomo-fold-control]:hover {
+.knomo-plugin .knomo-card-body button[data-knomo-fold-control]:hover {
 	color: var(--text-accent-hover);
 	background: var(--background-modifier-hover);
 }
 
-.knomo-plugin .knomo-card-body > button[data-knomo-fold-control]:focus-visible,
+.knomo-plugin .knomo-card-body button[data-knomo-fold-control]:focus-visible,
 .knomo-plugin .knomo-card-content [data-knomo-fold-continuation]:focus-visible:not([data-knomo-pointer-focus]) {
 	outline: 2px solid var(--interactive-accent);
 	outline-offset: 2px;

@@ -114,7 +114,7 @@ export const zhCN = {
 	"settings.presentation.heading": "展示偏好",
 	"settings.recentTimeFlow.name": "近三天时间流",
 	"settings.autoFoldLongCards.name": "自动折叠长卡片",
-	"settings.autoFoldLongCards.desc": "在这台设备上的笔记列表中试用短预览。",
+	"settings.autoFoldLongCards.desc": "在本机的笔记列表中预览长卡片的前六行左右。文字搜索和勾事记始终显示全文。",
 	"card.fold.expand": "展开全文",
 	"card.fold.collapse": "收起",
 	"settings.reduceGlass.name": "减少玻璃效果",

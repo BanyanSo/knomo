@@ -7,7 +7,7 @@ import { getRecordStatsSearchFilterKey } from "./viewFilters";
 import type { SidebarNav } from "./viewNavigation";
 import type { CatalogCoverage } from "../types/catalog";
 import type { FavoriteSort } from "../types/favorite";
-import type { SearchSourceContext } from "./SearchSourceScope";
+import { getSearchSourceKey, type SearchSourceContext } from "./SearchSourceScope";
 import type { AcceptedSearch } from "./SearchSession";
 
 export function catalogCoverageKey(coverage: CatalogCoverage | null): string {
@@ -43,14 +43,25 @@ export function getStateKey(parts: readonly (string | number)[]): string {
 	}).join("");
 }
 
-export function getCardFlowFoldScope(current: SearchSourceContext, result: AcceptedSearch | null): string | null {
-	// 已提交的查询仍描述屏幕上的列表，输入中或请求等待的查询不能改变卡片显示。
-	const source = result?.source ?? current;
-	if (source.activeNav !== current.activeNav) return null;
-	if (result && (result.terms.length > 0 || result.dateOrigin !== null || result.searchDate !== null)) return null;
-	if (source.recordStatsSearchFilter !== null || source.activeNav !== "all" && source.activeNav !== "favorites") return null;
-	if (!["all", "week", "month", "last-month", "last-7", "last-30"].includes(source.scopeFilter)) return null;
-	return getStateKey([source.activeNav, source.scopeFilter, source.activeTagKey ?? ""]);
+export function getCardFlowFoldScope(current: SearchSourceContext, result: AcceptedSearch | null,
+	browse?: { selectedDate?: string | null; acceptedBatchId?: number | null }): string | null {
+	if (current.activeNav === "shuffleDay") return browse?.selectedDate ? getStateKey(["shuffle-day", browse.selectedDate]) : null;
+	if (current.activeNav === "random") {
+		if (browse?.selectedDate) return getStateKey(["random-day", browse.selectedDate]);
+		return browse?.acceptedBatchId != null ? getStateKey(["random", browse.acceptedBatchId]) : null;
+	}
+	if (!["all", "favorites", "review"].includes(current.activeNav ?? "all") || current.recordStatsSearchFilter?.type === "things") return null;
+	const sourceKey = getSearchSourceKey(current);
+	if (result?.source && getSearchSourceKey(result.source) !== sourceKey || result?.terms.length) return null;
+	const date = result?.searchDate;
+	const search = date?.kind === "range" ? [date.fromDate, date.toDate] : date ? [date.fromMonthDay, date.toMonthDay] : null;
+	// 首页近期窗口的起点不属于筛选条件。相对日期只取已接收的值，避免跨午夜提前换列表。
+	const filter = result?.filter;
+	const period = current.activeNav === "review" || current.scopeFilter === "anniversary"
+		? [filter?.toDate, filter?.monthDay, filter?.dayOfMonth, filter?.excludeDate]
+		: ["week", "month", "last-month", "last-7", "last-30"].includes(current.scopeFilter)
+			? [filter?.fromDate, filter?.toDate] : null;
+	return JSON.stringify([sourceKey, search, period]);
 }
 
 export function getCardFlowViewStateKey(options: CardFlowViewStateKeyOptions): string {

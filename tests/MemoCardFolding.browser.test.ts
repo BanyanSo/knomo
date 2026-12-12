@@ -12,16 +12,17 @@ const button = "[data-knomo-fold-control]";
 const content = ".knomo-card-content";
 const article = (id: string, html: string, extra = "") => `<article class="knomo-card" id="${id}"><div class="knomo-card-body"><div class="knomo-card-content markdown-rendered">${html}</div>${extra}</div></article>`;
 
-async function boot(page: Page, markup: string, bundle: string, width: number, theme = "theme-light"): Promise<void> {
+async function boot(page: Page, markup: string, bundle: string, width: number, theme = "theme-light", lang = "en", mobile = false): Promise<void> {
 	page.setDefaultTimeout(7000);
 	await page.setViewportSize({ width: width + 20, height: 520 });
-	await page.setContent(`<body class="${theme}"><main class="knomo-plugin"><div class="knomo-card-flow fold-fixture">${markup}</div></main></body>`);
+	await page.setContent(`<body lang="${lang}" class="${theme}"><main class="knomo-plugin${mobile ? " is-layout-mobile" : ""}"><div class="knomo-card-flow fold-fixture">${markup}</div></main></body>`);
 	await page.addStyleTag({ content: readFileSync("styles.css", "utf8") + `
 		.knomo-plugin { --knomo-content-font: Arial, sans-serif; --knomo-content-size: 16px; --knomo-text-meta: 12px; }
 		.knomo-plugin .fold-fixture { display: block; height: 460px; width: ${width}px; overflow: auto; padding: 0; }
 		.fold-fixture article { box-sizing: border-box; }
 		.fold-fixture :is(p, li) { font-size: inherit; }
 	` });
+	await page.locator("#chinese").evaluateAll(els => els.forEach(el => el.classList.add("is-cjk-content")));
 	await page.addScriptTag({ content: bundle });
 	await page.evaluate(() => {
 		const win = window as any;
@@ -34,6 +35,7 @@ async function boot(page: Page, markup: string, bundle: string, width: number, t
 		win.fold = { controller, mounted, root, track: (ready = true) => {
 			for (const { card, memo } of mounted()) {
 				const body = card.querySelector(".knomo-card-content");
+				if (body && /[窗以]/.test(body.textContent ?? "")) card.classList.add("is-cjk-content");
 				if (body?.hasChildNodes()) controller.track(body, memo.id, ready);
 			}
 		} };
@@ -50,7 +52,7 @@ test("Chromium 测量六行预算、完整清单、图文顺序和复杂块回�
 		bundle: true, write: false, format: "iife",
 		globalName: "FoldTest", plugins: [{ name: "fixture-host", setup(builder) {
 			builder.onResolve({ filter: /^obsidian$/ }, () => ({ path: "obsidian", namespace: "fixture-host" }));
-			builder.onLoad({ filter: /.*/, namespace: "fixture-host" }, () => ({ contents: 'export const getLanguage = () => "en";' }));
+			builder.onLoad({ filter: /.*/, namespace: "fixture-host" }, () => ({ contents: 'export const getLanguage = () => document.body.lang;' }));
 		} }] });
 	const bundle = buildResult.outputFiles[0].text;
 	const browser = await chromium.launch({ channel: process.env.KNOMO_LAYOUT_BROWSER || "chromium", headless: true });
@@ -148,17 +150,17 @@ test("Chromium 测量六行预算、完整清单、图文顺序和复杂块回�
 				const result = await toggle.evaluate((el: HTMLElement) => {
 					const { root } = (window as any).fold;
 					const top = root.getBoundingClientRect().top;
-					const height = el.getBoundingClientRect().height;
+					const { height, width } = el.getBoundingClientRect();
 					root.scrollTop = el.getBoundingClientRect().bottom - top - root.clientHeight + 1;
 					el.click();
 					const line = document.querySelector("[data-knomo-fold-continuation]")!.getClientRects()[0];
 					const bottom = line.bottom - top;
 					root.scrollTop += el.getBoundingClientRect().bottom - top - 260;
 					el.click();
-					return { height, bottom, top: el.getBoundingClientRect().top - top };
+					return { height, width, bottom, top: el.getBoundingClientRect().top - top };
 				});
 				assert.ok(Math.abs(result.top - 64) <= 1 && result.bottom <= 351, JSON.stringify(result));
-				assert.ok(result.height >= 44, JSON.stringify(result));
+				assert.ok(result.height >= 44 && result.width >= 44, JSON.stringify(result));
 			} finally { await page.close(); }
 		});
 		await t.test("struck text keeps its meaning and trailing links remain navigable after expansion", async () => {
@@ -200,45 +202,50 @@ test("Chromium 测量六行预算、完整清单、图文顺序和复杂块回�
 					+ article("code", `<h2>Setup</h2><p>Read this:</p><pre>${"code\n".repeat(45)}</pre>`)
 					+ article("table", `<table><tbody>${"<tr><td>Cell</td></tr>".repeat(28)}</tbody></table>`)
 					+ article("callout", `<div class="callout"><blockquote>${lines(20)}</blockquote></div>`);
-				for (const [width, theme] of [[760, "theme-light"], [320, "theme-dark"]] as const) {
-					await boot(page, samples, bundle, width, theme);
+				for (const [width, theme, lang, mobile] of [[760, "theme-light", "en", false], [320, "theme-light", "en", false], [320, "theme-dark", "en", false], [320, "theme-dark", "zh", false], [320, "theme-dark", "zh", true]] as const) {
+					await boot(page, samples, bundle, width, theme, lang, mobile);
 					const baseline = await page.locator(`article ${content}`).evaluateAll(elements => Object.fromEntries(elements.map(element => {
 						const rect = element.getBoundingClientRect();
 						return [element.closest("article")!.id, { width: rect.width, height: rect.height, line: parseFloat(getComputedStyle(element).lineHeight) }];
 					})));
 					await page.evaluate(() => (window as any).fold.track());
 					await page.locator(`#english ${button}`).waitFor();
-					for (const id of ["line-5", "line-6", "line-7", "photo", "code", "table", "callout"]) assert.equal(await page.locator(`#${id} ${button}`).count(), 0, id);
+					for (const id of ["line-5", "line-6", "photo", "code", "table", "callout"]) assert.equal(await page.locator(`#${id} ${button}`).count(), 0, id);
 					for (const id of ["line-9", "reading", "english", "chinese", "similar-a", "similar-b", "list", "illustrated"]) {
 						assert.equal(await page.locator(`#${id} ${button}`).count(), 1, id);
 					}
 					const measured = await page.locator("article").evaluateAll(elements => Object.fromEntries(elements.map(card => {
 						const body = card.querySelector<HTMLElement>(".knomo-card-content")!;
 						const toggle = card.querySelector<HTMLElement>("[data-knomo-fold-control]");
-						const shown = body.innerText;
+						const shown = body.innerText.replace(toggle?.innerText ?? "", "").trimEnd();
+						const rect = body.getBoundingClientRect();
+						const F = Math.max(rect.bottom, toggle?.getBoundingClientRect().bottom ?? rect.bottom) - rect.top;
 						const original = body.querySelector<HTMLElement>("[data-knomo-fold-hidden]");
 						const excerpt = body.querySelector<HTMLElement>("[data-knomo-fold-excerpt]");
 						const originalText = Array.from(original?.childNodes ?? []).map(node => node.nodeName === "BR" ? "\n" : node.textContent).join("");
-						const suffix = excerpt ? originalText.slice(excerpt.textContent!.length).trimStart() : originalText.trimStart();
+						const suffix = excerpt ? originalText.slice(excerpt.firstChild!.textContent!.length).trimStart() : originalText.trimStart();
 						return [card.id, { visible: shown, next: suffix?.slice(0, 65),
-							height: body.getBoundingClientRect().height, control: toggle ? toggle.getBoundingClientRect().height + 6 : 0 }];
+							height: rect.height, F, control: !toggle ? null : body.contains(toggle) ? "inline" : "below" }];
 					})));
 					for (const [id, record] of Object.entries(measured)) {
 						if (!record.control) continue;
 						const full = baseline[id];
 						assert.ok(record.height <= full.line * 6 + 0.5, id);
-						assert.ok(full.height - record.height - record.control >= full.line - 0.5, id);
+						assert.ok(full.height - record.F >= full.line - 0.5, id);
 					}
+					assert.equal(measured["line-7"].control, mobile ? null : "inline");
+					assert.equal(measured.list.control, "below");
+					assert.equal(await page.locator(`#english ${button}`).innerText(), lang === "zh" ? "展开全文" : "Read full memo");
 					assert.match(measured["similar-a"].visible, /Blue ink/);
 					assert.match(measured["similar-b"].visible, /Red ink/);
 					assert.match(measured["line-9"].next ?? "", /^Line 7\./);
 					assert.ok(measured["reading"].next);
-					assert.equal(await page.locator(`#illustrated ${button} + .knomo-card-images`).count(), 1);
+					assert.equal(await page.locator(`#illustrated ${button}`).evaluate(el => !!(el.compareDocumentPosition(el.closest("article")!.querySelector(".knomo-card-images")!) & Node.DOCUMENT_POSITION_FOLLOWING)), true);
 					assert.equal(await page.locator("#list ol").getAttribute("start"), "9");
 					assert.equal(await page.locator("#list li li").isVisible(), true);
 					for (const id of ["line-5", "line-6", "line-7", "line-8", "line-9", "reading", "english", "chinese", "list", "illustrated", "code"]) {
 						const full = baseline[id], view = measured[id];
-						t.diagnostic(JSON.stringify({ id, ...full, saving: full.height - view.height - view.control,
+						t.diagnostic(JSON.stringify({ id, theme, lang, mobile, ...full, P: view.height, F: view.F, position: view.control, savedLines: (full.height - view.F) / full.line,
 							last: view.visible.trimEnd().slice(-42), next: view.next }));
 					}
 				}
@@ -292,7 +299,7 @@ test("Chromium 测量六行预算、完整清单、图文顺序和复杂块回�
 				});
 				const toggle = page.locator(`#first ${button}`);
 				await toggle.waitFor();
-				const excerpt = await page.locator("#first [data-knomo-fold-excerpt]").innerText();
+				const excerpt = await page.locator("#first [data-knomo-fold-excerpt]").evaluate(el => el.firstChild!.textContent!);
 				await toggle.click();
 				assert.equal(await toggle.getAttribute("aria-expanded"), "true");
 				assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trimStart().slice(0, 12)), en.slice(excerpt.length).trimStart().slice(0, 12));
@@ -342,6 +349,207 @@ test("Chromium 测量六行预算、完整清单、图文顺序和复杂块回�
 				assert.equal(await page.locator("[data-knomo-fold-hidden]").count(), 0);
 			} finally { await page.close(); }
 		});
+		await t.test("pane isolation, zero width, owner window changes and idle cleanup", async () => {
+			const page = await browser.newPage();
+			try {
+				await boot(page, article("one", lines(24)), bundle, 520);
+				const result = await page.evaluate(async () => {
+					const { root, controller, track } = (window as any).fold;
+					const second = root.cloneNode(true) as HTMLElement;
+					root.parentElement.append(second);
+					const other = new (window as any).FoldTest.MemoCardFolding(() => [], () => false);
+					other.bind(second);
+					other.setEnabled(true);
+					other.setList("notes");
+					const body = second.querySelector<HTMLElement>(".knomo-card-content")!;
+					second.style.display = "none";
+					other.track(body, "one", true);
+					const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame); };
+					track();
+					await settle();
+					const hidden = second.querySelector("button") === null;
+					second.style.display = "";
+					await settle();
+					root.querySelector("button").click();
+					const independent = second.querySelector("button")?.getAttribute("aria-expanded") === "false"
+						&& root.querySelector("button").getAttribute("aria-expanded") === "true";
+					controller.setEnabled(false);
+					const frame = document.createElement("iframe");
+					document.body.append(frame);
+					const target = frame.contentDocument!;
+					target.head.append(document.querySelector("style")!.cloneNode(true));
+					target.body.className = "knomo-plugin";
+					target.body.append(second);
+					other.bind(second);
+					other.track(body, "one", true);
+					await settle();
+					const moved = second.querySelectorAll("button").length === 1 && body.ownerDocument === target;
+					let rounds = 0;
+					const measure = other.measure.bind(other);
+					other.measure = () => { rounds++; measure(); };
+					window.dispatchEvent(new Event("resize"));
+					await settle();
+					const idle = rounds;
+					frame.contentWindow!.dispatchEvent(new target.defaultView!.Event("resize"));
+					await settle();
+					const current = rounds;
+					other.dispose();
+					other.published(body, true);
+					await settle();
+					return { hidden, independent, moved, idle, current, clean: !second.querySelector("[data-knomo-fold-hidden],button,[data-knomo-fold-id]") };
+				});
+				assert.deepEqual(result, { hidden: true, independent: true, moved: true, idle: 0, current: 1, clean: true });
+			} finally { await page.close(); }
+		});
+		await t.test("plain text selection omits controls and narrow reflow matches a fresh card", async () => {
+			const page = await browser.newPage();
+			try {
+				const long = "👩🏽‍💻".repeat(170);
+				await boot(page, article("a", `<p>${long}</p>`) + article("b", `<p>${long}</p>`)
+					+ article("dots", lines(10).replace("Line 6.", "Line 6…")), bundle, 640);
+				await page.evaluate(() => (window as any).fold.track());
+				const a = page.locator(`#a ${button}`);
+				await a.waitFor();
+				const copy = await page.locator("#a .knomo-card-content").evaluate(el => {
+					const selection = getSelection()!;
+					selection.selectAllChildren(el);
+					const value = selection.toString().trim();
+					selection.removeAllRanges();
+					return value;
+				});
+				assert.match(copy, /^(👩🏽‍💻)+$/u);
+				assert.ok(copy.length < long.length);
+				await page.locator("#a .knomo-card-content").evaluate(el => getSelection()!.selectAllChildren(el));
+				await page.keyboard.press("ControlOrMeta+c");
+				await page.evaluate(() => {
+					const field = document.createElement("textarea");
+					document.body.append(field);
+					field.focus();
+				});
+				await page.keyboard.press("ControlOrMeta+v");
+				assert.equal((await page.locator("textarea").inputValue()).trim(), copy);
+				await page.evaluate(() => { document.querySelector("textarea")!.remove(); getSelection()!.removeAllRanges(); });
+				assert.doesNotMatch(await page.locator("#dots [data-knomo-fold-excerpt]").innerText(), /……/);
+				await a.click();
+				for (const width of [130, 640]) {
+					await page.evaluate(async width => {
+						(document.activeElement as HTMLElement).blur();
+						const { root, controller } = (window as any).fold;
+						root.style.width = width + "px";
+						controller.remeasure();
+						await new Promise(requestAnimationFrame);
+					}, width);
+					await a.click();
+					assert.equal(await page.locator("#a .knomo-card-content").innerText(), await page.locator("#b .knomo-card-content").innerText());
+					assert.equal(await a.getAttribute("aria-expanded"), "false");
+					await a.click();
+				}
+				await page.evaluate(() => (window as any).fold.controller.setEnabled(false));
+				assert.equal(await page.locator("#a .knomo-card-content").innerText(), long);
+			} finally { await page.close(); }
+		});
+		await t.test("inline toggles survive reflow, same-frame edits and stale breakpoints", async () => {
+			const page = await browser.newPage();
+			try {
+				for (const lang of ["en", "zh"]) {
+					const sample = lang === "en" ? en : zh;
+					await boot(page, article("note", `<p>${sample}</p>`) + article("short", lines(2))
+						+ article("seven", `<ul>${"<li>item</li>".repeat(7)}</ul>`)
+						+ article("complete", lines(3) + tasks.replace("<ol", "<ol reversed").replace(' start="9"', "")), bundle, 520, "theme-light", lang);
+					await page.evaluate(() => (window as any).fold.track());
+					const control = page.locator(`#note p ${button}`);
+					await control.waitFor();
+					assert.equal(await page.locator(`#seven ${button}`).count(), 0);
+					assert.equal(await page.locator(`#complete p ${button}`).count(), 1);
+					await page.locator(`#complete ${button}`).click();
+					assert.equal(await page.locator(`#complete .knomo-card-body > ${button}`).count(), 1);
+					const excerpt = page.locator("#note [data-knomo-fold-excerpt]");
+					const text = await excerpt.evaluate(el => el.firstChild!.textContent);
+					for (const key of ["Space", "Enter"]) {
+						await control.press(key);
+						assert.equal(await control.getAttribute("aria-expanded"), "true");
+						await control.evaluate(async el => {
+							(el as HTMLElement).focus();
+							(window as any).fold.controller.remeasure();
+							await new Promise(requestAnimationFrame);
+						});
+						await page.keyboard.press(key);
+						assert.equal(await control.getAttribute("aria-expanded"), "false");
+						assert.equal(await excerpt.evaluate(el => el.firstChild!.textContent), text);
+					}
+					await control.evaluate((el, html) => {
+						document.querySelector("#short .knomo-card-content")!.innerHTML = html;
+						document.querySelector("#note [data-knomo-fold-hidden]")!.textContent = "Replacement";
+						(el as HTMLElement).click();
+					}, lines(14));
+					await page.locator(`#short ${button}`).waitFor();
+					assert.equal(await page.locator("#note .knomo-card-content").innerText(), "Replacement");
+					assert.equal(await page.locator(`#note ${button}`).count(), 0);
+				}
+			} finally { await page.close(); }
+		});
+		await t.test("direct reset preserves both control positions and the following card", async () => {
+			const page = await browser.newPage();
+			try {
+				for (const inline of [false, true]) {
+					await boot(page, article("old", lines(12)) + article("below", lines(1)), bundle, 340);
+					await page.evaluate(() => (window as any).fold.track());
+					await page.locator(button).waitFor();
+					const result = await page.evaluate(inline => {
+						const { controller } = (window as any).fold;
+						const old = document.querySelector("#old")!;
+						const body = old.querySelector(".knomo-card-content")!;
+						const control = old.querySelector("button")!;
+						if (inline) body.querySelector("p")!.append(control);
+						else body.after(control);
+						const measure = () => [old.getBoundingClientRect().height, document.querySelector("#below")!.getBoundingClientRect().top];
+						const before = measure();
+						const memo = { id: "old", contentSnapshot: "same", dailyRef: { path: "Daily.md" } };
+						const seed = (window as any).FoldTest.createMemoRenderPlaceholders([{ memo, card: old }]);
+						controller.resetCards();
+						body.replaceChildren();
+						seed(memo, old);
+						controller.track(body, "old", false);
+						return { before, after: measure(), text: (body as HTMLElement).innerText };
+					}, inline);
+					assert.match(result.text, /Line 6/);
+					assert.doesNotMatch(result.text, /Line 7|Read full/);
+					assert.ok(result.before.every((v, i) => Math.abs(v - result.after[i]) <= 1), JSON.stringify(result));
+				}
+			} finally { await page.close(); }
+		});
+		await t.test("expanded handoffs keep original height and text without a live control", async () => {
+			const page = await browser.newPage();
+			try {
+				for (const direct of [true, false]) {
+					await boot(page, article("old", `<p>${en}</p>`) + article("below", lines(2)), bundle, 320);
+					await page.evaluate(() => (window as any).fold.track());
+					await page.locator(button).click();
+					const result = await page.evaluate(direct => {
+						const { controller } = (window as any).fold;
+						const { makeReadonlyMemoCard, createMemoRenderPlaceholders } = (window as any).FoldTest;
+						(document.activeElement as HTMLElement).blur();
+						const old = document.querySelector<HTMLElement>("#old")!;
+						const below = document.querySelector("#below")!;
+						const measure = (el: HTMLElement) => [el.getBoundingClientRect().height, below.getBoundingClientRect().top];
+						const before = measure(old);
+						const memo = { id: "old", contentSnapshot: "same", dailyRef: { path: "Daily.md" } };
+						const card = direct ? old : makeReadonlyMemoCard(old);
+						const seed = createMemoRenderPlaceholders([{ memo, card }]);
+						controller.resetCards();
+						const fresh = old.cloneNode(true) as HTMLElement;
+						const body = fresh.querySelector<HTMLElement>(".knomo-card-content")!;
+						body.replaceChildren();
+						card.replaceWith(fresh);
+						seed(memo, fresh);
+						controller.track(body, memo.id, false);
+						return { before, after: measure(fresh), text: body.innerText, clean: !body.querySelector("button,[id]") };
+					}, direct);
+					assert.equal(result.text.trim(), en);
+					assert.ok(result.clean && result.before.every((v, i) => Math.abs(v - result.after[i]) <= 1));
+				}
+			} finally { await page.close(); }
+		});
 		await t.test("Daily 刷新的只读交接保留预览、卡高与下方卡片位置，新正文重新测量", async () => {
 			const page = await browser.newPage();
 			try {
@@ -358,7 +566,7 @@ test("Chromium 测量六行预算、完整清单、图文顺序和复杂块回�
 						const below = document.querySelector("#below")!;
 						const bodyOf = (card: HTMLElement) => card.querySelector<HTMLElement>(".knomo-card-content")!;
 						const measure = (card: HTMLElement) => ({
-							text: bodyOf(card).innerText.trim(),
+							text: bodyOf(card).innerText.replace(card.querySelector<HTMLElement>("button")?.innerText ?? "", "").trim(),
 							height: card.getBoundingClientRect().height,
 							below: below.getBoundingClientRect().top,
 						});

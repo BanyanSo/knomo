@@ -1946,11 +1946,11 @@ export class KnomoView extends ItemView {
 				&& (snapshot.state === "locating" || snapshot.state === "ready") && !this.beaconPlaceholder) {
 				this.beaconPlaceholder = { memo: previous, card: makeReadonlyMemoCard(top), selection: snapshot.selection,
 					scope: this.getCardFlowViewStateKey() };
-				this.cardFolding?.releaseCard(top);
 				this.memoMarkdownRenderer.releaseCard(top, "card-flow");
 				this.relationCards?.release(top);
 				this.removeCardImageTargets(top);
 			}
+			this.cardFolding?.releaseCard(top);
 		}
 		this.renderCardFlow();
 		this.syncOpenCardBeaconActions();
@@ -5246,7 +5246,20 @@ export class KnomoView extends ItemView {
 	}
 
 	private getDisplayedCardFoldScope(): string | null {
-		return getCardFlowFoldScope(this.viewStateController.getSearchSourceContext(), this.viewStateController.search.result);
+		const source = this.viewStateController.getSearchSourceContext();
+		if (this.activeNav === "random") {
+			return getCardFlowFoldScope(source, null, this.randomDayOpen
+				? this.randomDayController.getSnapshot() : this.randomReunionController.getSnapshot());
+		}
+		if (this.activeNav === "shuffleDay") return getCardFlowFoldScope(source, null, this.shuffleDayController.getSnapshot());
+		const session = this.viewStateController.search;
+		const result = ["all", "favorites", "review", "things"].includes(this.activeNav) ? session.result : null;
+		if (!result && session.hasConditions) return null;
+		if (result?.source && (session.requestStatus === "pending" || session.requestStatus === "failed")
+			&& result.source.activeNav === source.activeNav && this.hasCommittedCatalogDesktopQuery) {
+			return getCardFlowFoldScope(result.source, result);
+		}
+		return getCardFlowFoldScope(source, result);
 	}
 
 	private syncCardFoldingPreference(): void {
@@ -5268,14 +5281,22 @@ export class KnomoView extends ItemView {
 
 	private syncCardFoldingList(presentation: CardFlowPresentation): void {
 		if (!this.cardFolding?.isEnabled()) return;
-		const scope = (presentation.type === "items" && presentation.mode === "memo") || presentation.loading
-			? this.getDisplayedCardFoldScope() : null;
-		this.cardFolding.setList(scope, presentation.type === "items" ? presentation.memos : undefined, this.cardFlowMemoChanges);
+		const items = presentation.type === "items" && presentation.mode === "memo" ? presentation.memos : undefined;
+		const session = this.viewStateController.search;
+		const pending = this.activeNav === "favorites" ? !this.hasCurrentFavoriteWindow()
+			: ["all", "review", "things"].includes(this.activeNav) && (!this.hasCommittedCatalogDesktopQuery
+				|| this.catalogDefaultWaiting || this.cardFlowError || session.requestStatus === "pending" || session.requestStatus === "failed");
+		// 提示头、等待与失败均不能当成已经接收的空结果。
+		if (!items?.length && (pending || presentation.loading)) return;
+		const scope = items?.length ? this.getDisplayedCardFoldScope() : null;
+		this.cardFolding.setList(scope, pending || presentation.loading ? undefined : items, this.cardFlowMemoChanges);
 	}
 
 	private trackCardFolding(card: HTMLElement, memo: MemoRecord): void {
 		if (!this.cardFolding?.isEnabled()) return;
-		if (card.parentElement !== this.cardFlowEl || card.matches("[data-beacon-top], [data-knomo-readonly-transition]")) {
+		if (card.parentElement !== this.cardFlowEl || card.matches("[inert], [data-beacon-placeholder], [data-knomo-readonly-transition]")
+			|| this.isDailyMemoRevoked(memo) || this.isRandomReunionMemoPending(memo)
+			|| card.hasAttribute("data-beacon-top") && (this.beaconPresentation?.state !== "ready" || !this.isCurrentBeacon(memo))) {
 			this.cardFolding.releaseCard(card);
 			return;
 		}
@@ -5711,14 +5732,14 @@ export class KnomoView extends ItemView {
 		}
 		const generation = this.renderGeneration + 1;
 		this.renderGeneration = generation;
+		this.syncCardFoldingList(presentation);
 		const seedPlaceholder = createMemoRenderPlaceholders(this.getDirectCardElements(this.cardFlowEl).flatMap(card => {
 			const key = card.getAttr("data-memo-render-key") ?? card.getAttr("data-memo-id");
 			const memo = key ? this.renderedCardMemos.get(key) : undefined;
 			return memo ? [{ memo, card }] : [];
-		}));
+		}), this.cardFlowMemoChanges, this.cardFolding?.isEnabled() && this.getDisplayedCardFoldScope() !== null);
 		this.cardImageCache.capture(this.cardFlowEl, Platform.isMobile ? this.cardFlowEl : null, scrollTop);
 		this.cardFolding?.resetCards();
-		this.syncCardFoldingList(presentation);
 		this.memoMarkdownRenderer.clear();
 		this.cardImageLoadQueue.clear("card-flow");
 		this.cardFlowCoordinator.resetFlowRuntime(this.containerEl.win);
@@ -6288,7 +6309,8 @@ export class KnomoView extends ItemView {
 		this.syncCardFoldingList(presentation);
 		const pendingVisibleCount = this.cardFlowCoordinator.getPendingVisibleCount(this.renderGeneration);
 		const readingChanges = this.cardFlowMemoChanges ?? this.dailyReadingBodies?.match(mounted.map(item => item.memo), presentation.memos);
-		const seedPlaceholder = createMemoRenderPlaceholders(mounted, readingChanges);
+		const seedPlaceholder = createMemoRenderPlaceholders(mounted, readingChanges,
+			this.cardFolding?.isEnabled() && this.getDisplayedCardFoldScope() !== null);
 		const visibleCount = Math.min(
 			presentation.memos.length,
 			Math.max(this.getInitialCardBatchSize(), existingCards.size, pendingVisibleCount ?? 0),

@@ -2919,6 +2919,94 @@ test("拾星重读期间保留卡片节点，取消当前卡片后接续相邻�
 	} finally { dom.dispose(); }
 });
 
+test("displayed fold scope survives waiting and releases revoked beacons", async t => {
+	const h = await fixture({ immediate: true });
+	const dom = new JSDOM('<main><article data-beacon-top><div class="knomo-card-content"></div></article></main>', { pretendToBeVisual: true });
+	const { MemoCardFolding } = await import("../src/ui/MemoCardFolding");
+	const { getMemoRenderKey } = await import("../src/ui/MemoRenderRevision");
+	const root = dom.window.document.querySelector("main")!, card = root.querySelector("article")!, body = card.firstElementChild as HTMLElement;
+	const memo = h.memos[0]!;
+	const controller = new MemoCardFolding(() => [{ memo, card }], () => false);
+	controller.bind(root);
+	controller.setEnabled(true);
+	t.after(() => { controller.dispose(); dom.window.close(); });
+	const view = Object.assign(h.view, { cardFlowEl: root, cardFolding: controller, beaconPresentation: { state: "ready" },
+		isCurrentBeacon: () => true, memoMarkdownRenderer: { hasRenderedMemo: () => true } }) as unknown as {
+		syncCardFoldingList(presentation: object): void; trackCardFolding(card: HTMLElement, memo: MemoViewItem): void;
+	};
+	const state = h.view.viewStateController, session = state.search;
+	const accept = () => session.commitResult(session.getFilter(), 0, "", { source: state.getSearchSourceContext(), sourceFilter: {}, today: new Date() });
+	const items = { type: "items", mode: "memo", memos: h.memos, headers: [] };
+	accept();
+	view.syncCardFoldingList(items);
+	view.trackCardFolding(card, memo);
+	const tracked = controller as unknown as { cards: Map<HTMLElement, unknown>; expanded: Set<string> };
+	assert.ok(tracked.cards.has(body));
+	card.setAttribute("inert", "");
+	view.trackCardFolding(card, memo);
+	assert.equal(tracked.cards.size, 0);
+	card.removeAttribute("inert");
+	const key = getMemoRenderKey(memo);
+	tracked.expanded.add(key);
+	session.toggleShortcut("week");
+	session.beginRequest();
+	view.syncCardFoldingList({ ...items, memos: [], loading: true });
+	assert.ok(tracked.expanded.has(key));
+	accept();
+	view.syncCardFoldingList(items);
+	assert.equal(tracked.expanded.size, 0);
+	view.trackCardFolding(card, memo);
+	session.updateDraft("unique-twelfth");
+	session.submit();
+	session.beginRequest();
+	session.requestStatus = "failed";
+	view.syncCardFoldingList(items);
+	assert.ok(tracked.cards.has(body));
+	accept();
+	view.syncCardFoldingList(items);
+	assert.equal(tracked.cards.size, 0);
+	session.updateDraft("");
+	session.submit();
+	session.toggleShortcut("week");
+	accept();
+	view.syncCardFoldingList(items);
+	view.trackCardFolding(card, memo);
+	assert.ok(tracked.cards.has(body));
+	tracked.expanded.add(key);
+	view.syncCardFoldingList({ ...items, memos: [] });
+	assert.equal(tracked.expanded.size, 0);
+});
+
+test("fold scopes distinguish accepted random batches and both daily entry points", async () => {
+	const h = await fixture({ immediate: true });
+	const state = h.view.viewStateController;
+	state.activeNav = "random";
+	state.search.updateDraft("old query");
+	state.search.submit();
+	const view = h.view as unknown as { getDisplayedCardFoldScope(): string | null };
+	const scope = () => view.getDisplayedCardFoldScope();
+	const first = scope();
+	assert.ok(first);
+	const old = h.random.getSnapshot().memos!;
+	h.random.reconcileMemos([...old], old);
+	assert.equal(scope(), first);
+	const refresh = h.random.refresh();
+	assert.equal(scope(), first);
+	await refresh;
+	const second = scope();
+	assert.ok(second && second !== first);
+	let selectedDate: string | null = DATE;
+	Object.assign(view, { randomDayController: { getSnapshot: () => ({ selectedDate }) } });
+	const day = scope();
+	assert.ok(day && day !== second);
+	selectedDate = "2026-01-01";
+	assert.notEqual(scope(), day);
+	selectedDate = null;
+	assert.equal(scope(), second);
+	state.activeNav = "shuffleDay";
+	assert.ok(scope() && scope() !== day && scope() !== second);
+});
+
 async function fixture(options: { body?: string; otherBody?: string; immediate?: boolean; catalogGate?: Promise<void>; deletePresentation?: boolean; sidebarIndexes?: boolean;
 	refreshViews?: boolean; rejectStalePublication?: boolean; onConfirmed?: () => void } = {}) {
 	await ensureObsidianStub();

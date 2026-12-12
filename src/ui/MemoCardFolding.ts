@@ -1,6 +1,6 @@
 import { t } from "../i18n";
 import type { MemoViewItem } from "../types/memoView";
-import { FOLD_CONTINUATION, FOLD_CONTROL, FOLD_EXCERPT, FOLD_HIDDEN, findMemoCardPreview, type MemoCardPreview } from "./MemoCardFoldPreview";
+import { FOLD_CONTINUATION, FOLD_CONTROL, FOLD_EXCERPT, FOLD_HIDDEN, PREVIEW_LINES, fitsPreview, foldFootprint, lastPlainParagraph, findMemoCardPreview, type MemoCardPreview } from "./MemoCardFoldPreview";
 import { focusMemoReadingTarget, MemoReadingPosition, type MountedMemoCard } from "./MemoReadingContinuity";
 import { getMemoRenderKey } from "./MemoRenderRevision";
 import { isKeyboardActivation, releaseNavigationFocus } from "./NavigationFocus";
@@ -10,6 +10,7 @@ interface FoldCard {
 	key: string;
 	ready: boolean;
 	waitingForBlur?: boolean;
+	textChanged?: boolean;
 	focusOnPublish?: Element;
 	size?: { width: number; height: number };
 	button?: HTMLButtonElement;
@@ -74,7 +75,7 @@ export class MemoCardFolding {
 	private readonly onFocusOut = (event: FocusEvent) => {
 		const content = (event.target as Element | null)?.closest<HTMLElement>(".knomo-card-content");
 		const card = content && this.cards.get(content);
-		if (card?.waitingForBlur && !content!.contains(event.relatedTarget as Node | null)) this.schedule(card);
+		if (card?.waitingForBlur && (event.relatedTarget === card.button || !content!.contains(event.relatedTarget as Node | null))) this.schedule(card);
 	};
 
 	constructor(private readonly getMounted: () => MountedMemoCard[], private readonly hasPendingScrollRestore: () => boolean) {}
@@ -139,7 +140,7 @@ export class MemoCardFolding {
 		this.observe();
 		this.resize?.observe(content);
 		if (ready) this.schedule(card);
-		else if (!this.expanded.has(key)) content.setAttribute("data-knomo-fold-placeholder", "");
+		else if (!this.expanded.has(key) && !content.querySelector(".knomo-fold-static")) content.setAttribute("data-knomo-fold-placeholder", "");
 	}
 
 	releaseCard(card: HTMLElement): void {
@@ -199,8 +200,8 @@ export class MemoCardFolding {
 
 	private forget(card: FoldCard): void {
 		if (this.readingText?.card === card) this.readingText = undefined;
-		this.clearPreview(card);
 		this.removeButton(card);
+		this.clearPreview(card);
 		card.content.removeAttribute("data-knomo-fold-placeholder");
 		this.pending.delete(card);
 		this.selected.delete(card);
@@ -250,11 +251,14 @@ export class MemoCardFolding {
 	}
 
 	private onMutations(records: MutationRecord[], schedule = true): void {
-		for (const { target } of records) {
+		for (const { target, type } of records) {
 			const element = target.nodeType === 1 ? target as Element : target.parentElement;
 			const content = element?.closest<HTMLElement>(".knomo-card-content");
 			const card = content && this.cards.get(content);
-			if (card?.ready) this.pending.add(card);
+			if (card?.ready) {
+				if (card.preview && type !== "attributes") card.textChanged = true;
+				this.pending.add(card);
+			}
 		}
 		if (schedule && this.pending.size > 0) this.scheduleFrame();
 	}
@@ -307,52 +311,92 @@ export class MemoCardFolding {
 			const measurable = cards.filter(card => {
 				if (!card.ready || this.cards.get(card.content) !== card || !root.contains(card.content)
 					|| card.content.closest("[data-knomo-readonly-transition]")) return false;
-				card.waitingForBlur = card.content.contains(card.content.ownerDocument.activeElement);
+				const active = card.content.ownerDocument.activeElement;
+				card.waitingForBlur = active !== card.button && card.content.contains(active);
 				if (card !== collapse && hasSelectedText(card.content)) this.selected.add(card);
 				else this.selected.delete(card);
 				if (!card.waitingForBlur && !this.selected.has(card)) return true;
 				this.recordSize(card);
 				return false;
 			});
-			for (const card of measurable) this.clearPreview(card);
-			// 先恢复全部自然正文，再成批读取断点。最后统一核算加入按钮后的实际高度。
+			const focused = measurable.find(card => card.button === win.document.activeElement);
+			// 在移走按钮前撑住展开卡，避免末屏被截短。
+			const heights = measurable.flatMap(card => {
+				const body = card.content.parentElement;
+				return body && this.expanded.has(card.key) ? [{ body, height: body.getBoundingClientRect().height }] : [];
+			});
+			for (const { body, height } of heights) {
+				held.set(body, body.style.minHeight);
+				body.style.minHeight = `${height}px`;
+			}
+			for (const card of measurable) {
+				card.button?.remove();
+				this.clearPreview(card);
+			}
 			const plans = measurable.map(card => {
 				const content = card.content;
 				const bounds = content.getBoundingClientRect();
-				const style = win.getComputedStyle(content);
-				const line = readingLineHeight(style);
-				const plan = bounds.width > 0 && line > 0 && bounds.height > 6 * line
+				const line = readingLineHeight(win.getComputedStyle(content));
+				const plan = bounds.width > 0 && line > 0 && bounds.height > PREVIEW_LINES * line
 					? findMemoCardPreview(content, line) : undefined;
 				const expanded = this.expanded.has(card.key);
-				const body = expanded && plan ? content.parentElement : null;
-				const height = body?.getBoundingClientRect().height;
-				return { card, bounds, line, plan, expanded, body, height };
+				const end = expanded && plan ? lastPlainParagraph(content) : undefined;
+				return { card, bounds, line, plan, expanded, end };
 			});
-			for (const { card, plan, expanded, body, height } of plans) {
+			for (const { card, plan } of plans) {
 				if (!plan) continue;
-				// 测量展开卡的预览时撑住外层，防止列表末尾的滚动位置被浏览器截短。
-				if (body && height) {
-					held.set(body, body.style.minHeight);
-					body.style.minHeight = `${height}px`;
-				}
-				this.showButton(card, expanded);
+				this.showButton(card, false);
 				this.applyPreview(card, plan);
 			}
-			const valid = plans.map(({ card, bounds, line, plan }) => {
-				if (!plan || !card.button || !card.content.parentElement) return false;
-				const button = card.button.getBoundingClientRect();
-				const body = win.getComputedStyle(card.content.parentElement);
-				const folded = card.content.getBoundingClientRect().height;
-				const gap = Number.parseFloat(body.rowGap) || 0;
-				return folded <= 6 * line + 0.5 && bounds.height - folded - button.height - gap >= line - 0.5;
+			const trials = plans.map(({ card, plan }) => {
+				if (!plan || !card.button) return;
+				const paragraph = card.excerpt ?? lastPlainParagraph(card.content);
+				if (!paragraph) return { below: plan };
+				if (!plan.excerpt) return { below: plan, inline: plan, paragraph };
+				const text = paragraph.firstChild as Text;
+				const right = paragraph.getBoundingClientRect().right - paragraph.lastElementChild!.getBoundingClientRect().width;
+				const below = plan.excerpt.fit(text, right);
+				const inline = plan.excerpt.fit(text, right - card.button.getBoundingClientRect().width - 5);
+				return { paragraph, below: below && { ...plan, excerpt: below }, inline: inline && { ...plan, excerpt: inline } };
 			});
-			for (const [index, { card, expanded }] of plans.entries()) {
-				if (valid[index]) {
-					if (expanded) this.clearPreview(card);
-				} else {
-					this.clearPreview(card);
+			for (const [i, trial] of trials.entries()) {
+				if (!trial) continue;
+				const card = plans[i].card;
+				if (trial.inline && trial.paragraph) {
+					this.setExcerpt(card, trial.inline);
+					trial.paragraph.append(card.button!);
+				} else if (trial.below) this.setExcerpt(card, trial.below);
+			}
+			const valid = (i: number, inline: boolean) => {
+				const { card, bounds, line } = plans[i];
+				const trial = trials[i];
+				if (!trial || !(inline ? trial.inline : trial.below) || !card.button) return false;
+				const button = card.button.getBoundingClientRect();
+				const body = card.content.getBoundingClientRect();
+				return fitsPreview(line, bounds.height, body.height, foldFootprint(body, button), inline)
+					&& (!inline || sameLine(trial.paragraph!, button));
+			};
+			const accepted = trials.map((trial, i) => valid(i, !!trial?.inline));
+			const retry = trials.flatMap((trial, i) => trial?.inline && trial.below && !accepted[i] ? [i] : []);
+			for (const i of retry) {
+				const { card } = plans[i];
+				card.content.after(card.button!);
+				this.setExcerpt(card, trials[i]!.below!);
+			}
+			for (const i of retry) accepted[i] = valid(i, false);
+			for (const [i, { card, expanded, end }] of plans.entries()) {
+				if (!accepted[i]) {
 					this.removeButton(card);
+					this.clearPreview(card);
+				} else if (expanded) {
+					card.button?.remove();
+					this.clearPreview(card);
+					this.showButton(card, true, end);
 				}
+			}
+			if (focused && win.document.activeElement === win.document.body) {
+				if (focused.button) focused.button.focus({ preventScroll: true });
+				else focusMemoReadingTarget(focused.content);
 			}
 			for (const { card } of plans) this.recordSize(card);
 		} finally {
@@ -382,19 +426,33 @@ export class MemoCardFolding {
 			const excerpt = card.content.ownerDocument.createElement("p");
 			excerpt.setAttribute(FOLD_EXCERPT, "");
 			excerpt.textContent = preview.excerpt.text;
+			const dots = excerpt.ownerDocument.createElement("span");
+			dots.className = "knomo-fold-ellipsis";
+			dots.setAttribute("aria-hidden", "true");
+			dots.textContent = "…";
+			excerpt.append(dots);
 			preview.hidden[0].before(excerpt);
 			card.excerpt = excerpt;
 		}
 	}
 
+	private setExcerpt(card: FoldCard, preview: MemoCardPreview): void {
+		if (!card.excerpt || !preview.excerpt) return;
+		card.preview = preview;
+		const { text } = preview.excerpt;
+		card.excerpt.firstChild!.textContent = text;
+		card.excerpt.querySelector(".knomo-fold-ellipsis")!.textContent = /(?:…|\.{3})$/u.test(text) ? "" : "…";
+	}
+
 	private clearPreview(card: FoldCard): void {
 		for (const block of card.preview?.hidden ?? []) block.removeAttribute(FOLD_HIDDEN);
 		card.preview = undefined;
+		card.textChanged = false;
 		card.excerpt?.remove();
 		card.excerpt = undefined;
 	}
 
-	private showButton(card: FoldCard, expanded: boolean): void {
+	private showButton(card: FoldCard, expanded: boolean, paragraph?: HTMLElement): void {
 		const doc = card.content.ownerDocument;
 		if (!card.button) {
 			const button = doc.createElement("button");
@@ -408,9 +466,10 @@ export class MemoCardFolding {
 			}
 			button.setAttribute("aria-controls", card.content.id);
 			button.addEventListener("click", event => this.toggle(card, isKeyboardActivation(event)));
-			card.content.after(button);
 			card.button = button;
 		}
+		if (paragraph) paragraph.append(card.button);
+		else card.content.after(card.button);
 		card.button.textContent = expanded ? t("card.fold.collapse") : t("card.fold.expand");
 		card.button.setAttribute("aria-expanded", String(expanded));
 	}
@@ -429,6 +488,8 @@ export class MemoCardFolding {
 	private toggle(card: FoldCard, keyboard: boolean): void {
 		const root = this.root;
 		if (!root?.contains(card.content) || this.cards.get(card.content) !== card || !card.button) return;
+		this.onMutations(this.mutations?.takeRecords() ?? []);
+		const focused = card.content.ownerDocument.activeElement === card.button;
 		this.cancelReading();
 		root.classList.add("knomo-fold-layout");
 		const preview = card.preview;
@@ -436,16 +497,27 @@ export class MemoCardFolding {
 			const excerpt = preview.excerpt;
 			const text = card.excerpt?.firstChild as Text | undefined;
 			const before = text && textRect(text, text.length, true)?.bottom;
-			this.expanded.add(card.key);
+			const stale = card.textChanged || !card.content.contains(preview.next)
+				|| (excerpt && (!card.content.contains(excerpt.end.node) || !card.content.contains(excerpt.next.node)
+					|| excerpt.next.offset >= excerpt.next.node.length));
+			card.button.remove();
 			this.clearPreview(card);
-			this.showButton(card, true);
+			if (stale) {
+				this.removeButton(card);
+				if (focused) focusMemoReadingTarget(card.content);
+				this.schedule(card);
+				root.classList.remove("knomo-fold-layout");
+				return;
+			}
+			this.expanded.add(card.key);
+			this.showButton(card, true, lastPlainParagraph(card.content));
 			let next = preview.next.getBoundingClientRect();
 			if (excerpt && before !== undefined) {
 				const end = textRect(excerpt.end.node, excerpt.end.offset, true);
 				if (end) root.scrollTop += end.bottom - before;
 				next = textRect(excerpt.next.node, excerpt.next.offset) ?? next;
 			}
-			if (keyboard || card.content.ownerDocument.activeElement === card.button) {
+			if (keyboard || focused) {
 				// 指针展开后按钮移到长文末尾，焦点也跟随续读起点。
 				if (excerpt) focusExcerptContinuation(excerpt.next, keyboard);
 				else focusMemoReadingTarget(preview.next, keyboard);
@@ -469,6 +541,18 @@ export class MemoCardFolding {
 		this.mutations?.takeRecords();
 		root.classList.remove("knomo-fold-layout");
 	}
+}
+
+function sameLine(paragraph: HTMLElement, button: DOMRect): boolean {
+	const bounds = paragraph.getBoundingClientRect();
+	if (button.right > bounds.right + 0.5 || button.left < bounds.left - 0.5 || paragraph.scrollWidth > paragraph.clientWidth + 1) return false;
+	const walker = paragraph.ownerDocument.createTreeWalker(paragraph, 4);
+	let last: Text | undefined;
+	for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+		if (node.textContent?.trim() && !node.parentElement?.closest("button, .knomo-fold-ellipsis")) last = node as Text;
+	}
+	const rect = last && textRect(last, last.data.trimEnd().length, true);
+	return !!rect && rect.right <= button.left + 0.5 && rect.top < button.bottom && rect.bottom > button.top;
 }
 
 function hasSelectedText(content: HTMLElement): boolean {

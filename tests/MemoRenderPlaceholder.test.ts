@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { fitsPreview, PREVIEW_LINES } from "../src/ui/MemoCardFoldPreview";
+import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 import { createMemoRenderPlaceholders, makeReadonlyMemoCard } from "../src/ui/MemoRenderPlaceholder";
 import type { MemoViewItem } from "../src/types/memoView";
@@ -25,6 +27,32 @@ test("只读卡片及其正文占位保留可见预览并移除折叠操作、ID
 	assert.equal(readonly.hasAttribute("inert"), true);
 	assert.equal(fresh.querySelector("[data-knomo-render-placeholder]")?.hasAttribute("inert"), true);
 	assert.ok(old.querySelector("[data-knomo-fold-control]"));
+	dom.window.close();
+});
+
+test("preview budget and net savings tolerate half a pixel", () => {
+	assert.ok(readFileSync("styles.css", "utf8").includes(`max-height: ${PREVIEW_LINES}lh;`));
+	assert.equal(fitsPreview(26, 182, 156, 156.5, true), true);
+	assert.equal(fitsPreview(26, 182, 156, 156.51, false), false);
+	assert.equal(fitsPreview(26, 300, 156, 156.51, true), false);
+	assert.equal(fitsPreview(26, 300, 156, 186, false), true);
+});
+
+test("inline handoffs freeze the visible body before reset and strip bindings", () => {
+	const dom = new JSDOM('<article><div class="knomo-card-content" id="body"><p data-knomo-fold-excerpt>Visible<button data-knomo-fold-control>Read</button></p><p data-knomo-fold-hidden>Hidden</p></div></article>');
+	const card = dom.window.document.querySelector("article")!;
+	const memo = { id: "one", contentSnapshot: "Visible Hidden", dailyRef: { path: "Daily.md" } } as MemoViewItem;
+	const seed = createMemoRenderPlaceholders([{ memo, card }]);
+	const frozen = makeReadonlyMemoCard(card);
+	card.firstElementChild!.textContent = "reset";
+	const target = card.cloneNode(true) as HTMLElement;
+	target.firstElementChild!.replaceChildren();
+	target.firstElementChild!.removeAttribute("id");
+	seed(memo, target);
+	for (const copy of [target, frozen]) {
+		assert.equal(copy.textContent, "Visible");
+		assert.equal(copy.querySelector("[id], button, [data-knomo-fold-excerpt], [data-knomo-fold-hidden]"), null);
+	}
 	dom.window.close();
 });
 

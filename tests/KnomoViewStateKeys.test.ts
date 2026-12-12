@@ -31,9 +31,28 @@ test("折叠范围使用已展示结果，搜索请求等待期间维持原列�
 	assert.ok(tag && date && new Set([ordinary, tag, date]).size === 3);
 	session.toggleShortcut("week");
 	accept(source);
-	assert.equal(getCardFlowFoldScope(source, session.result), null);
+	const shortcut = getCardFlowFoldScope(source, session.result);
+	assert.ok(shortcut && shortcut !== ordinary);
+	assert.equal(getCardFlowFoldScope(source, { ...session.result!, terms: ["literal"] }), null);
+	assert.notEqual(getCardFlowFoldScope(source, { ...session.result!, searchDate: { kind: "month-day", fromMonthDay: "12-01", toMonthDay: "12-31" } }), shortcut);
+	assert.equal(getCardFlowFoldScope({ ...source, activeTagKey: "different" }, session.result), null);
+	session.toggleShortcut("week");
+	accept(source);
+	assert.equal(getCardFlowFoldScope(source, { ...session.result!, filter: { fromDate: "2026-11-01" } }), ordinary);
+	for (const scopeFilter of ["anniversary", "no-tag", "with-image", "with-link", "referenced"] as const) {
+		assert.ok(getCardFlowFoldScope({ ...source, scopeFilter }, null));
+	}
+	for (const type of ["favorites", "range"] as const) {
+		assert.ok(getCardFlowFoldScope({ ...source, recordStatsSearchFilter: { type, startDate: "2026-01-01", endDateExclusive: "2026-03-01" } }, null));
+	}
+	for (const context of [{ ...source, activeNav: "review" as const }, { ...source, scopeFilter: "anniversary" as const },
+		{ ...source, scopeFilter: "last-7" as const }]) {
+		const day = (toDate: string) => getCardFlowFoldScope(context, { ...session.result!, source: context, filter: { toDate, excludeDate: toDate } });
+		assert.ok(day("2026-12-11"));
+		assert.notEqual(day("2026-12-11"), day("2026-12-12"));
+	}
 	assert.ok(getCardFlowFoldScope({ ...source, activeNav: "favorites" }, null));
-	for (const nav of ["things", "review", "record-stats", "random", "trash", "shuffleDay", "time-buoy"] as const) {
+	for (const nav of ["things", "record-stats", "random", "trash", "shuffleDay", "time-buoy"] as const) {
 		assert.equal(getCardFlowFoldScope({ ...source, activeNav: nav }, null), null);
 	}
 	assert.equal(getCardFlowFoldScope({ ...source, recordStatsSearchFilter: {

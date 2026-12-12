@@ -1,5 +1,15 @@
 /// <reference lib="es2022.intl" />
 
+export const PREVIEW_LINES = 6;
+
+export function foldFootprint(body: DOMRect, button: DOMRect): number {
+	return Math.max(body.bottom, button.bottom) - body.top;
+}
+
+export function fitsPreview(line: number, natural: number, preview: number, footprint: number, inline: boolean): boolean {
+	return (inline ? footprint : preview) <= PREVIEW_LINES * line + 0.5 && natural - footprint >= line - 0.5;
+}
+
 const HEADING = /^H[1-6]$/;
 const EXCERPT_LINK = "a, span.tag";
 const EXCERPT_INLINE = `em, strong, b, i, mark, br, ${EXCERPT_LINK}`;
@@ -15,7 +25,7 @@ interface TextPosition {
 }
 
 export interface MemoCardExcerpt {
-	paragraph: HTMLElement;
+	fit: (visible: Text, right: number) => MemoCardExcerpt | undefined;
 	text: string;
 	end: TextPosition;
 	next: TextPosition;
@@ -31,7 +41,7 @@ export function findMemoCardPreview(content: HTMLElement, lineHeight: number): M
 	if (Array.from(content.childNodes).some(node => node.nodeType === 3 && node.textContent?.trim())) return;
 	const blocks = Array.from(content.children) as HTMLElement[];
 	const start = content.getBoundingClientRect().top;
-	const limit = start + 6 * lineHeight;
+	const limit = start + PREVIEW_LINES * lineHeight;
 	let complete = 0;
 	let readable = 0;
 	let onlyShortIntro = false;
@@ -57,7 +67,7 @@ export function findMemoCardPreview(content: HTMLElement, lineHeight: number): M
 		}
 		// 摘录只用于开头的普通长段，可以带上前面的标题或简短引言。
 		if (node.matches("p") && (readable === 0 || onlyShortIntro)) {
-			const excerpt = findExcerpt(node, limit);
+			const excerpt = findExcerpt(node, limit, content);
 			if (excerpt) return { hidden: [block, ...tail], excerpt, next: node };
 		}
 		break;
@@ -78,8 +88,9 @@ function unwrapMarkdownBlock(block: HTMLElement): HTMLElement {
 		? child as HTMLElement : block;
 }
 
-function findExcerpt(paragraph: HTMLElement, limit: number): MemoCardExcerpt | undefined {
-	if (paragraph.matches("[contenteditable], [tabindex]") || paragraph.querySelector(`:not(${EXCERPT_INLINE}), [contenteditable], [tabindex]`)) return;
+function findExcerpt(paragraph: HTMLElement, limit: number, content: HTMLElement): MemoCardExcerpt | undefined {
+	if (paragraph.closest("[contenteditable], button, a, [role=button]") || paragraph.matches("[tabindex]") || paragraph.querySelector(`:not(${EXCERPT_INLINE}), [contenteditable], [tabindex]`)) return;
+	const budget = limit - content.getBoundingClientRect().top;
 	const doc = paragraph.ownerDocument;
 	const Segmenter = doc.defaultView?.Intl.Segmenter;
 	if (!Segmenter) return;
@@ -113,23 +124,71 @@ function findExcerpt(paragraph: HTMLElement, limit: number): MemoCardExcerpt | u
 		else high = mid - 1;
 	}
 	if (low === 0 || low === text.length) return;
-	// 截止点优先取附近的句读，再取词界。没有词界时仍保留完整字素。
-	const prefix = text.slice(0, low);
-	const sentence = /[。！？；，、.!?;,](?=\s|$)|[。！？；，、]/gu;
-	let cut = 0;
-	for (let match = sentence.exec(prefix); match; match = sentence.exec(prefix)) cut = sentence.lastIndex;
-	if (cut < low * 0.7) {
-		const words = new Segmenter(undefined, { granularity: "word" }).segment(text);
-		const word = words.containing(low - 1);
-		cut = word && word.index + word.segment.length <= low ? low : word?.index ?? low;
-		if (cut < low * 0.7) cut = low;
+	// 只在真实摘录的末行内找断点。两种布局共用一次排版，分别预留各自的尾部宽度。
+	const segmenter = new Segmenter();
+	const graphemes = segmenter.segment(text);
+	const words = new Segmenter(undefined, { granularity: "word" }).segment(text);
+	const make = (cut: number): MemoCardExcerpt | undefined => {
+		const grapheme = graphemes.containing(cut - 1);
+		if (grapheme && grapheme.index + grapheme.segment.length > cut) cut = grapheme.index;
+		const preview = text.slice(0, cut).trimEnd();
+		const next = cut + (text.slice(cut).match(/^\s*/u)?.[0].length ?? 0);
+		if (!preview.trim() || next >= text.length) return;
+		return { text: preview, end: at(preview.length, true), next: at(next, false), fit };
+	};
+	function fit(visible: Text, right: number): MemoCardExcerpt | undefined {
+		const char = (i: number) => {
+			range.setStart(visible, i);
+			range.setEnd(visible, i + 1);
+			return range.getBoundingClientRect();
+		};
+		// 字形可能落在预算内，但整行行盒仍然超高。按纯文本重排后的完整行盒收紧上界。
+		const paragraph = visible.parentElement!;
+		const line = parseFloat(doc.defaultView!.getComputedStyle(paragraph).lineHeight);
+		const start = paragraph.getBoundingClientRect().top;
+		const bottom = start + Math.floor((content.getBoundingClientRect().top + budget - start + 0.5) / line) * line;
+		let end = 0, high = visible.length;
+		while (end < high) {
+			const mid = (end + high) >>> 1;
+			if (char(mid).bottom <= bottom + 0.5) end = mid + 1;
+			else high = mid;
+		}
+		if (!end) return;
+		const top = char(end - 1).top;
+		let first = 0, stop = end;
+		while (first < stop) {
+			const mid = (first + stop) >>> 1;
+			if (char(mid).top < top - 0.5) first = mid + 1;
+			else stop = mid;
+		}
+		let cut = first;
+		stop = end;
+		while (cut < stop) {
+			const mid = (cut + stop) >>> 1;
+			if (char(mid).right <= right) cut = mid + 1;
+			else stop = mid;
+		}
+		if (cut <= first) return;
+		const sentence = /[。！？；，、]|[.!?;,](?=\s|$)/gu;
+		const tail = text.slice(first, cut);
+		let preferred = 0;
+		while (sentence.exec(tail)) preferred = first + sentence.lastIndex;
+		const word = words.containing(cut - 1);
+		if (!preferred && word && word.index + word.segment.length > cut && word.index > first) preferred = word.index;
+		const candidate = make(preferred || cut);
+		return candidate && candidate.text.length > first ? candidate : undefined;
 	}
-	const grapheme = new Segmenter().segment(text).containing(cut - 1);
-	if (grapheme && grapheme.index + grapheme.segment.length > cut) cut = grapheme.index;
-	const preview = text.slice(0, cut).trimEnd();
-	const next = cut + (text.slice(cut).match(/^\s*/u)?.[0].length ?? 0);
-	if (!preview.trim() || next >= text.length) return;
-	return { paragraph, text: preview, end: at(preview.length, true), next: at(next, false) };
+	return make(low);
+}
+
+export function lastPlainParagraph(content: HTMLElement): HTMLElement | undefined {
+	for (const block of Array.from(content.children).reverse()) {
+		if (!block.getBoundingClientRect().height) continue;
+		const node = unwrapMarkdownBlock(block as HTMLElement);
+		if (node.matches("p") && node.textContent?.trim() && !node.closest("[contenteditable], button, a, [role=button]")
+			&& !node.matches("[tabindex]") && !node.querySelector(`:not(${EXCERPT_INLINE}), [contenteditable], [tabindex]`)) return node;
+		return;
+	}
 }
 
 export function clearMemoFoldSnapshot(snapshot: HTMLElement): void {

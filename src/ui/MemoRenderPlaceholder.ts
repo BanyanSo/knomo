@@ -1,11 +1,11 @@
 import type { MemoViewItem } from "../types/memoView";
 import { retainReadonlyCardImages } from "./KnomoCardImages";
 import { getMemoRenderKey } from "./MemoRenderRevision";
-import { clearMemoFoldSnapshot, FOLD_CONTROL, FOLD_EXCERPT, FOLD_HIDDEN } from "./MemoCardFoldPreview";
+import { clearMemoFoldSnapshot, foldFootprint, FOLD_CONTROL, FOLD_EXCERPT, FOLD_HIDDEN } from "./MemoCardFoldPreview";
 
 export function makeReadonlyMemoCard(card: HTMLElement): HTMLElement {
 	const snapshot = card.cloneNode(true) as HTMLElement;
-	preserveReadonlyMemoPreview(card, snapshot);
+	preserveReadonlyMemoPreview(card, snapshot.querySelector(".knomo-card-content"));
 	clearMemoFoldSnapshot(snapshot);
 	snapshot.setAttribute("data-knomo-readonly-transition", "");
 	snapshot.setAttribute("inert", "");
@@ -24,14 +24,14 @@ export function makeReadonlyMemoCard(card: HTMLElement): HTMLElement {
 	return snapshot;
 }
 
-function preserveReadonlyMemoPreview(card: HTMLElement, snapshot: HTMLElement): void {
+function preserveReadonlyMemoPreview(card: HTMLElement, content: HTMLElement | null): void {
 	const original = card.querySelector<HTMLElement>(".knomo-card-content");
-	const control = original?.nextElementSibling;
-	const content = snapshot.querySelector<HTMLElement>(".knomo-card-content");
+	const control = card.querySelector(`[${FOLD_CONTROL}]`);
 	if (!original || !control?.hasAttribute(FOLD_CONTROL) || !content) return;
 
 	// 保留原正文和按钮合计占用的空间，匹配正文的静态占位也可沿用这个高度。
-	const height = control.getBoundingClientRect().bottom - original.getBoundingClientRect().top;
+	const height = foldFootprint(original.getBoundingClientRect(), control.getBoundingClientRect());
+	content.classList.add("knomo-fold-static");
 	if (height > 0) {
 		content.style.boxSizing = "border-box";
 		content.style.minHeight = `${height}px`;
@@ -45,7 +45,7 @@ function preserveReadonlyMemoPreview(card: HTMLElement, snapshot: HTMLElement): 
 
 // 只保存本次重绘期间的静态显示，不复用旧 occurrence 句柄或交互监听。
 export function createMemoRenderPlaceholders(entries: readonly { memo: MemoViewItem; card: HTMLElement }[],
-	changes?: ReadonlyMap<string, MemoViewItem | null>) {
+	changes?: ReadonlyMap<string, MemoViewItem | null>, preserveFold = true) {
 	const selectors = [".knomo-card-content", ".knomo-source-reference-content"] as const;
 	type Sections = (HTMLElement | null)[];
 	const byRenderKey = new Map<string, { body: string; sections: Sections }>();
@@ -58,6 +58,14 @@ export function createMemoRenderPlaceholders(entries: readonly { memo: MemoViewI
 	for (const { memo, card } of entries) {
 		const sections = selectors.map(selector => {
 			const section = card.querySelector<HTMLElement>(selector);
+			if (section && selector === ".knomo-card-content") {
+				if (!preserveFold && (section.matches(".knomo-fold-static") || section.querySelector(".knomo-fold-static"))) return null;
+				if (preserveFold && card.querySelector(`[${FOLD_CONTROL}]`)) {
+					const copy = section.cloneNode(true) as HTMLElement;
+					preserveReadonlyMemoPreview(card, copy);
+					return copy;
+				}
+			}
 			return section && section.childNodes.length > 0 ? section : null;
 		});
 		const body = key(memo);
@@ -93,7 +101,13 @@ export function createMemoRenderPlaceholders(entries: readonly { memo: MemoViewI
 			if (!previous || !content || (content.childNodes.length > 0 && !content.querySelector(":scope > [data-knomo-render-placeholder]"))) continue;
 			const snapshot = (previous.querySelector(":scope > [data-knomo-render-placeholder]") ?? previous).cloneNode(true) as HTMLElement;
 			clearMemoFoldSnapshot(snapshot);
-			snapshot.className = snapshot.classList.contains("knomo-card-text-placeholder") ? "knomo-card-text-placeholder" : "";
+			snapshot.className = snapshot.classList.contains("knomo-card-text-placeholder") ? "knomo-card-text-placeholder"
+				: snapshot.classList.contains("knomo-fold-static") ? "knomo-fold-static" : "";
+			snapshot.removeAttribute("id");
+			snapshot.querySelectorAll("[id], [aria-controls]").forEach(element => {
+				element.removeAttribute("id");
+				element.removeAttribute("aria-controls");
+			});
 			snapshot.setAttribute("data-knomo-render-placeholder", "");
 			snapshot.setAttribute("inert", "");
 			// 新 Markdown 完成渲染前，正文和来源快照只供显示；同文卡片也各自使用独立克隆。

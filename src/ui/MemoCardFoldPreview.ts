@@ -1,7 +1,8 @@
 /// <reference lib="es2022.intl" />
 
 const HEADING = /^H[1-6]$/;
-const EXCERPT_INLINE = "em, strong, b, i, del, s, mark, br";
+const EXCERPT_LINK = "a, span.tag";
+const EXCERPT_INLINE = `em, strong, b, i, mark, br, ${EXCERPT_LINK}`;
 
 export const FOLD_HIDDEN = "data-knomo-fold-hidden";
 export const FOLD_EXCERPT = "data-knomo-fold-excerpt";
@@ -86,6 +87,8 @@ function findExcerpt(paragraph: HTMLElement, limit: number): MemoCardExcerpt | u
 	let text = "";
 	const walker = doc.createTreeWalker(paragraph, 5);
 	for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+		// 只测第一个链接或标签之前的连续文本。前缀放得下时不摘录，避免把可见链接变成纯文字。
+		if (node.nodeType === 1 && (node as Element).matches(EXCERPT_LINK)) break;
 		if (node.nodeName === "BR") text += "\n";
 		if (node.nodeType !== 3) continue;
 		parts.push({ node: node as Text, start: text.length });

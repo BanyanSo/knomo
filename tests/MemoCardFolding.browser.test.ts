@@ -55,6 +55,136 @@ test("Chromium 测量六行预算、完整清单、图文顺序和复杂块回�
 	const bundle = buildResult.outputFiles[0].text;
 	const browser = await chromium.launch({ channel: process.env.KNOMO_LAYOUT_BROWSER || "chromium", headless: true });
 	try {
+		await t.test("remeasuring an expanded last card keeps the last screen in view", async () => {
+			const page = await browser.newPage();
+			try {
+				for (const prefix of ["", article("above", lines(3))]) {
+					await boot(page, prefix + article("last", lines(72)), bundle, 340);
+					await page.evaluate(() => (window as any).fold.track());
+					await page.locator(button).click();
+					const result = await page.evaluate(async () => {
+						const { root, controller } = (window as any).fold;
+						(document.activeElement as HTMLElement).blur();
+						root.scrollTop = root.scrollHeight;
+						const last = document.querySelector("#last .knomo-card-content")!;
+						const before = last.getBoundingClientRect().bottom;
+						root.style.width = "320px";
+						controller.remeasure();
+						await new Promise(requestAnimationFrame);
+						await new Promise(requestAnimationFrame);
+						return { before, after: last.getBoundingClientRect().bottom };
+					});
+					assert.ok(Math.abs(result.before - result.after) <= 1, JSON.stringify(result));
+					assert.equal(await page.locator(button).getAttribute("aria-expanded"), "true");
+				}
+			} finally { await page.close(); }
+		});
+		await t.test("the visible sentence survives rewrapping a long paragraph in both directions", async () => {
+			const page = await browser.newPage();
+			try {
+				await boot(page, article("last", `<p>${en}</p>`), bundle, 760);
+				await page.evaluate(() => (window as any).fold.track());
+				await page.locator(button).click();
+				const positions = await page.evaluate(async () => {
+					const { root } = (window as any).fold;
+					const settle = async () => {
+						for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
+					};
+					(document.activeElement as HTMLElement).blur();
+					await settle();
+					const text = document.querySelector("#last p")!.firstChild as Text;
+					const range = document.createRange();
+					const start = text.data.indexOf("Page 25 ");
+					range.setStart(text, start);
+					range.setEnd(text, start + 7);
+					const relativeTop = () => range.getBoundingClientRect().top - root.getBoundingClientRect().top;
+					root.scrollTop += relativeTop() - 210;
+					await settle();
+					const result = [relativeTop()];
+					for (const width of [320, 760]) {
+						root.style.width = width + "px";
+						await settle();
+						result.push(relativeTop());
+					}
+					return result;
+				});
+				assert.ok(positions.every(top => top >= 0 && top < 430), JSON.stringify(positions));
+			} finally { await page.close(); }
+		});
+		await t.test("a selected excerpt survives remeasurement and updates after selection clears", async () => {
+			const page = await browser.newPage();
+			try {
+				await boot(page, article("note", `<p>${en}</p>`), bundle, 760);
+				await page.evaluate(() => (window as any).fold.track());
+				const excerpt = page.locator("[data-knomo-fold-excerpt]");
+				const original = await excerpt.innerText();
+				const selected = await excerpt.evaluate(async el => {
+					const { controller, root } = (window as any).fold;
+					const selection = window.getSelection()!;
+					selection.setBaseAndExtent(el.firstChild!, 0, el.firstChild!, 6);
+					root.style.width = "300px";
+					controller.remeasure();
+					await new Promise(requestAnimationFrame);
+					await new Promise(requestAnimationFrame);
+					return selection.toString();
+				});
+				assert.equal(selected, "Page 1");
+				await page.evaluate(() => window.getSelection()!.removeAllRanges());
+				await page.waitForFunction(length => (document.querySelector("[data-knomo-fold-excerpt]")?.textContent?.length ?? Infinity) < length, original.length);
+			} finally { await page.close(); }
+		});
+		await t.test("mobile controls and continuation stay outside header and bottom overlays", async () => {
+			const page = await browser.newPage();
+			try {
+				await boot(page, article("above", lines(5)) + article("note", lines(64)) + article("after", `<pre>${"text\n".repeat(90)}</pre>`), bundle, 340);
+				await page.evaluate(() => {
+					const { root, track } = (window as any).fold;
+					root.parentElement.classList.add("is-layout-mobile");
+					root.style.scrollPadding = "64px 0px 110px";
+					track();
+				});
+				const toggle = page.locator(`#note ${button}`);
+				await toggle.waitFor();
+				const result = await toggle.evaluate((el: HTMLElement) => {
+					const { root } = (window as any).fold;
+					const top = root.getBoundingClientRect().top;
+					const height = el.getBoundingClientRect().height;
+					root.scrollTop = el.getBoundingClientRect().bottom - top - root.clientHeight + 1;
+					el.click();
+					const line = document.querySelector("[data-knomo-fold-continuation]")!.getClientRects()[0];
+					const bottom = line.bottom - top;
+					root.scrollTop += el.getBoundingClientRect().bottom - top - 260;
+					el.click();
+					return { height, bottom, top: el.getBoundingClientRect().top - top };
+				});
+				assert.ok(Math.abs(result.top - 64) <= 1 && result.bottom <= 351, JSON.stringify(result));
+				assert.ok(result.height >= 44, JSON.stringify(result));
+			} finally { await page.close(); }
+		});
+		await t.test("struck text keeps its meaning and trailing links remain navigable after expansion", async () => {
+			const page = await browser.newPage();
+			try {
+				await boot(page, article("old", `<p><del>3pm</del> 5pm ${en}</p>`)
+					+ article("strike", `<p><s>3pm</s> 5pm ${en}</p>`)
+					+ article("early", `<p>Meet at <a href="#time">5pm</a> ${en}</p>`)
+					+ article("late", `<p>${en} <a class="tag" href="#trip">#trip</a> <a href="#map">Map</a></p>`)
+					+ article("link", `<p>${en} <a href="#map">Map</a></p>`), bundle, 340);
+				await page.evaluate(async () => {
+					(window as any).fold.track();
+					await new Promise(requestAnimationFrame);
+				});
+				assert.deepEqual(await page.locator(button).evaluateAll(buttons => buttons.map(el => el.closest("article")!.id)), ["late", "link"]);
+				assert.ok(await page.locator("#old del").isVisible());
+				assert.ok(await page.locator("#strike s").isVisible());
+				assert.ok(await page.locator("#early a").isVisible());
+				assert.ok(await page.locator("#late .tag").isHidden());
+				await page.locator(`#late ${button}`).press("Enter");
+				await page.keyboard.press("Tab");
+				assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("href")), "#trip");
+				await page.keyboard.press("Tab");
+				assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("href")), "#map");
+			} finally { await page.close(); }
+		});
 		await t.test("宽栏与窄栏记录全文、可见末段和净收益", async () => {
 			const page = await browser.newPage();
 			try {

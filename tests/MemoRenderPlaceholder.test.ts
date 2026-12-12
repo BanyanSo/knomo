@@ -28,6 +28,27 @@ test("只读卡片及其正文占位保留可见预览并移除折叠操作、ID
 	dom.window.close();
 });
 
+test("duplicate bodies retain only their own static preview and height across a refresh", () => {
+	const dom = new JSDOM("<body></body>");
+	const card = (text: string, height = 0) => {
+		const el = dom.window.document.createElement("article");
+		el.innerHTML = `<div class="knomo-card-content" style="min-height:${height}px">${text}</div>`;
+		return el;
+	};
+	const memo = (id: string) => ({ id, contentSnapshot: "same", dailyRef: { path: "Daily.md" } } as MemoViewItem);
+	const seed = createMemoRenderPlaceholders([
+		{ memo: memo("a"), card: card("full", 1500) },
+		{ memo: memo("b"), card: card("excerpt", 190) },
+	], new Map([["b", memo("new-b")]]));
+	for (const [id, expected, height] of [["a", "full", "1500px"], ["new-b", "excerpt", "190px"], ["unknown", "", undefined]] as const) {
+		const target = card("");
+		seed(memo(id), target);
+		assert.equal(target.textContent, expected);
+		assert.equal(target.querySelector<HTMLElement>("[data-knomo-render-placeholder]")?.style.minHeight, height);
+	}
+	dom.window.close();
+});
+
 test("revision 更新时复用静态显示，不转移旧句柄且同文卡片独立", () => {
 	const dom = new JSDOM("<body></body>");
 	const card = () => { const el = dom.window.document.createElement("div"); el.innerHTML = '<div class="knomo-card-content"></div>'; return el; };

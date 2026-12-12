@@ -1,5 +1,6 @@
 import type { MemoViewItem } from "../types/memoView";
 import { retainReadonlyCardImages } from "./KnomoCardImages";
+import { getMemoRenderKey } from "./MemoRenderRevision";
 import { clearMemoFoldSnapshot, FOLD_CONTROL, FOLD_EXCERPT, FOLD_HIDDEN } from "./MemoCardFoldPreview";
 
 export function makeReadonlyMemoCard(card: HTMLElement): HTMLElement {
@@ -46,7 +47,9 @@ function preserveReadonlyMemoPreview(card: HTMLElement, snapshot: HTMLElement): 
 export function createMemoRenderPlaceholders(entries: readonly { memo: MemoViewItem; card: HTMLElement }[],
 	changes?: ReadonlyMap<string, MemoViewItem | null>) {
 	const selectors = [".knomo-card-content", ".knomo-source-reference-content"] as const;
-	const snapshots = new Map<string, (HTMLElement | null)[]>();
+	type Sections = (HTMLElement | null)[];
+	const byRenderKey = new Map<string, { body: string; sections: Sections }>();
+	const snapshots = new Map<string, Sections | null>();
 	const key = (memo: MemoViewItem) => JSON.stringify([memo.dailyRef.path, memo.contentSnapshot]);
 	const referrers = new Map<string, HTMLElement>();
 	// 行位置只用于本次重绘的静态占位，不授予 occurrence 身份或操作权限。
@@ -57,12 +60,18 @@ export function createMemoRenderPlaceholders(entries: readonly { memo: MemoViewI
 			const section = card.querySelector<HTMLElement>(selector);
 			return section && section.childNodes.length > 0 ? section : null;
 		});
-		if (sections.some(section => section !== null)) snapshots.set(key(memo), sections);
+		const body = key(memo);
+		const current = changes?.has(memo.id) ? changes.get(memo.id) : memo;
+		if (current && key(current) === body) byRenderKey.set(getMemoRenderKey(current), { body, sections });
+		// 同文的只读预览可能各有不同的高度，存在歧义时保留新卡自己的占位。
+		snapshots.set(body, snapshots.has(body) ? null : sections);
 		const region = card.querySelector<HTMLElement>(".knomo-memo-referrers");
 		if (region) referrers.set(referrerKey(changes?.get(memo.id) ?? memo), region);
 	}
 	return (memo: MemoViewItem, card: HTMLElement): void => {
-		const previousSections = snapshots.get(key(memo));
+		const exact = byRenderKey.get(getMemoRenderKey(memo));
+		const body = key(memo);
+		const previousSections = exact?.body === body ? exact.sections : snapshots.get(body);
 		const previousReferrers = referrers.get(referrerKey(memo));
 		if (previousReferrers && !card.querySelector(".knomo-memo-referrers") && !card.closest(".knomo-relations-page")) {
 			const snapshot = previousReferrers.cloneNode(true) as HTMLElement;

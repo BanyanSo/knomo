@@ -3295,6 +3295,11 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 	cursor: pointer;
 }
 
+.knomo-plugin.is-layout-mobile .knomo-card-body > button[data-knomo-fold-control] {
+	min-width: var(--knomo-touch-target);
+	min-height: var(--knomo-touch-target);
+}
+
 .knomo-plugin .knomo-card-body > button[data-knomo-fold-control]:hover {
 	color: var(--text-accent-hover);
 	background: var(--background-modifier-hover);

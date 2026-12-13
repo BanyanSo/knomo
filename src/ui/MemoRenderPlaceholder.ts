@@ -32,6 +32,14 @@ function preserveReadonlyMemoPreview(card: HTMLElement, content: HTMLElement | n
 	// 保留原正文和按钮合计占用的空间，匹配正文的静态占位也可沿用这个高度。
 	const height = foldFootprint(original.getBoundingClientRect(), control.getBoundingClientRect());
 	content.classList.add("knomo-fold-static");
+	// 交接期间只画原按钮的文字，既不保留操作入口，也不把标签混入正文。
+	const label = content.ownerDocument.createElement("span");
+	label.className = "knomo-fold-label";
+	label.setAttribute("aria-hidden", "true");
+	label.dataset.label = control.textContent ?? "";
+	const inline = content.querySelector(`[${FOLD_CONTROL}]`);
+	if (inline) inline.replaceWith(label);
+	else content.append(label);
 	if (height > 0) {
 		content.style.boxSizing = "border-box";
 		content.style.minHeight = `${height}px`;

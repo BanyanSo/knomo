@@ -3280,7 +3280,7 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 	white-space: pre-line;
 }
 
-.knomo-plugin .knomo-card-body button[data-knomo-fold-control] {
+.knomo-plugin .knomo-card-body :is(button[data-knomo-fold-control], .knomo-fold-label) {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
@@ -3293,6 +3293,8 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 	-webkit-tap-highlight-color: transparent;
 	background: transparent;
 	box-shadow: none;
+	text-decoration: none;
+	font: inherit;
 	color: var(--text-accent);
 	font-family: var(--knomo-content-font);
 	font-size: var(--knomo-text-meta);
@@ -3300,24 +3302,40 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 	cursor: pointer;
 }
 
-.knomo-plugin .knomo-card-body :is(button[data-knomo-fold-control], .knomo-fold-ellipsis) {
+.knomo-plugin .knomo-card-body :is(button[data-knomo-fold-control], .knomo-fold-label, .knomo-fold-ellipsis) {
 	-webkit-user-select: none;
 	user-select: none;
 }
 
-.knomo-plugin .knomo-card-content p > button[data-knomo-fold-control] {
+.knomo-plugin .knomo-card-body .knomo-fold-label::before {
+	content: attr(data-label);
+}
+
+/* 单独一行的按钮高度已计入快照，文字沿原卡底部对齐。 */
+.knomo-plugin .knomo-fold-static {
+	position: relative;
+}
+
+.knomo-plugin .knomo-card-body .knomo-fold-static > .knomo-fold-label {
+	position: absolute;
+	inset-inline-start: 0;
+	bottom: 0;
+}
+
+.knomo-plugin .knomo-card-content :is(p, li) > :is(button[data-knomo-fold-control], .knomo-fold-label) {
 	vertical-align: middle;
 	margin-inline-start: 4px;
 	white-space: nowrap;
 }
 
-.knomo-plugin.is-layout-mobile .knomo-card-body > button[data-knomo-fold-control] {
+.knomo-plugin.is-layout-mobile .knomo-card-body > button[data-knomo-fold-control],
+.knomo-plugin.is-layout-mobile .knomo-card-body .knomo-fold-static > .knomo-fold-label {
 	min-width: var(--knomo-touch-target);
 	min-height: var(--knomo-touch-target);
 }
 
 /* 行内文字按正文基线排版，触摸区主要向下方留白延伸，避开上一行和句末文字。 */
-.knomo-plugin.is-layout-mobile .knomo-card-content p > button[data-knomo-fold-control] {
+.knomo-plugin.is-layout-mobile .knomo-card-content :is(p, li) > :is(button[data-knomo-fold-control], .knomo-fold-label) {
 	position: relative;
 	overflow: visible;
 	min-height: 0;
@@ -3325,7 +3343,7 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 	vertical-align: baseline;
 }
 
-.knomo-plugin.is-layout-mobile .knomo-card-content p > button[data-knomo-fold-control]::after {
+.knomo-plugin.is-layout-mobile .knomo-card-content :is(p, li) > button[data-knomo-fold-control]::after {
 	content: "";
 	position: absolute;
 	inset-inline-start: 0;
@@ -3341,21 +3359,22 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 }
 
 /* 末行空间不足时尽量让收起按钮和末尾文字一起换行。 */
-.knomo-plugin .knomo-card-content p:has(> button[data-knomo-fold-control][aria-expanded="true"]) {
+.knomo-plugin .knomo-card-content :is(p, li):has(> button[data-knomo-fold-control][aria-expanded="true"]) {
 	text-wrap: pretty;
 }
 
-.knomo-plugin .knomo-card-body button[data-knomo-fold-control]:hover,
+.knomo-plugin:not(.is-layout-mobile) .knomo-card-body button[data-knomo-fold-control]:hover,
 .knomo-plugin .knomo-card-body button[data-knomo-fold-control]:is(:focus, :active) {
 	color: var(--text-accent-hover);
+	text-decoration: none;
 	background: transparent;
 	box-shadow: none;
 	outline: none;
 }
 
-.knomo-plugin .knomo-card-body button[data-knomo-fold-control]:focus-visible {
-	text-decoration: underline;
-	text-underline-offset: 0.2em;
+.knomo-plugin .knomo-card-body button[data-knomo-fold-control]:focus-visible:not([data-knomo-pointer-focus]) {
+	outline: 2px solid var(--interactive-accent, currentColor);
+	outline-offset: 2px;
 }
 
 .knomo-plugin .knomo-card-content [data-knomo-fold-continuation]:focus-visible:not([data-knomo-pointer-focus]) {

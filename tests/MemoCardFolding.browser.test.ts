@@ -156,7 +156,7 @@ test("Chromium 测量六行预算、完整清单、图文顺序和复杂块回�
 				}
 				await page.keyboard.press("Tab");
 				await page.keyboard.press("Shift+Tab");
-				assert.equal(await toggle.evaluate(el => getComputedStyle(el).textDecorationLine), "underline");
+				assert.deepEqual(await toggle.evaluate(el => [getComputedStyle(el).textDecorationLine, getComputedStyle(el).outlineStyle]), ["none", "solid"]);
 			} finally { await page.close(); }
 		});
 		await t.test("mobile actions share the last text line with full touch targets", async () => {
@@ -202,6 +202,35 @@ test("Chromium 测量六行预算、完整清单、图文顺序和复杂块回�
 					const link = meta.firstElementChild!;
 					return document.elementFromPoint(el.getBoundingClientRect().left + 5, link.getBoundingClientRect().top + 2) === link;
 				}));
+			} finally { await page.close(); }
+		});
+		await t.test("mobile list toggles follow the last visible item and leave tasks and links untouched", async () => {
+			const page = await browser.newPage({ hasTouch: true });
+			try {
+				const list = '<div class="el-ul"><ul>' + '<li><span class="list-bullet"></span>记录</li>'.repeat(10)
+					+ '<li><p><a href="#last">末项</a></p></li></ul></div>';
+				await boot(page, article("note", list) + article("tasks", tasks), bundle, 340, "theme-dark", "zh", true);
+				await page.evaluate(() => (window as any).fold.track());
+				for (const id of ["note", "tasks"]) {
+					const toggle = page.locator(`#${id} ${button}`);
+					for (const state of ["false", "true"]) {
+						assert.equal(await toggle.getAttribute("aria-expanded"), state);
+						assert.ok(await toggle.evaluate(el => {
+							const last = Array.from(el.closest("article")!.querySelectorAll("li")).filter(li => li.offsetHeight).pop()!;
+							const rect = el.getBoundingClientRect();
+							const range = document.createRange();
+							range.selectNodeContents(last);
+							range.setEndBefore(el);
+							const tail = Array.from(range.getClientRects()).filter(r => r.width).pop()!;
+							return last.contains(el) && !el.closest("a") && rect.left >= tail.right - 1 && rect.top < tail.bottom
+								&& rect.bottom > tail.top && getComputedStyle(el).textDecorationLine === "none";
+						}), id + state);
+						await toggle.tap();
+					}
+					assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+				}
+				assert.equal(await page.locator("#tasks input:checked").count(), 0);
+				assert.equal(await page.locator("#note a").getAttribute("href"), "#last");
 			} finally { await page.close(); }
 		});
 		await t.test("mobile controls and continuation stay outside header and bottom overlays", async () => {
@@ -304,7 +333,7 @@ test("Chromium 测量六行预算、完整清单、图文顺序和复杂块回�
 					}
 					assert.equal(measured["line-7"].control, "inline");
 					for (const id of ["english", "chinese", "line-8"]) assert.equal(measured[id].control, "inline", id);
-					assert.equal(measured.list.control, "below");
+					assert.equal(measured.list.control, "inline");
 					assert.equal(await page.locator(`#english ${button}`).innerText(), lang === "zh" ? "展开全文" : "Read full memo");
 					assert.match(measured["similar-a"].visible, /Blue ink/);
 					assert.match(measured["similar-b"].visible, /Red ink/);
@@ -529,10 +558,10 @@ test("Chromium 测量六行预算、完整清单、图文顺序和复杂块回�
 					await page.evaluate(() => (window as any).fold.track());
 					const control = page.locator(`#note p ${button}`);
 					await control.waitFor();
-					assert.equal(await page.locator(`#seven ${button}`).count(), 0);
+					assert.equal(await page.locator(`#seven li ${button}`).count(), 1);
 					assert.equal(await page.locator(`#complete p ${button}`).count(), 1);
 					await page.locator(`#complete ${button}`).click();
-					assert.equal(await page.locator(`#complete .knomo-card-body > ${button}`).count(), 1);
+					assert.equal(await page.locator(`#complete li ${button}`).count(), 1);
 					const excerpt = page.locator("#note [data-knomo-fold-excerpt]");
 					const text = await excerpt.evaluate(el => el.firstChild!.textContent);
 					for (const key of ["Space", "Enter"]) {
@@ -580,8 +609,9 @@ test("Chromium 测量六行预算、完整清单、图文顺序和复杂块回�
 						body.replaceChildren();
 						seed(memo, old);
 						controller.track(body, "old", false);
-						return { before, after: measure(), text: (body as HTMLElement).innerText };
+						return { before, after: measure(), text: (body as HTMLElement).innerText, label: body.querySelector(".knomo-fold-label")?.getAttribute("data-label") };
 					}, inline);
+					assert.equal(result.label, "Read full memo");
 					assert.match(result.text, /Line 6/);
 					assert.doesNotMatch(result.text, /Line 7|Read full/);
 					assert.ok(result.before.every((v, i) => Math.abs(v - result.after[i]) <= 1), JSON.stringify(result));
@@ -613,8 +643,10 @@ test("Chromium 测量六行预算、完整清单、图文顺序和复杂块回�
 						card.replaceWith(fresh);
 						seed(memo, fresh);
 						controller.track(body, memo.id, false);
-						return { before, after: measure(fresh), text: body.innerText, clean: !body.querySelector("button,[id]") };
+						return { before, after: measure(fresh), text: body.innerText, clean: !body.querySelector("button,[id]"),
+							label: body.querySelector(".knomo-fold-label")?.getAttribute("data-label") };
 					}, direct);
+					assert.equal(result.label, "Collapse");
 					assert.equal(result.text.trim(), en);
 					assert.ok(result.clean && result.before.every((v, i) => Math.abs(v - result.after[i]) <= 1));
 				}
@@ -623,7 +655,7 @@ test("Chromium 测量六行预算、完整清单、图文顺序和复杂块回�
 		await t.test("Daily 刷新的只读交接保留预览、卡高与下方卡片位置，新正文重新测量", async () => {
 			const page = await browser.newPage();
 			try {
-				for (const html of [lines(20, "Field note"), tasks]) {
+				for (const html of [lines(20, "Field note"), tasks, tasks.replace(/Same task/g, "<code>Task</code>")]) {
 					const image = '<div class="knomo-card-images">Images</div>';
 					await boot(page, article("old", html, image) + article("below", lines(2)), bundle, 320);
 					await page.evaluate(() => (window as any).fold.track());
@@ -635,7 +667,15 @@ test("Chromium 测量六行预算、完整清单、图文顺序和复杂块回�
 						const originalButtonId = old.querySelector("[aria-controls]")!.getAttribute("aria-controls");
 						const below = document.querySelector("#below")!;
 						const bodyOf = (card: HTMLElement) => card.querySelector<HTMLElement>(".knomo-card-content")!;
+						const measureControl = (card: HTMLElement) => {
+							const el = card.querySelector<HTMLElement>("[data-knomo-fold-control], .knomo-fold-label");
+							if (!el) return null;
+							const rect = el.getBoundingClientRect();
+							return { label: el.innerText || JSON.parse(getComputedStyle(el, "::before").content),
+								x: rect.left, y: rect.top, width: rect.width, height: rect.height, color: getComputedStyle(el).color };
+						};
 						const measure = (card: HTMLElement) => ({
+							control: measureControl(card),
 							text: bodyOf(card).innerText.replace(card.querySelector<HTMLElement>("button")?.innerText ?? "", "").trim(),
 							height: card.getBoundingClientRect().height,
 							below: below.getBoundingClientRect().top,
@@ -660,14 +700,16 @@ test("Chromium 测量六行预算、完整清单、图文顺序和复杂块回�
 						controller.beforePublish(freshBody);
 						freshBody.innerHTML = fullBody;
 						controller.published(freshBody, true);
+						const published = measure(fresh);
 						await new Promise(requestAnimationFrame);
 						await new Promise(requestAnimationFrame);
 						const currentButton = fresh.querySelector("[data-knomo-fold-control]");
-						return { before, frozen, placeholder, current: measure(fresh), readonlyId, readonlyHasControl, inertPlaceholder,
+						return { before, frozen, placeholder, published, current: measure(fresh), readonlyId, readonlyHasControl, inertPlaceholder,
 							hasNewFoldBinding: !!currentButton && currentButton.getAttribute("aria-controls") !== originalButtonId,
 							retainedPlaceholder: freshBody.querySelector("[data-knomo-render-placeholder]") !== null };
 					}, { fullBody: html, replacement: article("fresh", '<div data-knomo-render-placeholder inert>Pending</div>', image) });
-					for (const view of [result.frozen, result.placeholder, result.current]) {
+					for (const view of [result.frozen, result.placeholder, result.published, result.current]) {
+						assert.deepEqual(view.control, result.before.control);
 						assert.equal(view.text, result.before.text);
 						assert.ok(Math.abs(view.height - result.before.height) <= 1, JSON.stringify(result));
 						assert.ok(Math.abs(view.below - result.before.below) <= 1, JSON.stringify(result));
@@ -709,11 +751,13 @@ test("Chromium 测量六行预算、完整清单、图文顺序和复杂块回�
 				await toggle.waitFor();
 				assert.equal(await toggle.getAttribute("aria-expanded"), "false");
 				assert.equal(await toggle.innerText(), "Read full memo");
-				assert.equal(await page.getByText("Last station", { exact: true }).isVisible(), false);
+				const lastItem = page.locator("#note li").last();
+				assert.equal(await lastItem.isVisible(), false);
 				await toggle.press("Enter");
 				assert.equal(await toggle.getAttribute("aria-expanded"), "true");
 				assert.equal(await toggle.innerText(), "Collapse");
-				assert.equal(await page.getByText("Last station", { exact: true }).isVisible(), true);
+				assert.equal(await lastItem.isVisible(), true);
+				assert.equal(await lastItem.locator(button).count(), 1);
 			} finally { await page.close(); }
 		});
 		await t.test("同一引言在宽栏一行和窄栏两行时都要有正文才折叠", async () => {

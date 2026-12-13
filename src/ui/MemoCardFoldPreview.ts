@@ -181,12 +181,20 @@ function findExcerpt(paragraph: HTMLElement, limit: number, content: HTMLElement
 	return make(low);
 }
 
-export function lastPlainParagraph(content: HTMLElement): HTMLElement | undefined {
+export function lastInlineTarget(content: HTMLElement, preview?: MemoCardPreview): HTMLElement | undefined {
 	for (const block of Array.from(content.children).reverse()) {
 		if (!block.getBoundingClientRect().height) continue;
-		const node = unwrapMarkdownBlock(block as HTMLElement);
-		if (node.matches("p") && node.textContent?.trim() && !node.closest("[contenteditable], button, a, [role=button]")
-			&& !node.matches("[tabindex]") && !node.querySelector(`:not(${EXCERPT_INLINE}), [contenteditable], [tabindex]`)) return node;
+		let node = unwrapMarkdownBlock(block as HTMLElement);
+		// 清单可在项与项之间折叠。只在可见末项追加，不进入链接或改动任务控件。
+		if (node.matches("ul, ol")) {
+			const item = preview?.next.parentElement === node ? preview.next.previousElementSibling : node.lastElementChild;
+			if (!item?.matches("li")) return;
+			node = (item.lastElementChild?.matches("p") && !item.lastElementChild.nextSibling?.textContent?.trim()
+				? item.lastElementChild : item) as HTMLElement;
+		}
+		const allowed = node.matches("li") ? `${EXCERPT_INLINE}, .list-bullet, .list-number, input[type=checkbox]` : EXCERPT_INLINE;
+		if (node.matches("p, li") && node.textContent?.trim() && !node.closest("[contenteditable], button, a, [role=button]")
+			&& !node.matches("[tabindex]") && !node.querySelector(`:not(${allowed}), [contenteditable], [tabindex]`)) return node;
 		return;
 	}
 }

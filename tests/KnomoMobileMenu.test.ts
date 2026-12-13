@@ -1030,6 +1030,32 @@ test("冷启动时间入口缺失 click 时跳转一次，迟到 click 去重，
 	} finally { h.close(); }
 });
 
+test("fold controls recover a missing first click once and ignore revoked cards", async () => {
+	const h = await createHarness(true);
+	try {
+		let focused = false;
+		Object.defineProperty(h.f.win.document, "hasFocus", { configurable: true, value: () => focused });
+		const button = h.f.card.createEl("button", { attr: { "data-knomo-fold-control": "", "aria-expanded": "false" } });
+		let clicks = 0;
+		button.addEventListener("click", () => {
+			clicks++;
+			button.setAttribute("aria-expanded", String(clicks % 2 === 1));
+		});
+		for (const count of [1, 2, 3]) {
+			focused = false;
+			tap(h, button);
+			if (count === 3) h.f.card.setAttribute("inert", "");
+			focused = true;
+			await h.clock!.advance(140);
+			assert.equal(clicks, Math.min(count, 2));
+			if (count < 3) {
+				await h.f.click(button);
+				assert.equal(clicks, count);
+			}
+		}
+	} finally { h.close(); }
+});
+
 test("首击补偿不接管模态框、非活动视图或已禁用按钮", async () => {
 	for (const scenario of ["modal", "inactive", "disabled"]) {
 		const h = await createHarness(true);

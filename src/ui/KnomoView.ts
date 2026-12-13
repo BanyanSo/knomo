@@ -9740,7 +9740,7 @@ export class KnomoView extends ItemView {
 				const results = this.mobileSearchController?.results;
 				const owner = results?.contains(target) ? results : this.rootEl;
 				if (owner?.contains(target) && canFocusSurface(owner))
-					button = target.closest<HTMLElement>("[data-memo-time-open='daily'], .knomo-favorite-sort");
+					button = target.closest<HTMLElement>("[data-memo-time-open='daily'], button[data-knomo-fold-control], .knomo-favorite-sort");
 			}
 			if (!button && this.relationsPage?.isOpen && this.mobileRecordStatsBackActionEl?.contains(target)
 				&& this.rootEl && canFocusSurface(this.rootEl)) button = this.mobileRecordStatsBackActionEl;

@@ -1,9 +1,9 @@
 import { t } from "../i18n";
 import type { MemoViewItem } from "../types/memoView";
-import { FOLD_CONTINUATION, FOLD_CONTROL, FOLD_EXCERPT, FOLD_HIDDEN, PREVIEW_LINES, fitsPreview, foldFootprint, lastPlainParagraph, findMemoCardPreview, type MemoCardPreview } from "./MemoCardFoldPreview";
+import { FOLD_CONTINUATION, FOLD_CONTROL, FOLD_EXCERPT, FOLD_HIDDEN, PREVIEW_LINES, fitsPreview, foldFootprint, lastInlineTarget, findMemoCardPreview, type MemoCardPreview } from "./MemoCardFoldPreview";
 import { focusMemoReadingTarget, MemoReadingPosition, type MountedMemoCard } from "./MemoReadingContinuity";
 import { getMemoRenderKey } from "./MemoRenderRevision";
-import { isKeyboardActivation, releaseNavigationFocus } from "./NavigationFocus";
+import { focusForNavigation, isKeyboardActivation, releaseNavigationFocus } from "./NavigationFocus";
 
 interface FoldCard {
 	content: HTMLElement;
@@ -12,6 +12,7 @@ interface FoldCard {
 	waitingForBlur?: boolean;
 	textChanged?: boolean;
 	focusOnPublish?: Element;
+	replacingFold?: boolean;
 	size?: { width: number; height: number };
 	button?: HTMLButtonElement;
 	preview?: MemoCardPreview;
@@ -163,6 +164,7 @@ export class MemoCardFolding {
 		this.captureReading();
 		const active = content.ownerDocument.activeElement;
 		card.focusOnPublish = active && active !== content && content.contains(active) ? active : undefined;
+		card.replacingFold = !!card.button || !!content.querySelector(".knomo-fold-label");
 		this.removeButton(card);
 		this.clearPreview(card);
 		content.removeAttribute("data-knomo-fold-placeholder");
@@ -176,8 +178,15 @@ export class MemoCardFolding {
 			focusMemoReadingTarget(content);
 		}
 		card.focusOnPublish = undefined;
+		const replacingFold = card.replacingFold;
+		card.replacingFold = false;
 		if (ready) this.pending.add(card);
 		else this.removeButton(card);
+		// 正文可能在动画帧内发布。已有折叠外观的卡片在本次绘制前接管，避免短暂露出全文。
+		if (ready && replacingFold) {
+			this.measure();
+			return;
+		}
 		this.scheduleFrame();
 	}
 
@@ -355,7 +364,7 @@ export class MemoCardFolding {
 				const plan = bounds.width > 0 && line > 0 && bounds.height > PREVIEW_LINES * line
 					? findMemoCardPreview(content, line) : undefined;
 				const expanded = this.expanded.has(card.key);
-				const end = expanded && plan ? lastPlainParagraph(content) : undefined;
+				const end = expanded && plan ? lastInlineTarget(content) : undefined;
 				return { card, bounds, line, plan, expanded, end };
 			});
 			for (const { card, plan } of plans) {
@@ -365,7 +374,7 @@ export class MemoCardFolding {
 			}
 			const trials = plans.map(({ card, plan }) => {
 				if (!plan || !card.button) return;
-				const paragraph = card.excerpt ?? lastPlainParagraph(card.content);
+				const paragraph = card.excerpt ?? lastInlineTarget(card.content, plan);
 				if (!paragraph) return { below: plan };
 				if (!plan.excerpt) return { below: plan, inline: plan, paragraph };
 				const text = paragraph.firstChild as Text;
@@ -486,10 +495,13 @@ export class MemoCardFolding {
 			button.addEventListener("click", event => this.toggle(card, isKeyboardActivation(event)));
 			card.button = button;
 		}
-		if (paragraph) paragraph.append(card.button);
-		else card.content.after(card.button);
 		card.button.textContent = expanded ? t("card.fold.collapse") : t("card.fold.expand");
 		card.button.setAttribute("aria-expanded", String(expanded));
+		if (paragraph) {
+			paragraph.append(card.button);
+			if (!paragraph.closest("li") || sameLine(paragraph, card.button.getBoundingClientRect())) return;
+		}
+		card.content.after(card.button);
 	}
 
 	private removeButton(card: FoldCard): void {
@@ -528,7 +540,7 @@ export class MemoCardFolding {
 				return;
 			}
 			this.expanded.add(card.key);
-			this.showButton(card, true, lastPlainParagraph(card.content));
+			this.showButton(card, true, lastInlineTarget(card.content));
 			let next = preview.next.getBoundingClientRect();
 			if (excerpt && before !== undefined) {
 				const end = textRect(excerpt.end.node, excerpt.end.offset, true);
@@ -551,7 +563,7 @@ export class MemoCardFolding {
 			this.pending.add(card);
 			this.measure(card);
 			if (card.button) {
-				card.button.focus({ preventScroll: true });
+				focusForNavigation(card.button, keyboard);
 				const bounds = card.button.getBoundingClientRect();
 				revealInList(root, bounds.top, bounds.bottom);
 			}

@@ -73,7 +73,7 @@ test("全量只执行各文件一次，Node 失败停止，浏览器失败传回
 			fs.writeFileSync(path.join(root, "tests", name + ".test.ts"), marker);
 			fs.writeFileSync(path.join(compiled, "tests", name + ".test.js"), [
 				"const assert = require('node:assert/strict');",
-				"require('node:test')('phase fixture', () => {",
+				"require('node:test')('phase fixture', { " + marker + " }, () => {",
 				"require('node:fs').appendFileSync('phase-log.txt', '" + name + "\\n');",
 				"assert.equal(Boolean(process.env.KNOMO_LAYOUT_PLAYWRIGHT), " + browser + ");",
 				"assert.equal(process.env.KNOMO_TEST_SCALE, process.env.KNOMO_EXPECT_SCALE || 'stress');",
@@ -100,6 +100,17 @@ test("全量只执行各文件一次，Node 失败停止，浏览器失败传回
 		], { cwd: root, encoding: "utf8", env: { ...env, KNOMO_EXPECT_SCALE: "normal" } });
 		assert.equal(result.status, 0, result.stderr || result.stdout);
 		assert.equal(fs.readFileSync(path.join(root, "phase-log.txt"), "utf8"), "Browser\n");
+		assert.doesNotMatch(result.stderr, /will be skipped/u);
+
+		// 混合选择时只提示补跑被跳过的文件，保留普通文件的执行结果。
+		fs.writeFileSync(path.join(root, "phase-log.txt"), "");
+		delete env.KNOMO_LAYOUT_PLAYWRIGHT;
+		const mixed = spawnSync(process.execPath, [
+			path.join(compiled, "scripts/run-tests.js"), "--test-reporter=dot", "--files", "Node.test.ts", "Browser.test.ts",
+		], { cwd: root, encoding: "utf8", env: { ...env, KNOMO_EXPECT_SCALE: "normal" } });
+		assert.equal(mixed.status, 0, mixed.stderr || mixed.stdout);
+		assert.equal(fs.readFileSync(path.join(root, "phase-log.txt"), "utf8"), "Node\n");
+		assert.match(mixed.stderr, /^npm run test:browser -- --files tests\/Browser\.test\.ts$/mu);
 	} finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 

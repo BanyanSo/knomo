@@ -165,8 +165,14 @@ export async function runTests(args: readonly string[] = []): Promise<number> {
 	}
 	if (args.includes("--suite=node")) {
 		console.warn("Node suite: run npm run test:browser or npm run test:all for real browser coverage.");
-	} else if (!environment.KNOMO_LAYOUT_PLAYWRIGHT && getBrowserTestSources(selection.sourceFileNames).length > 0) {
-		console.warn("Node-only run: real browser checks will be skipped. Run npm run test:browser or npm run test:all for browser coverage.");
+	} else if (!environment.KNOMO_LAYOUT_PLAYWRIGHT) {
+		const skipped = getBrowserTestSources(selection.sourceFileNames);
+		if (skipped.length > 0) {
+			// 只为显式选中的普通文件名拼接命令，避免把特殊字符带入终端。
+			const targeted = args.includes(TEST_FILES_MARKER) && skipped.every(name => /^[\w.-]+$/u.test(name));
+			const suffix = targeted ? " -- --files " + skipped.map(name => "tests/" + name).join(" ") : "";
+			console.warn(`Node-only run: real browser checks will be skipped in ${skipped.length} file(s). For browser coverage, run:\nnpm run test:browser${suffix}`);
+		}
 	}
 	await prepareObsidianStub();
 	const scale = ["--suite=stress", "--suite=node", "--suite=all"].some(arg => args.includes(arg)) ? "stress" : "normal";

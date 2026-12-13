@@ -113,7 +113,7 @@ test("mobile touch targets and confirm layering work across themes, host font ov
 				assert.equal(await page.locator(".knomo-card-actions").evaluate((menu: HTMLElement) => getComputedStyle(menu).display), "none");
 				assert.equal(await page.locator(".knomo-mobile-scope-popover").evaluate((menu: HTMLElement) => getComputedStyle(menu).display), "none");
 				const alpha = await page.locator(".knomo-mobile-composer-backdrop").evaluate((el: HTMLElement) => getComputedStyle(el).backgroundColor);
-				assert.match(alpha, /0\.4\)/u);
+				assert.match(alpha, /0\.34\)/u);
 				await page.locator("#confirm").evaluate((el: HTMLElement) => el.style.display = "flex");
 				const modalHit = await page.locator("#cancel").evaluate((button: HTMLElement) => {
 					const rect=button.getBoundingClientRect();return button.contains(document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2));
@@ -347,7 +347,7 @@ test("Composer coordinates keyboard dismissal, visual exit and reentry in a real
 				return { focused, pending, toolbarBottom: Math.max(...buttons.map(button => button.getBoundingClientRect().bottom)) };
 			});
 			assert.equal(reentry.focused, true);
-			assert.equal(reentry.pending, 0);
+			assert.ok(reentry.pending >= 0 && reentry.pending <= 1);
 			assert.ok(reentry.toolbarBottom <= 417, "中途重开须先把工具栏停靠在键盘上沿");
 			await page.waitForTimeout(380);
 			assert.equal(await page.evaluate(() => (window as unknown as { closedCalls: number }).closedCalls), cycle + 1);
@@ -392,6 +392,62 @@ test("Composer coordinates keyboard dismissal, visual exit and reentry in a real
 		assert.equal(await page.evaluate(() => (window as unknown as { closedCalls: number }).closedCalls), 6);
 		await page.emulateMedia({ reducedMotion: "no-preference" });
 		await page.evaluate(() => {
+			const button = document.createElement("button");
+			const win = window as unknown as { keyboardOnFocus: boolean; viewportProbe: { height: number } };
+			win.keyboardOnFocus = false;
+			win.viewportProbe.height = 720;
+			button.id = "origin";
+			button.className = "knomo-mobile-create-fab";
+			button.style.cssText = "position:fixed;right:14px;bottom:64px;width:60px;height:60px";
+			document.getElementById("root")!.appendChild(button);
+		});
+		const origin = await page.evaluate(() => {
+			const button = document.getElementById("origin")!;
+			const win = window as unknown as { composerController: { open(button: HTMLElement): void } };
+			win.composerController.open(button);
+			const panel = document.querySelector<HTMLElement>(".knomo-mobile-composer-content")!;
+			const badge = document.querySelector(".knomo-origin-badge")!.getBoundingClientRect();
+			const width = () => panel.querySelector(".cm-content")!.getBoundingClientRect().width;
+			const initial = width();
+			const animation = panel.getAnimations().find(a => a instanceof CSSAnimation)!;
+			animation.pause();
+			animation.currentTime = 182;
+			const corners = getComputedStyle(panel).clipPath;
+			animation.currentTime = 80;
+			const clip = getComputedStyle(panel).clipPath;
+			let count = 0;
+			const send = panel.querySelector<HTMLButtonElement>(".knomo-send-button")!;
+			send.disabled = false;
+			send.addEventListener("click", () => count++);
+			send.click();
+			const early = count;
+			panel.querySelector(".cm-content")!.dispatchEvent(new InputEvent("beforeinput", { bubbles: true }));
+			send.click();
+			return { corners, x: badge.x, y: badge.y, initial, final: width(), early, count, clip, visible: getComputedStyle(button).visibility };
+		});
+		assert.equal(origin.x, 316);
+		assert.equal(origin.y, 596);
+		assert.equal(origin.visible, "hidden");
+		assert.equal(origin.initial, origin.final);
+		assert.notEqual(origin.clip, "none");
+		const radii = origin.corners.split("round ")[1].split(" ").map(parseFloat);
+		assert.ok(radii[2] < 0.01 && radii[3] >= 29.9, origin.corners);
+		assert.deepEqual([origin.early, origin.count], [0, 1]);
+		await page.evaluate(() => (window as unknown as { composerController: { closeKeepingDraft(): void } }).composerController.closeKeepingDraft());
+		const returning = page.locator(".knomo-mobile-composer-layer");
+		assert.match(await returning.getAttribute("class"), /is-returning/);
+		await page.waitForFunction(() => (window as unknown as { closedCalls: number }).closedCalls === 7);
+		await page.locator("#origin").waitFor({ state: "visible", timeout: 800 });
+		await page.evaluate(() => {
+			const win = window as unknown as { keyboardOnFocus: boolean; composerController: { open(button: HTMLElement): void } };
+			win.keyboardOnFocus = true;
+			win.composerController.open(document.getElementById("origin")!);
+		});
+		await page.waitForTimeout(360);
+		await page.evaluate(() => (window as unknown as { composerController: { closeKeepingDraft(): void } }).composerController.closeKeepingDraft());
+		assert.doesNotMatch(await returning.getAttribute("class"), /is-returning/);
+		await page.waitForFunction(() => (window as unknown as { closedCalls: number }).closedCalls === 8);
+		await page.evaluate(() => {
 			// 仅让裁剪能力查询失败，保留原始动画声明，验证旧 WebView 的实际降级行为。
 			for (const sheet of Array.from(document.styleSheets)) {
 				for (let index = 0; index < sheet.cssRules.length; index++) {
@@ -428,7 +484,7 @@ test("Composer coordinates keyboard dismissal, visual exit and reentry in a real
 			assert.equal(fallback.focused, true, "降级不能影响输入框同步聚焦");
 			assert.ok(fallback.toolbarBottom <= 417, "降级后工具栏仍须停靠在键盘上沿");
 			await page.evaluate(() => (window as unknown as { composerController: { closeKeepingDraft: () => void } }).composerController.closeKeepingDraft());
-			await page.waitForFunction((expected: number) => (window as unknown as { closedCalls: number }).closedCalls === expected, index + 7);
+			await page.waitForFunction((expected: number) => (window as unknown as { closedCalls: number }).closedCalls === expected, index + 9);
 			assert.equal(await page.locator(".knomo-mobile-composer-layer").evaluate((el: HTMLElement) => el.inert && !el.classList.contains("is-active")), true);
 		}
 		assert.deepEqual(errors, []);

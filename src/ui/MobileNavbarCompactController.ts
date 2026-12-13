@@ -9,7 +9,7 @@ interface MobileNavbarCompactControllerOptions {
 	isComposerOpen: () => boolean;
 	isGlassReduced: () => boolean;
 	toggleSidebar: () => void;
-	openComposer: () => void;
+	openComposer: (button?: HTMLElement) => void;
 }
 
 type NavbarActionKey = "back" | "forward" | "quickSwitcher" | "newTab" | "tabs" | "menu";
@@ -750,7 +750,7 @@ export class MobileNavbarCompactController {
 	private readonly handleCreateButtonClick = (event: MouseEvent): void => {
 		event.preventDefault();
 		event.stopPropagation();
-		this.options.openComposer();
+		if (this.options.isActive() && event.currentTarget === this.createButtonEl) this.options.openComposer(this.createButtonEl ?? undefined);
 		this.queueSyncCycle();
 	};
 

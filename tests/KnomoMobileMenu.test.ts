@@ -1270,3 +1270,83 @@ test("失焦输入动作修复不改变其他卡片菜单项、Scope 选项和�
 		} finally { h.close(); }
 	}
 });
+
+test("mobile reference blocks early submission and submits only the latest resolved target", async () => {
+	for (const previous of [null, "[[A]]"]) {
+		const h = await createHarness();
+		const real = await useRealComposerActions(h);
+		const creates: string[] = [];
+		let finish!: (result: { text: string }) => void;
+		const delayed = new Promise<{ text: string }>(resolve => { finish = resolve; });
+		const { KnomoView } = await import("../src/ui/KnomoView");
+		const view = Object.assign(h.view, {
+			saveInput: (KnomoView.prototype as unknown as { saveInput(): Promise<void> }).saveInput,
+			composerImages: undefined, quoteReferenceText: previous, quoteMarkdownText: previous && "> A",
+			getDailyNotesStatus: () => ({ enabled: true }),
+			memoCommandService: {
+				createReferenceText: () => delayed,
+				startCreate(content: string) {
+					creates.push(content);
+					return { dailyCommitted: Promise.resolve(), settled: Promise.resolve() };
+				},
+			},
+			queueComposerSaveFinish: () => undefined,
+			closeTimeBuoyPicker: () => undefined,
+		}) as unknown as typeof h.view & { saveInput(): Promise<void> };
+		try {
+			const pending = view.handleMemoAction("reference", h.originalMemo);
+			await Promise.resolve();
+			const editor = h.f.view.inputEl.composer.view;
+			editor.dispatch({ changes: { from: 0, insert: "draft" }, selection: { anchor: 4, head: 1 } });
+			await view.saveInput();
+			assert.deepEqual(creates, []);
+			finish({ text: "[[B]]" });
+			await pending;
+			assert.deepEqual(creates, []);
+			assert.deepEqual([editor.state.selection.main.anchor, editor.state.selection.main.head], [4, 1]);
+			await view.saveInput();
+			assert.equal(creates.length, 1);
+			assert.match(creates[0], /\[\[B\]\]/);
+			assert.doesNotMatch(creates[0], /\[\[A\]\]/);
+		} finally { real.controller.dispose(); h.close(); }
+	}
+});
+
+test("mobile reference waits for composition, rejects obsolete results and preserves drafts on failure", async () => {
+	const h = await createHarness();
+	const real = await useRealComposerActions(h);
+	const input = h.f.view.inputEl;
+	const original = input.value;
+	const requests: Array<(result: { text: string }) => void> = [];
+	const messages: string[] = [];
+	const view = Object.assign(h.view, {
+		composerIsComposing: false, quoteReferenceText: "[[A]]",
+		updateStatus: (message: string) => messages.push(message),
+		memoCommandService: { createReferenceText: () => new Promise<{ text: string }>(resolve => requests.push(resolve)) },
+	});
+	try {
+		const old = view.handleMemoAction("reference", h.originalMemo);
+		await Promise.resolve();
+		const latest = view.handleMemoAction("reference", h.originalMemo);
+		await Promise.resolve();
+		assert.equal(requests.length, 2);
+		view.composerIsComposing = true;
+		requests[1]({ text: "[[B]]" });
+		await Promise.resolve();
+		assert.equal(view.quoteReferenceText, "[[A]]");
+		view.composerIsComposing = false;
+		input.dispatchEvent(new h.f.win.CustomEvent("composer-compositionend", { detail: new h.f.win.CompositionEvent("compositionend") }));
+		await latest;
+		requests[0]({ text: "[[obsolete]]" });
+		await old;
+		assert.equal(view.quoteReferenceText, "[[B]]");
+		view.memoCommandService.createReferenceText = () => Promise.reject(new Error("reference failed"));
+		await view.handleMemoAction("reference", h.originalMemo);
+		assert.ok(messages.at(-1));
+		assert.equal(input.value, original);
+		assert.equal(h.f.view.sendButtonEl.disabled, true);
+		input.dispatchEvent(new h.f.win.Event("composer-action-cancel"));
+		assert.equal(h.f.view.sendButtonEl.disabled, false);
+		assert.equal(view.quoteReferenceText, "[[B]]");
+	} finally { real.controller.dispose(); h.close(); }
+});

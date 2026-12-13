@@ -17,9 +17,10 @@ export const mobilePopupText = {
 };
 
 // JSDOM 没有布局，候选交互用例显式提供锚点和可见行的尺寸。
-export function mockMobileTagSuggestionLayout(input: ComposerInput): void {
+export function mockMobileSuggestionLayout(input: ComposerInput): void {
 	const win = input.ownerDocument.defaultView!;
 	input.composer.coordsAtPos = () => new win.DOMRect(20, 400, 0, 24);
+	input.composer.view.scrollDOM.getBoundingClientRect = () => new win.DOMRect(14, 392, 340, 150);
 	const prototype = win.HTMLElement.prototype;
 	prototype.setCssProps ??= function (props) {
 		for (const [name, value] of Object.entries(props)) this.style.setProperty(name, value);
@@ -32,10 +33,10 @@ export function mockMobileTagSuggestionLayout(input: ComposerInput): void {
 	const clientHeight = Object.getOwnPropertyDescriptor(win.Element.prototype, "clientHeight")!.get!;
 	Object.defineProperties(prototype, {
 		offsetHeight: { configurable: true, get(this: HTMLElement) {
-			return this.matches(".knomo-tag-suggest-mobile .suggestion-item") ? 44 : offsetHeight.call(this);
+			return this.matches(".knomo-suggest-mobile .suggestion-item") ? 44 : offsetHeight.call(this);
 		} },
 		clientHeight: { configurable: true, get(this: HTMLElement) {
-			return this.matches(".knomo-tag-suggest-mobile .knomo-suggest-list") ? 88 : clientHeight.call(this);
+			return this.matches(".knomo-suggest-mobile .knomo-suggest-list") ? 88 : clientHeight.call(this);
 		} },
 	});
 }

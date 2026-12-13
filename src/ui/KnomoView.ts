@@ -534,6 +534,7 @@ export class KnomoView extends ItemView {
 	private executingQuickCommand = false;
 	private mobileViewFocusRecovery: MobileViewFocusRecovery | null = null;
 	private editingMemo: MemoRecord | null = null;
+	private mobileReferenceRequest?: { cancel: () => void; message: string };
 	private quoteReferenceText: string | null = null;
 	private quoteMarkdownText: string | null = null;
 	private draftContent = "";
@@ -1025,6 +1026,17 @@ export class KnomoView extends ItemView {
 				return () => !this.trashViewClosed && this.composerOpen && !!context?.sameSession()
 					&& this.app.workspace.getActiveViewOfType(KnomoView) === this;
 			},
+			renderHeightIcon: (button, expanded) => setIcon(button, expanded ? "minimize-2" : "maximize-2"),
+			heightLabels: { expand: t("composer.expand"), restore: t("composer.restoreHeight"), full: t("composer.fullHeight"), close: t("composer.keepDraft") },
+			isOriginCurrent: () => !this.trashViewClosed && !this.mobileSearchPageOpen
+				&& this.app.workspace.getActiveViewOfType(KnomoView) === this,
+			canDragClose: () => !this.composerImages?.pending,
+			canChangeHeight: () => !this.isSaving && !this.composerIsComposing && !this.inputEl?.composer.composing
+				&& !this.timeBuoyPickerState && !this.draftConfirmationOpen && !this.mobileImagePickerFocusGuard.shouldIgnoreBlur(true),
+			onGeometryChange: () => {
+				this.tagSuggest?.repositionMobile();
+				this.wikiLinkSuggest?.repositionMobile();
+			},
 			getComposerBarEl: () => this.composerBarEl,
 			getReferencePreviewEl: () => this.referencePreviewEl,
 			getLayout: () => this.currentLayout,
@@ -1394,9 +1406,10 @@ export class KnomoView extends ItemView {
 			if (command === "new-memo") {
 				// 沿用当前会话；保存或组合输入期间不移动编辑器、不结束输入法组合。
 				if (this.isSaving || this.composerIsComposing || this.inputEl?.composer.composing) return;
+				if (this.currentLayout === "mobile" && this.app?.workspace?.getActiveViewOfType && this.app.workspace.getActiveViewOfType(KnomoView) !== this) return;
 				if (this.mobileSearchPageOpen) this.closeMobileSearchPage();
 				if (this.activeNav === "record-stats") this.returnFromRecordStats();
-				if (this.composerOpen) this.focusComposerInputNow();
+				if (this.composerOpen && this.mobileComposerController.getPhase?.() !== "closing") this.focusComposerInputNow();
 				else this.openComposer();
 				return;
 			}
@@ -1442,6 +1455,8 @@ export class KnomoView extends ItemView {
 			} else this.mobileViewFocusRecovery?.cancel();
 			if (this.app.workspace.getActiveViewOfType(KnomoView) !== this) {
 				this.mobileComposerController.clearFocus();
+				this.mobileComposerController.interruptHeightGesture();
+				this.mobileReferenceRequest?.cancel();
 				this.closeDesktopFavoriteSort?.();
 				this.mobileMenuController?.close();
 				if (this.currentLayout === "mobile") {
@@ -1499,7 +1514,7 @@ export class KnomoView extends ItemView {
 			isComposerOpen: () => this.composerOpen,
 			isGlassReduced: () => this.settingsService.getSettings().reduceGlassEffects === true,
 			toggleSidebar: () => this.toggleSidebar(),
-			openComposer: () => this.openComposer(),
+			openComposer: button => this.openComposer(button),
 		});
 		this.mobileNavbarCompactController.start();
 		this.register(() => this.clearTimeBuoyPickerEventListeners());
@@ -3183,7 +3198,10 @@ export class KnomoView extends ItemView {
 			this.localDraftStore?.changed();
 			this.scheduleLocalDraft();
 		});
-		this.getRenderScope().registerDomEvent(composer.inputEl.composer.view.scrollDOM, "scroll", () => this.scheduleLocalDraft());
+		this.getRenderScope().registerDomEvent(composer.inputEl.composer.view.scrollDOM, "scroll", () => {
+			this.scheduleLocalDraft();
+			if (this.currentLayout === "mobile") this.wikiLinkSuggest?.repositionMobile();
+		});
 		const images = this.createComposerImageController(composer.inputEl);
 		this.composerImages = images;
 		this.getRenderScope().register(() => images.dispose());
@@ -7608,6 +7626,7 @@ export class KnomoView extends ItemView {
 		}
 		const shouldCloseMobileSearch = this.currentLayout === "mobile" && this.mobileSearchPageOpen && !this.relationsPage?.isOpen;
 		let referenceIsCurrent: (() => boolean) | null = null;
+		let mobileRequest: typeof this.mobileReferenceRequest;
 		let releaseReferenceRequest: (() => void) | null = null;
 		try {
 			if (action === "mark-reviewed") {
@@ -7628,19 +7647,46 @@ export class KnomoView extends ItemView {
 					this.inputEl?.composer.invalidateContext();
 					const cursor = this.inputEl?.value.length ?? 0;
 					this.inputEl?.setSelectionRange(cursor, cursor);
-					this.openComposer();
+					this.openComposer(undefined, true);
 				}
 				const editor = this.inputEl;
 				const context = editor?.composer.capture();
 				let cancelled = false;
-				const cancel = (): void => { cancelled = true; };
+				let resume: (() => void) | undefined;
+				const cancel = (): void => {
+					cancelled = true;
+					editor?.removeEventListener("composer-action-cancel", cancel);
+					editor?.removeEventListener("composer-reset", cancel);
+					if (resume) { editor?.removeEventListener("composer-compositionend", resume); resume(); }
+					if (mobileRequest && this.mobileReferenceRequest === mobileRequest) {
+						this.mobileReferenceRequest = undefined;
+						if (!this.trashViewClosed) {
+							this.updateStatus("", false);
+							this.updateSendButtonState();
+						}
+					}
+				};
+				if (mobileReference) {
+					this.mobileReferenceRequest?.cancel();
+					this.mobileReferenceRequest = mobileRequest = { cancel, message: "" };
+					editor?.addEventListener("composer-reset", cancel);
+					this.updateSendButtonState();
+				}
 				editor?.addEventListener("composer-action-cancel", cancel);
-				releaseReferenceRequest = () => editor?.removeEventListener("composer-action-cancel", cancel);
+				releaseReferenceRequest = () => {
+					if (!mobileRequest?.message) cancel();
+				};
 				referenceIsCurrent = () => !cancelled && !this.trashViewClosed && this.inputEl === editor && !!context?.sameSession()
 					&& (!mobileReference || this.composerOpen && this.app.workspace.getActiveViewOfType(KnomoView) === this);
 				const target = await this.resolveCatalogMemo(memo);
 				if (!referenceIsCurrent() || this.isSaving || this.editingMemo !== null) return;
 				const reference = await this.memoCommandService.createReferenceText(target);
+				if (mobileReference && editor && referenceIsCurrent() && (this.composerIsComposing || editor.composer.composing)) {
+					await new Promise<void>(resolve => {
+						resume = resolve;
+						editor.addEventListener("composer-compositionend", resume, { once: true });
+					});
+				}
 				if (!referenceIsCurrent() || this.isSaving || this.editingMemo !== null) return;
 				this.startReferenceMemo(memo, reference.text, !mobileReference);
 				this.syncCardMenuState();
@@ -7700,7 +7746,10 @@ export class KnomoView extends ItemView {
 			if (this.trashViewClosed) return;
 			if (referenceIsCurrent !== null && !referenceIsCurrent()) return;
 			const message = error instanceof TrashDailyWriteError ? t("trash.writeUnconfirmed") : formatServiceError(error, t("error.operationFailed"));
-			new Notice(message);
+			if (mobileRequest) {
+				mobileRequest.message = message;
+				this.updateStatus(message, true);
+			} else new Notice(message);
 			this.syncUiChrome();
 			this.syncCardMenuState();
 		} finally { releaseReferenceRequest?.(); }
@@ -7710,7 +7759,8 @@ export class KnomoView extends ItemView {
 		if (this.trashViewClosed || this.inputEl === null || this.inputEl.disabled || this.isSaving) {
 			return;
 		}
-		if (this.draftConfirmationOpen) return;
+		if (this.draftConfirmationOpen || this.mobileReferenceRequest) return;
+		if (this.currentLayout === "mobile" && this.mobileComposerController?.getPhase?.() === "closing") return;
 		if (this.restoredEditNeedsTarget) {
 			const message = t("composer.draftTargetChanged");
 			// 移动编辑器的遮罩会盖住宿主 Notice。
@@ -7725,6 +7775,7 @@ export class KnomoView extends ItemView {
 		if (this.composerIsComposing || this.inputEl.composer.composing) { new Notice(t("composer.finishComposition")); return; }
 		const pending = this.localDraftStore?.pending;
 		if (pending) {
+			this.mobileComposerController?.interruptHeightGesture?.();
 			this.draftConfirmationOpen = true;
 			try {
 				const previousInput = prepareComposerSaveInput(pending.active.content, pending.editingMemo, {
@@ -7777,6 +7828,7 @@ export class KnomoView extends ItemView {
 				|| this.quoteReferenceText !== submittedQuoteReferenceText
 				|| this.quoteMarkdownText !== submittedQuoteMarkdownText) return;
 			composerCleared = true;
+			if (isMobileSave) this.mobileComposerController.freezeBeforeReplacement?.();
 			if (submittedEditingMemo !== null) {
 				this.restoreCreateDraft();
 			} else {
@@ -8375,9 +8427,10 @@ export class KnomoView extends ItemView {
 		}, this.cardFlowEl);
 	}
 
-	private openComposer(): void {
+	private openComposer(button?: HTMLElement, changedTarget = false): void {
 		if (this.currentLayout === "mobile") {
-			this.openMobileComposer();
+			if (this.trashViewClosed || this.isSaving || this.composerIsComposing || this.inputEl?.composer.composing) return;
+			this.openMobileComposer(button, changedTarget);
 			return;
 		}
 		this.mobileComposerController.prepareDesktopOpen();
@@ -8388,12 +8441,12 @@ export class KnomoView extends ItemView {
 		this.focusComposerInputSoon();
 	}
 
-	private openMobileComposer(): void {
+	private openMobileComposer(button?: HTMLElement, changedTarget = false): void {
 		this.closeCardMenu();
 		this.mobileDrawerOpen = false;
 		this.scopeMenuOpen = false;
 		this.pauseMobileBackgroundWork();
-		this.mobileComposerController.open();
+		this.mobileComposerController.open(button, changedTarget);
 	}
 
 	private setTagIndexKeyboardBusy(busy: boolean): void {
@@ -8517,6 +8570,7 @@ export class KnomoView extends ItemView {
 	}
 
 	private closeMobileComposerKeepingDraft(): void {
+		this.mobileReferenceRequest?.cancel();
 		this.composerImages?.cancelAll();
 		this.closeTimeBuoyPicker(false);
 		this.tagSuggest?.close();
@@ -8575,7 +8629,7 @@ export class KnomoView extends ItemView {
 			content: this.inputEl?.value ?? this.draftContent,
 			referenceText: this.quoteReferenceText, markdownText: this.quoteMarkdownText,
 			anchor: selection?.anchor ?? 0, head: selection?.head ?? 0,
-			scrollTop: Math.max(0, editor?.view.scrollDOM.scrollTop ?? 0),
+			scrollTop: Math.max(0, this.mobileComposerController?.getDraftScroll?.() ?? editor?.view.scrollDOM.scrollTop ?? 0),
 			imageLinks: editor?.view.state.field(composerImageLinks) ?? this.draftImageLinks,
 		}, editingMemo: this.editingMemo, suspendedCreate: this.suspendedCreate };
 	}
@@ -8630,6 +8684,7 @@ export class KnomoView extends ItemView {
 		if (this.editingMemo === null || this.isSaving) {
 			return;
 		}
+		if (this.currentLayout === "mobile") this.mobileComposerController.freezeBeforeReplacement?.();
 		this.restoreCreateDraft();
 		this.updateStatus("", false);
 		this.syncUiChrome();
@@ -8688,7 +8743,7 @@ export class KnomoView extends ItemView {
 			this.editingMemo = memo;
 			this.restoredEditNeedsTarget = false;
 			this.flushLocalDraft();
-			this.openComposer();
+			this.openComposer(undefined, true);
 			this.updateStatus("", false);
 			void this.validateRestoredDraft(this.captureLocalDraft()).catch(error => logContinuationFailure("draft", "target-check", error));
 			return;
@@ -8710,7 +8765,7 @@ export class KnomoView extends ItemView {
 		if (this.inputEl !== null) {
 			this.inputEl.value = memo.contentSnapshot;
 		}
-		this.openComposer();
+		this.openComposer(undefined, true);
 		this.resizeInput();
 		this.updateStatus("", false);
 		this.syncComposerMode();
@@ -8799,7 +8854,7 @@ export class KnomoView extends ItemView {
 		if (this.currentLayout !== "mobile") return true;
 		if (this.isSaving || !this.inputEl || this.inputEl.disabled || this.inputEl.composer.composing || this.composerIsComposing) return false;
 		if (!this.composerOpen || this.mobileComposerController.getPhase() === "closing") return false;
-		if (element !== null && element.hasAttribute("disabled")) return false;
+		if (element?.closest(".is-revealing, .is-height-dragging") || element?.hasAttribute("disabled")) return false;
 		if (action === "save-input") return this.sendButtonEl !== null && !this.sendButtonEl.disabled;
 		if (action === "cancel-edit") return this.editingMemo !== null;
 		return this.editingMemo === null && this.quoteReferenceText !== null;
@@ -8822,6 +8877,7 @@ export class KnomoView extends ItemView {
 			return true;
 		}
 		if (action === "insert-image") {
+			this.mobileComposerController?.interruptHeightGesture?.();
 			this.nativeImagePickerController.open();
 			return true;
 		}
@@ -8887,6 +8943,7 @@ export class KnomoView extends ItemView {
 			browseMonth: browseMonth.getMonth(),
 			mobile,
 		};
+		this.mobileComposerController?.interruptHeightGesture?.();
 		this.timeBuoyPickerState = state;
 		this.composerEl?.addClass("is-time-buoy-picker-open");
 		this.renderTimeBuoyPicker();
@@ -9482,6 +9539,7 @@ export class KnomoView extends ItemView {
 	}
 
 	private updateStatus(message: string, isError: boolean): void {
+		if (!message && this.mobileReferenceRequest?.message) return;
 		if (this.statusEl === null) {
 			return;
 		}
@@ -9573,10 +9631,10 @@ export class KnomoView extends ItemView {
 		const imagesPending = this.composerImages?.pending ?? false;
 		this.imageStatusEl?.toggleAttribute("hidden", !imagesPending);
 		this.sendButtonEl.disabled =
-			this.isSaving || imagesPending || this.inputEl.disabled || this.inputEl.value.trim().length === 0;
+			this.isSaving || !!this.mobileReferenceRequest || imagesPending || this.inputEl.disabled || this.inputEl.value.trim().length === 0;
 		const label = imagesPending ? t("composer.imagesPending") : this.isSaving ? t("composer.saving") : this.editingMemo !== null ? t("composer.save") : t("composer.send");
 		this.sendButtonEl.setAttr("aria-label", label);
-		this.sendButtonEl.setAttr("aria-busy", String(this.isSaving || imagesPending));
+		this.sendButtonEl.setAttr("aria-busy", String(this.isSaving || imagesPending || !!this.mobileReferenceRequest && !this.mobileReferenceRequest.message));
 		this.sendButtonEl.toggleClass("is-saving", this.isSaving);
 		setIcon(this.sendButtonEl, this.isSaving ? "loader-circle" : this.editingMemo !== null ? "check" : "send");
 		for (const button of Array.from(this.composerEl?.querySelectorAll<HTMLButtonElement>(".knomo-tool-button, .knomo-reference-clear, .knomo-cancel-edit-button") ?? [])) {

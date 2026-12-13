@@ -4,7 +4,7 @@ import { redo, undo, undoDepth } from "@codemirror/commands";
 import type { TFile } from "obsidian";
 import type { KnomoTagSuggest } from "../src/ui/KnomoTagSuggest";
 import type { KnomoWikiLinkSuggest } from "../src/ui/KnomoWikiLinkSuggest";
-import { createMobilePopupFixture, mockMobileTagSuggestionLayout } from "./helpers/mobilePopupFixture";
+import { createMobilePopupFixture, mockMobileSuggestionLayout } from "./helpers/mobilePopupFixture";
 import { ComposerSaveShortcutController } from "../src/ui/ComposerSaveShortcutController";
 
 function mousePointer(target: HTMLElement, type: "pointerdown" | "pointerup"): void {
@@ -39,9 +39,9 @@ async function fixture(kind: "tag" | "link", mobile = true) {
 	const input = f.view.inputEl;
 	const suggest = kind === "tag" ? view.tagSuggest : view.wikiLinkSuggest;
 	const initial = kind === "tag" ? "prefix #" : "prefix [[]]";
-	if (kind === "tag" && mobile) mockMobileTagSuggestionLayout(input);
-	const waitForTagLayout = async () => {
-		if (kind === "tag" && mobile) await new Promise<void>(resolve => f.win.requestAnimationFrame(() => resolve()));
+	if (mobile) mockMobileSuggestionLayout(input);
+	const waitForSuggestionLayout = async () => {
+		if (mobile) await new Promise<void>(resolve => f.win.requestAnimationFrame(() => resolve()));
 	};
 	const open = async () => {
 		input.composer.setSaving(false);
@@ -60,7 +60,7 @@ async function fixture(kind: "tag" | "link", mobile = true) {
 			offsetTop: { configurable: true, value: index * 44 }, offsetHeight: { configurable: true, value: 44 },
 			clientHeight: { configurable: true, value: 44 },
 		});
-		await waitForTagLayout();
+		await waitForSuggestionLayout();
 		return { popup, list, rows };
 	};
 	const key = (key: string, options: KeyboardEventInit = {}) => {
@@ -69,7 +69,7 @@ async function fixture(kind: "tag" | "link", mobile = true) {
 		input.dispatchEvent(new f.win.KeyboardEvent("keyup", { key, bubbles: true, ...options }));
 		return event.defaultPrevented;
 	};
-	return { ...f, input, suggest, initial, open, key, waitForTagLayout };
+	return { ...f, input, suggest, initial, open, key, waitForSuggestionLayout };
 }
 
 for (const method of ["Enter", "mouse", "touch", "Tab"] as const) test(`tag: ${method} keeps the completed tag cursor on its line`, async () => {
@@ -85,7 +85,7 @@ for (const method of ["Enter", "mouse", "touch", "Tab"] as const) test(`tag: ${m
 			f.input.setSelectionRange(initial.length, initial.length);
 			f.input.composer.view.focus();
 			(f.suggest as KnomoTagSuggest).open();
-			await f.waitForTagLayout();
+			await f.waitForSuggestionLayout();
 			const row = f.win.document.querySelector<HTMLElement>(".knomo-tag-suggest-popover .suggestion-item")!;
 			assert.equal(row.textContent, "alpha");
 			if (method === "Enter" || method === "Tab") assert.equal(f.key(method), true);
@@ -147,7 +147,7 @@ for (const mobile of [false, true]) test(`tag/${mobile ? "mobile" : "desktop"}: 
 		assert.deepEqual(Array.from(list.children, row => row.textContent), ["beta", "gamma"]);
 		assert.equal(list.querySelector(".is-selected")?.textContent, "beta");
 		assert.equal(list.scrollTop, 32);
-		await f.waitForTagLayout();
+		await f.waitForSuggestionLayout();
 		const beta = list.children[0] as HTMLElement;
 		mousePointer(beta, "pointerdown");
 		publish(["gamma"]);
@@ -265,7 +265,7 @@ for (const method of ["mouse", "touch"] as const) test(`tag: ${method} confirms 
 			const value = "#run #running #run";
 			f.input.composer.reset(value); f.input.composer.view.focus();
 			f.input.setSelectionRange(4, 4); (f.suggest as KnomoTagSuggest).open();
-			await f.waitForTagLayout();
+			await f.waitForSuggestionLayout();
 			const row = f.win.document.querySelectorAll<HTMLElement>(".knomo-tag-suggest-popover .suggestion-item")[1];
 			const pointer = method === "mouse" ? mousePointer : f.pointer;
 			pointer(row, "pointerdown");

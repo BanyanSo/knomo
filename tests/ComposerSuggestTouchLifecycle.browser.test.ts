@@ -52,7 +52,7 @@ test("真实浏览器触摸选择保留光标和输入层，候选仍可原生�
 					const label = parent.appendChild(document.createElement("span")); label.id = name; label.textContent = text; return name;
 				}, createIconButton: (parent: any, _icon: string, label: string, cls: string, action: string) => parent.createEl("button", { cls, attr: { "aria-label": label, "data-action": action } }) });
 				const input = parts.inputEl;
-				const state = { open: false, closes: 0, nativeEnds: 0, removedEarly: 0 };
+				const state = { images: false, composing: false, open: false, closes: 0, nativeEnds: 0, removedEarly: 0 };
 				const events: unknown[] = [];
 				for (const type of ["pointerdown", "touchstart", "pointerup", "touchend", "mousedown", "click", "blur"]) window.addEventListener(type, event => {
 					const e = event as any;
@@ -63,6 +63,8 @@ test("真实浏览器触摸选择保留光标和输入层，候选仍可原生�
 				const controller = new api.MobileComposerController({
 					getWindow: () => window, getDocument: () => document, getContainerEl: () => root, getRootEl: () => root,
 					getComposerEl: () => parts.composerEl, getInputEl: () => input, getComposerBarEl: () => parts.composerBarEl, getReferencePreviewEl: () => parts.referencePreviewEl,
+					canDragClose: () => !state.images, canChangeHeight: () => !state.composing,
+					onGeometryChange: () => suggest?.repositionMobile(),
 					getLayout: () => "mobile", isComposerOpen: () => state.open, setComposerOpen: (open: boolean) => { state.open = open; }, getCardFlowScrollTop: () => 0,
 					registerBackdropClick: (element: HTMLElement, handler: EventListener) => element.addEventListener("click", handler),
 					closeComposerKeepingDraft: () => { state.closes++; suggest?.close(); controller.closeKeepingDraft(); },
@@ -80,6 +82,7 @@ test("真实浏览器触摸选择保留光标和输入层，候选仍可原生�
 				const files = names.map(basename => ({ basename, path: basename + ".md", extension: "md" }));
 				const app = { vault: { on() {}, getMarkdownFiles: () => files }, metadataCache: { fileToLinktext: (file: any) => file.basename, getFirstLinkpathDest: (name: string) => files.find(file => file.basename === name) } };
 				(window as any).suggestFixture = {
+					controller, input, state,
 					open(kind: string) {
 						releaseSuggest?.();
 						suggest?.destroy?.(); suggest?.close();
@@ -137,6 +140,30 @@ test("真实浏览器触摸选择保留光标和输入层，候选仍可原生�
 				return last;
 			});
 			for (const kind of ["tag", "link"]) {
+				await t.test(`height controls keep the same editor and reposition ${kind} (${theme})`, async () => {
+					await open(kind);
+					const toggle = page.locator(".knomo-height-toggle");
+					const panel = page.locator(".knomo-mobile-composer-content");
+					const before = await panel.boundingBox();
+					await toggle.tap();
+					await page.waitForTimeout(120);
+					const after = await panel.boundingBox();
+					assert.ok(after.height > before.height + 50, JSON.stringify({ before, after, state: await snapshot() }));
+					assert.equal((await snapshot()).focused, true);
+					assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+					const row = await list.boundingBox();
+					const editor = await page.locator(".cm-scroller").boundingBox();
+					assert.ok(row.y > editor.y && row.y + row.height <= editor.y + editor.height + 1, JSON.stringify({ row, editor }));
+					await page.locator(".knomo-height-handle").tap();
+					await page.waitForTimeout(80);
+					assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+					assert.equal((await panel.boundingBox()).height, before.height);
+					assert.equal((await snapshot()).closes, 0, JSON.stringify(await snapshot()));
+					await page.evaluate(() => (window as any).suggestFixture.setAnchor("missing"));
+					await list.waitFor({ state: "hidden", timeout: 1200 });
+					for (const key of ["Enter", "Tab"]) assert.equal(await page.evaluate((key: string) => (window as any).suggestFixture.confirmationKey(key), key), false);
+					await page.evaluate(() => (window as any).suggestFixture.setAnchor("normal"));
+				});
 				for (const hold of [0, 650]) {
 					await open(kind);
 					const rect = await page.locator(".knomo-native-suggest .suggestion-item").nth(1).boundingBox();
@@ -242,6 +269,95 @@ test("真实浏览器触摸选择保留光标和输入层，候选仍可原生�
 				await popup.waitFor({ state: "visible" });
 				await page.keyboard.press("Enter");
 				assert.equal((await snapshot()).value, "prefix #alpha suffix");
+			});
+			await t.test(`handle drag restores before closing and cancels safely (${theme})`, async () => {
+				const handle = page.locator(".knomo-height-handle");
+				const drag = async (dy: number, cancel = false) => {
+					const rect = await handle.boundingBox();
+					const x = rect.x + rect.width / 2, y = rect.y + 20;
+					await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+					await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y + dy }] });
+					await page.waitForTimeout(130);
+					const during = await handle.boundingBox();
+					await cdp.send("Input.dispatchTouchEvent", { type: cancel ? "touchCancel" : "touchEnd", touchPoints: [] });
+					await page.waitForTimeout(240);
+					return during.y - rect.y;
+				};
+				const edit = await snapshot();
+				assert.ok(Math.abs(await drag(-80) + 80) < 2);
+				assert.equal(await handle.getAttribute("aria-expanded"), "true");
+				await drag(110, true);
+				assert.equal(await handle.getAttribute("aria-expanded"), "true");
+				await drag(110);
+				assert.equal(await handle.getAttribute("aria-expanded"), "false");
+				await page.evaluate(() => (window as any).suggestFixture.state.images = true);
+				await drag(100);
+				assert.equal((await snapshot()).closes, 0);
+				await page.evaluate(() => (window as any).suggestFixture.state.images = false);
+				await drag(100);
+				await page.waitForTimeout(180);
+				assert.equal((await snapshot()).closes, 1);
+				await page.evaluate(() => (window as any).suggestFixture.controller.open());
+				await page.waitForTimeout(500);
+				assert.equal((await snapshot()).value, edit.value);
+			});
+			await t.test(`equal height and ten interrupted closes retain reading position and selection (${theme})`, async () => {
+				const toggle = page.locator(".knomo-height-toggle");
+				await toggle.tap();
+				await page.evaluate(() => {
+					const { input } = (window as any).suggestFixture;
+					input.composer.reset("长文阅读与草稿校验。\n".repeat(100));
+					const editor = input.composer.view;
+					editor.dispatch({ selection: { anchor: input.value.length, head: input.value.length - 4 } });
+				});
+				await page.waitForTimeout(150);
+				assert.equal(await toggle.getAttribute("aria-disabled"), "true");
+				const before = await page.evaluate(() => {
+					const { input } = (window as any).suggestFixture;
+					const scroll = input.composer.view.scrollDOM;
+					scroll.scrollTop = 600;
+					return scroll.scrollTop;
+				});
+				assert.ok(before > 0);
+				const target = await toggle.boundingBox();
+				await page.touchscreen.tap(target.x + 22, target.y + 22);
+				await page.evaluate(async () => {
+					const { controller } = (window as any).suggestFixture;
+					for (let i = 0; i < 10; i++) {
+						controller.closeKeepingDraft();
+						await new Promise(resolve => setTimeout(resolve, 50));
+						controller.open();
+						await new Promise(resolve => setTimeout(resolve, 50));
+					}
+				});
+				await page.waitForTimeout(350);
+				const reading = await page.evaluate(() => {
+					const { input, controller } = (window as any).suggestFixture;
+					const { state, scrollDOM } = input.composer.view;
+					return { top: scrollDOM.scrollTop, direction: state.selection.main.anchor - state.selection.main.head, phase: controller.getPhase() };
+				});
+				assert.deepEqual(reading, { top: before, direction: 4, phase: "open" });
+				await page.evaluate(() => (window as any).suggestFixture.input.composer.reset("短文"));
+				await page.waitForTimeout(120);
+				assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+				assert.equal(await toggle.getAttribute("aria-disabled"), "false");
+				await toggle.tap();
+			});
+			await t.test(`tight dock keeps feedback and actions above keyboard (${theme})`, async () => {
+				await page.evaluate(() => {
+					const { input } = (window as any).suggestFixture;
+					input.composer.reset("正文");
+					const ref = document.querySelector(".knomo-reference-preview")!;
+					ref.classList.add("is-visible");
+					const text = ref.appendChild(document.createElement("div"));
+					text.className = "knomo-reference-content";
+					text.textContent = "引用样例".repeat(80);
+					document.querySelector(".knomo-status")!.textContent = "Please try again. ".repeat(15);
+					window.dispatchEvent(new CustomEvent("keyboardWillShow", { detail: { keyboardHeight: 644 } }));
+				});
+				await page.waitForTimeout(320);
+				const bounds = await page.evaluate(() => [".cm-scroller", ".knomo-composer-bar", ".knomo-status"].map(s => document.querySelector(s)!.getBoundingClientRect().toJSON()));
+				assert.ok(bounds[0].height >= 22 && bounds[0].top >= 0 && bounds[1].bottom <= 200 && bounds[2].bottom <= 201 && bounds[2].height >= 20, JSON.stringify(bounds));
 			});
 			assert.ok((await snapshot()).nativeEnds > 0);
 			await cdp.detach();

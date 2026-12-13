@@ -11,6 +11,7 @@ import {
 	clamp,
 	getDesktopSuggestionPosition,
 	getTextareaCharacterRect,
+	mobileSuggestionPosition,
 	measureSuggestionContentHeight,
 	measureSuggestionContentWidth,
 } from "./composerSuggestPosition";
@@ -264,7 +265,7 @@ export class KnomoTagSuggest {
 
 	private getConfirmableRange(context: TagQueryContext | null): TagQueryRange | null {
 		const { composer, ownerDocument } = this.inputEl;
-		if (!context || context !== this.queryContext || !context.editor.valid() || !this.popoverInteractive
+		if (this.inputEl.closest(".is-height-dragging") || !context || context !== this.queryContext || !context.editor.valid() || !this.popoverInteractive
 			|| composer.readOnly || composer.composing || !this.inputEl.contains(ownerDocument.activeElement)) return null;
 		const range = this.getCurrentQuery();
 		return range && this.matchesQuery(context, range) ? range : null;
@@ -426,6 +427,10 @@ export class KnomoTagSuggest {
 		return exact.concat(prefixes.sort(byScore), fuzzy.sort(byScore));
 	}
 
+	repositionMobile(): void {
+		if (this.popoverEl) this.queuePopoverReposition();
+	}
+
 	private queuePopoverReposition(): void {
 		const win = this.inputEl.ownerDocument.defaultView;
 		if (win === null) {
@@ -456,11 +461,6 @@ export class KnomoTagSuggest {
 			const win = this.inputEl.ownerDocument.defaultView;
 			const viewport = win?.visualViewport ?? null;
 			const viewportTop = viewport ? Math.max(0, viewport.offsetTop) : 0;
-			const topGuard = 52;
-			const gap = 8;
-			const maxHeightLimit = 240;
-			const availableAbove = Math.max(0, anchor.top - viewportTop - topGuard - gap);
-			const maxHeight = Math.min(maxHeightLimit, availableAbove);
 			const inputRect = this.inputEl.getBoundingClientRect();
 			const viewportLeft = viewport ? Math.max(0, viewport.offsetLeft) : 0;
 			const viewportRight = viewport
@@ -473,8 +473,10 @@ export class KnomoTagSuggest {
 			const width = Math.max(0, Math.min(targetWidth, availableWidth));
 			container.setCssProps({ "--knomo-suggest-width": `${Math.round(width)}px` });
 			const contentHeight = measureSuggestionContentHeight(this.inputEl, container, ".suggestion-item");
-			const measuredHeight = Math.min(maxHeight, contentHeight > 0 ? contentHeight : maxHeight);
-			const top = Math.max(viewportTop + topGuard, anchor.top - measuredHeight - gap);
+			const position = mobileSuggestionPosition(this.inputEl, anchor, contentHeight, viewportTop,
+				list.firstElementChild as HTMLElement);
+			if (!position) { this.setMobilePopoverVisible(container, list, false); return; }
+			const { top, maxHeight } = position;
 			const minLeft = viewportLeft + viewportMargin;
 			const maxLeft = Math.max(minLeft, viewportRight - viewportMargin - width);
 			const left = clamp(anchor.left, minLeft, maxLeft);

@@ -2567,14 +2567,17 @@ test("手机保存时先准备卡片再退场，普通输入期间仍保留延�
 	const previous = Platform.isMobile;
 	const deferredRenders: boolean[] = [];
 	prepareComposer(h.view, "mobile immediate");
+	const frozen: string[] = [];
 	Object.assign(Platform, { isMobile: true });
 	Object.assign(h.view, { currentLayout: "mobile", cardFlowCoordinator: new KnomoCardFlowCoordinator(),
+		mobileComposerController: { freezeBeforeReplacement: () => frozen.push(h.view.inputEl!.value) },
 		closeMobileComposerKeepingDraft: () => {},
 		renderUiState: () => deferredRenders.push(h.view.deferMobileCardFlowRender(null, false, "content-change")),
 	});
 	try {
 		await h.view.saveInput();
 		assert.equal(h.view.inputEl!.value, "");
+		assert.deepEqual(frozen, ["mobile immediate"]);
 		assert.deepEqual(deferredRenders, [false]);
 		assert.equal(h.view.getFilteredMemos()[0]!.contentSnapshot, "mobile immediate");
 		assert.equal(h.view.deferMobileCardFlowRender(null, false, "content-change"), true);

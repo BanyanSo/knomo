@@ -208,3 +208,19 @@ test("那年今日在闰日使用本地 02-29，不添加过去年份条件", as
 	h.view.executeQuickCommand("on-this-day");
 	assert.deepEqual(h.view.buildCatalogActiveQuery(false), { monthDay: "02-29", excludeDate: "2024-02-29" });
 });
+
+test("new memo reopens a closing mobile controller and ignores inactive views", async () => {
+	const { view, events } = await harness();
+	view.currentLayout = "mobile";
+	view.composerOpen = true;
+	let active = false;
+	Object.assign(view, {
+		app: { workspace: { getActiveViewOfType: () => active ? view : null } },
+		mobileComposerController: { getPhase: () => "closing", open: () => events.push("reopen") },
+	});
+	view.executeQuickCommand("new-memo");
+	assert.deepEqual(events, []);
+	active = true;
+	view.executeQuickCommand("new-memo");
+	assert.deepEqual(events, ["reopen"]);
+});

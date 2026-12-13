@@ -233,6 +233,7 @@ test("mobile Composer keeps send reachable when the keyboard reduces the input h
 		stdin: { contents: `
 			export { ComposerEditor } from "./src/ui/ComposerEditor";
 			export { createMobileComposerLayer } from "./src/ui/MobileComposerLayer";
+			export { MobileComposerHeight } from "./src/ui/MobileComposerHeight";
 			export { calculateMobileComposerMeasurements, calculateMobileComposerDockOffset } from "./src/ui/mobileComposerMetrics";
 		`, resolveDir: process.cwd(), loader: "ts" },
 		bundle: true, write: false, format: "iife", globalName: "KnomoComposerLayoutFixture",
@@ -262,6 +263,7 @@ test("mobile Composer keeps send reachable when the keyboard reduces the input h
 					KnomoComposerLayoutFixture: {
 						ComposerEditor: typeof ComposerEditor;
 						createMobileComposerLayer: typeof import("../src/ui/MobileComposerLayer").createMobileComposerLayer;
+						MobileComposerHeight: typeof import("../src/ui/MobileComposerHeight").MobileComposerHeight;
 						calculateMobileComposerMeasurements: typeof import("../src/ui/mobileComposerMetrics").calculateMobileComposerMeasurements;
 					};
 					layoutEditor: ComposerEditor;
@@ -290,6 +292,13 @@ test("mobile Composer keeps send reachable when the keyboard reduces the input h
 					toolbarHeight: layer.contentEl.querySelector<HTMLElement>(".knomo-composer-bar")!.offsetHeight,
 					referenceHeight: 0, topGuard: 52,
 				});
+				const controls = new fixture.MobileComposerHeight(layer.contentEl, layer.backdropEl, {
+					getComposerEl: () => layer.contentEl.querySelector(".knomo-composer"),
+					getComposerBarEl: () => area.querySelector(".knomo-composer-bar"),
+					getInputEl: () => win.layoutEditor.input, getReferencePreviewEl: () => null,
+					closeComposerKeepingDraft: () => {},
+				}, () => {}, () => true, () => false);
+				sizes.inputMaxHeight = controls.measure(sizes.contentMaxHeight)!;
 				layer.layerEl.style.setProperty("--knomo-composer-content-max-height", sizes.contentMaxHeight + "px");
 				layer.layerEl.style.setProperty("--knomo-composer-input-max-height", sizes.inputMaxHeight + "px");
 				layer.layerEl.style.setProperty("--knomo-mobile-composer-bottom-offset", innerHeight - dockTop + "px");

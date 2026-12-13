@@ -1,5 +1,5 @@
 import { controlWindowClock } from "./helpers/windowClock";
-import { mockMobileTagSuggestionLayout } from "./helpers/mobilePopupFixture";
+import { mockMobileSuggestionLayout } from "./helpers/mobilePopupFixture";
 import { LocalComposerDraftStore, type LocalComposerDraft } from "../src/ui/LocalComposerDraftStore";
 import test, { before } from "node:test";
 import assert from "node:assert/strict";
@@ -651,7 +651,7 @@ test("mobile Tag Suggest accepts row taps and rejects stale or scrolling gesture
 	prototype.removeClass = function(this: HTMLElement, name: string) { this.classList.remove(name); };
 	prototype.toggleClass = function(this: HTMLElement, name: string, enabled: boolean) { this.classList.toggle(name, enabled); };
 	(win.document.getElementById("host") as HTMLElement).classList.add("knomo-mobile-composer-layer");
-	mockMobileTagSuggestionLayout(editor.input);
+	mockMobileSuggestionLayout(editor.input);
 	let selections = 0;
 	let tags = ["alpha"];
 	let tagRevision = 1;

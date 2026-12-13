@@ -3834,7 +3834,8 @@ body .knomo-mobile-create-fab.is-hidden {
 /* 移动端 composer body layer：最终层级覆盖 */
 .knomo-mobile-composer-layer {
 	--knomo-mobile-composer-bottom-offset: 0px;
-	--knomo-mobile-composer-enter-motion: 280ms cubic-bezier(0.28, 0.05, 0.2, 1);
+	--knomo-mobile-composer-enter-motion: 280ms cubic-bezier(0.22, 0.08, 0.16, 1);
+	--knomo-mobile-composer-exit-motion: 210ms cubic-bezier(0.32, 0.06, 0.22, 1);
 	position: fixed;
 	inset: 0;
 	z-index: 10000;
@@ -3848,7 +3849,7 @@ body .knomo-mobile-create-fab.is-hidden {
 	inset: 0;
 	z-index: 1;
 	pointer-events: none;
-	background: rgba(0, 0, 0, var(--knomo-composer-backdrop-alpha, 0.4));
+	background: rgba(0, 0, 0, var(--knomo-composer-backdrop-alpha, 0.34));
 	opacity: 0;
 	transition: opacity var(--knomo-transition-backdrop);
 }
@@ -3872,7 +3873,7 @@ body .knomo-mobile-create-fab.is-hidden {
 	overflow: visible;
 	pointer-events: none;
 	background: var(--knomo-composer-surface);
-	border-radius: 18px 18px 0 0;
+	border-radius: 22px 22px 0 0;
 	opacity: 0;
 	transform: translate3d(0, calc(0px - var(--knomo-mobile-composer-bottom-offset, 0px)), 0);
 	transition: opacity var(--knomo-mobile-composer-enter-motion);
@@ -3914,9 +3915,102 @@ body .knomo-mobile-create-fab.is-hidden {
 	transform: translate3d(0, calc(0px - var(--knomo-mobile-composer-bottom-offset, 0px)), 0);
 }
 
+body .knomo-mobile-create-fab.knomo-origin-hidden {
+	transform: none;
+	visibility: hidden;
+	transition: none;
+}
+
+.knomo-mobile-composer-layer.knomo-plugin.is-layout-mobile.is-replacing-draft .knomo-composer,
+.knomo-mobile-composer-layer.is-replacing-draft .knomo-height-controls {
+	visibility: hidden;
+}
+
+.knomo-mobile-composer-layer .knomo-origin-badge {
+	position: absolute;
+	left: var(--knomo-origin-x);
+	top: var(--knomo-origin-y);
+	width: var(--knomo-origin-size);
+	height: var(--knomo-origin-size);
+	z-index: 4;
+	display: grid;
+	place-items: center;
+	border-radius: 50%;
+	color: var(--text-on-accent);
+	background: var(--interactive-accent);
+	pointer-events: none;
+	animation: knomo-origin-fade 70ms ease-out both;
+}
+
+@keyframes knomo-origin-fade {
+	to { opacity: 0; }
+}
+
+.knomo-mobile-composer-layer.is-entry-complete.is-open .knomo-mobile-composer-content,
+.knomo-mobile-composer-layer.has-create-origin.is-open .knomo-mobile-composer-content {
+	transition: none;
+}
+
+.knomo-mobile-composer-layer.has-create-origin.is-revealing .knomo-mobile-composer-content {
+	--knomo-clip-top: calc(100% + var(--knomo-origin-y) - 100vh + var(--knomo-mobile-composer-bottom-offset));
+	--knomo-clip-right: calc(100% - var(--knomo-origin-x) - var(--knomo-origin-size));
+	--knomo-clip-bottom: calc(100vh - var(--knomo-origin-y) - var(--knomo-origin-size));
+	animation: knomo-origin-expand 280ms linear;
+}
+
+.knomo-mobile-composer-layer.is-revealing .knomo-height-controls,
+.knomo-mobile-composer-layer.is-revealing .knomo-composer {
+	animation: knomo-body-reveal 280ms linear both;
+}
+
+@keyframes knomo-body-reveal {
+	0%, 32% { opacity: 0; }
+	82%, 100% { opacity: 1; }
+}
+
+@keyframes knomo-origin-expand {
+	from {
+		clip-path: inset(calc(100% + var(--knomo-origin-y) - 100vh + var(--knomo-mobile-composer-bottom-offset))
+			calc(100% - var(--knomo-origin-x) - var(--knomo-origin-size))
+			calc(100vh - var(--knomo-origin-y) - var(--knomo-origin-size) - var(--knomo-mobile-composer-bottom-offset))
+			var(--knomo-origin-x) round var(--knomo-origin-radius));
+	}
+	12% {
+		clip-path: inset(calc(var(--knomo-clip-top) * 0.84) calc(var(--knomo-clip-right) * 0.84)
+			calc(var(--knomo-clip-bottom) * 0.84 - var(--knomo-mobile-composer-fill-height))
+			calc(var(--knomo-origin-x) * 0.84) round 28px 28px 30px 30px);
+	}
+	30% {
+		clip-path: inset(calc(var(--knomo-clip-top) * 0.45) calc(var(--knomo-clip-right) * 0.45)
+			calc(var(--knomo-clip-bottom) * 0.45 - var(--knomo-mobile-composer-fill-height))
+			calc(var(--knomo-origin-x) * 0.45) round 26px 26px 30px 30px);
+	}
+	48% {
+		clip-path: inset(calc(var(--knomo-clip-top) * 0.19) calc(var(--knomo-clip-right) * 0.19)
+			calc(var(--knomo-clip-bottom) * 0.19 - var(--knomo-mobile-composer-fill-height))
+			calc(var(--knomo-origin-x) * 0.19) round 24px 24px 14px 30px);
+	}
+	65% {
+		clip-path: inset(calc(var(--knomo-clip-top) * 0.07) calc(var(--knomo-clip-right) * 0.07)
+			calc(var(--knomo-clip-bottom) * 0.07 - var(--knomo-mobile-composer-fill-height))
+			calc(var(--knomo-origin-x) * 0.07) round 23px 23px 0 30px);
+	}
+	75% {
+		clip-path: inset(calc(var(--knomo-clip-top) * 0.035) calc(var(--knomo-clip-right) * 0.035)
+			calc(var(--knomo-clip-bottom) * 0.035 - var(--knomo-mobile-composer-fill-height))
+			calc(var(--knomo-origin-x) * 0.035) round 22px 22px 0 30px);
+	}
+	90% {
+		clip-path: inset(calc(var(--knomo-clip-top) * 0.008) calc(var(--knomo-clip-right) * 0.008)
+			calc(var(--knomo-clip-bottom) * 0.008 - var(--knomo-mobile-composer-fill-height))
+			calc(var(--knomo-origin-x) * 0.008) round 22px 22px 0 8px);
+	}
+	to { clip-path: inset(0 0 calc(0px - var(--knomo-mobile-composer-fill-height)) round 22px 22px 0 0); }
+}
+
 /* 默认保留透明度过渡；支持圆角裁剪时，可见边缘从窗口底部升起。 */
 @supports (clip-path: inset(calc(100% + 1px) 0 -1px round 18px 18px 0 0)) {
-	.knomo-mobile-composer-layer:where(.is-active:is(.is-open, .is-closing)) .knomo-mobile-composer-content {
+	.knomo-mobile-composer-layer:where(.is-revealing:not(.has-create-origin)) .knomo-mobile-composer-content {
 		animation: knomo-mobile-composer-enter var(--knomo-mobile-composer-enter-motion);
 	}
 
@@ -3931,16 +4025,31 @@ body .knomo-mobile-create-fab.is-hidden {
 	}
 }
 
-.knomo-mobile-composer-layer[data-close-stage="exit"].is-closing .knomo-mobile-composer-backdrop {
+.knomo-mobile-composer-layer:where([data-close-stage="exit"].is-closing) .knomo-mobile-composer-backdrop {
+	transition: opacity var(--knomo-mobile-composer-exit-motion);
 	opacity: 0;
 }
 
 .knomo-mobile-composer-layer[data-close-stage="exit"].is-closing .knomo-mobile-composer-content {
 	opacity: 0;
 	transform: translate3d(0, 100%, 0);
-	transition: transform var(--knomo-transition-panel), opacity var(--knomo-transition-panel);
+	transition: transform var(--knomo-mobile-composer-exit-motion), opacity var(--knomo-mobile-composer-exit-motion);
 	/* 入场中途关闭时，从当前可见范围退场。 */
 	animation-play-state: paused;
+}
+
+.knomo-mobile-composer-layer.is-returning[data-close-stage="exit"].is-closing .knomo-mobile-composer-content {
+	transform: none;
+	opacity: 1;
+	transition: none;
+}
+
+.knomo-mobile-composer-layer.is-returning :is(.knomo-composer, .knomo-height-controls) {
+	animation: knomo-return-fade 100ms ease-out both;
+}
+
+@keyframes knomo-return-fade {
+	to { opacity: 0; }
 }
 
 .knomo-mobile-composer-layer.knomo-plugin.is-layout-mobile .knomo-composer {
@@ -3958,7 +4067,7 @@ body .knomo-mobile-create-fab.is-hidden {
 	border-left: 0;
 	border-right: 0;
 	border-bottom: 0;
-	border-radius: 18px 18px 0 0;
+	border-radius: 22px 22px 0 0;
 	background: var(--knomo-composer-surface);
 	box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.18);
 	opacity: 1;
@@ -3969,6 +4078,66 @@ body .knomo-mobile-create-fab.is-hidden {
 		background var(--knomo-transition-icon);
 	overflow: hidden;
 	pointer-events: auto;
+}
+
+.knomo-mobile-composer-layer .knomo-height-controls {
+	position: absolute;
+	inset: 0 0 auto;
+	height: 44px;
+	z-index: 1;
+}
+
+.knomo-mobile-composer-layer .knomo-height-controls button {
+	position: absolute;
+	top: 0;
+	right: 4px;
+	width: 44px;
+	height: 44px;
+	padding: 0;
+	display: grid;
+	place-items: center;
+	color: var(--text-muted);
+	background: transparent;
+	border: 0;
+	box-shadow: none;
+	font-size: 22px;
+}
+
+.knomo-mobile-composer-layer .knomo-height-controls .knomo-height-handle {
+	left: 50%;
+	transform: translateX(-50%);
+	width: 88px;
+	touch-action: none;
+}
+
+.knomo-mobile-composer-layer .knomo-height-handle::before {
+	content: "";
+	width: 36px;
+	height: 4px;
+	border-radius: 4px;
+	background: var(--text-faint);
+}
+
+.knomo-mobile-composer-layer .knomo-height-controls button:focus-visible,
+.knomo-mobile-composer-layer .knomo-mobile-composer-backdrop:focus-visible {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: -4px;
+}
+
+.knomo-mobile-composer-layer .knomo-height-controls button svg { width: 18px; height: 18px; }
+.knomo-mobile-composer-layer .knomo-height-controls button:active { color: var(--text-accent); }
+.knomo-mobile-composer-layer .knomo-height-toggle[aria-disabled="true"] { color: var(--text-faint); }
+.knomo-mobile-composer-layer.knomo-plugin.is-layout-mobile .knomo-height-controls + .knomo-composer { padding-top: 44px; }
+.knomo-mobile-composer-layer.knomo-plugin.is-layout-mobile .is-compact-panel .knomo-composer { padding-bottom: 0; }
+.knomo-mobile-composer-layer .is-compact-panel .knomo-reference-preview { margin-top: 2px; padding-block: 0; flex-shrink: 0; }
+.knomo-mobile-composer-layer .is-compact-panel .knomo-reference-content { -webkit-line-clamp: var(--knomo-reference-lines, 4); }
+.knomo-mobile-composer-layer .is-minimal-panel .knomo-height-controls { display: none; }
+.knomo-mobile-composer-layer.knomo-plugin.is-layout-mobile .knomo-mobile-composer-content.is-minimal-panel .knomo-composer { padding-top: 2px; }
+.knomo-mobile-composer-layer .is-minimal-panel :is(.knomo-status, .knomo-image-status) {
+	max-height: var(--knomo-feedback-height, none);
+	overflow: auto;
+	padding-block: 0;
+	overflow-wrap: anywhere;
 }
 
 .knomo-mobile-composer-layer .knomo-composer-input-area {

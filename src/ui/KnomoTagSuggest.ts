@@ -208,19 +208,18 @@ export class KnomoTagSuggest {
 			},
 		});
 		const rows: HTMLElement[] = [];
-		const fragment = this.inputEl.ownerDocument.createDocumentFragment();
 		for (const [index, suggestion] of suggestions.entries()) {
-			const item = fragment.appendChild(this.inputEl.ownerDocument.createElement("div"));
+			const item = list.createDiv({
+				cls: index === this.selectedIndex ? "suggestion-item is-selected" : "suggestion-item",
+			});
 			rows.push(item);
 			item.setAttribute("role", "option");
 			item.setAttribute("data-action", suggestion.key);
 			item.id = `${this.popoverId}-${index}`;
 			item.setAttribute("aria-selected", String(index === this.selectedIndex));
-			item.className = index === this.selectedIndex ? "suggestion-item is-selected" : "suggestion-item";
 			const label = mobile ? item.createSpan() : item;
 			this.renderSuggestion(suggestion, label);
 		}
-		list.appendChild(fragment);
 		list.addEventListener("pointermove", event => {
 			if (event.pointerType !== "mouse" || this.listEl !== list) return;
 			const previous = this.mousePosition;

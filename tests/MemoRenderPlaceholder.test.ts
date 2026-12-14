@@ -6,16 +6,31 @@ import { JSDOM } from "jsdom";
 import { createMemoRenderPlaceholders, makeReadonlyMemoCard } from "../src/ui/MemoRenderPlaceholder";
 import type { MemoViewItem } from "../src/types/memoView";
 
+function installObsidianDomHelpers(dom: JSDOM): void {
+	Object.assign(dom.window.HTMLElement.prototype, {
+		createEl(this: HTMLElement, tag: string, options: { cls?: string; text?: string; attr?: Record<string, string>; prepend?: boolean } = {}) {
+			const el = this.ownerDocument.createElement(tag);
+			if (options.cls) el.className = options.cls;
+			if (options.text) el.textContent = options.text;
+			for (const [key, value] of Object.entries(options.attr ?? {})) el.setAttribute(key, value);
+			if (options.prepend) this.prepend(el);
+			else this.appendChild(el);
+			return el;
+		},
+		createDiv(this: HTMLElement, options?: { cls?: string; text?: string; attr?: Record<string, string>; prepend?: boolean }) { return this.createEl("div", options); },
+		createSpan(this: HTMLElement, options?: { cls?: string; text?: string; attr?: Record<string, string>; prepend?: boolean }) { return this.createEl("span", options); },
+		setCssProps(this: HTMLElement, props: Record<string, string>) {
+			for (const [key, value] of Object.entries(props)) this.style.setProperty(key, value);
+		},
+	});
+}
+
 test("只读卡片及其正文占位保留可见预览并移除折叠操作、ID 和任务句柄", () => {
 	const dom = new JSDOM('<article id="old-card"><div class="knomo-card-content" id="knomo-fold-content-1" data-knomo-fold-id>'
 		+ '<p><input data-knomo-memo-id="old" data-knomo-task-index="2" data-knomo-source-revision="old" type="checkbox"> Task</p>'
 		+ '<p data-knomo-fold-excerpt>Preview</p><p data-knomo-fold-hidden>Memo continues</p></div>'
 		+ '<button data-knomo-fold-control aria-controls="knomo-fold-content-1">Read</button></article>');
-	Object.assign(dom.window.HTMLElement.prototype, {
-		setCssProps(this: HTMLElement, props: Record<string, string>) {
-			for (const [key, value] of Object.entries(props)) this.style.setProperty(key, value);
-		},
-	});
+	installObsidianDomHelpers(dom);
 	const doc = dom.window.document, old = doc.querySelector("article")!;
 	Object.assign(old.querySelector(".knomo-card-content")!, { getBoundingClientRect: () => ({ top: 12, bottom: 162 }) });
 	Object.assign(old.querySelector("[data-knomo-fold-control]")!, { getBoundingClientRect: () => ({ bottom: 196 }) });
@@ -52,6 +67,7 @@ test("preview budget and net savings tolerate half a pixel", () => {
 
 test("inline handoffs freeze the visible body before reset and strip bindings", () => {
 	const dom = new JSDOM('<article><div class="knomo-card-content" id="body"><p data-knomo-fold-excerpt>Visible<button data-knomo-fold-control>Read</button></p><p data-knomo-fold-hidden>Hidden</p></div></article>');
+	installObsidianDomHelpers(dom);
 	const card = dom.window.document.querySelector("article")!;
 	const memo = { id: "one", contentSnapshot: "Visible Hidden", dailyRef: { path: "Daily.md" } } as MemoViewItem;
 	const seed = createMemoRenderPlaceholders([{ memo, card }]);
@@ -180,11 +196,7 @@ test("视觉裁剪卡片在只读交接与重建占位期间保留渐隐裁剪�
 		+ '<div class="knomo-card-content" data-knomo-fold-clipped style="--knomo-fold-clip-height: 156px">'
 		+ '<pre>line 1\nline 2</pre><p data-knomo-fold-hidden>Hidden tail</p></div>'
 		+ '<button data-knomo-fold-control>Read full memo</button></div></article>');
-	Object.assign(dom.window.HTMLElement.prototype, {
-		setCssProps(this: HTMLElement, props: Record<string, string>) {
-			for (const [key, value] of Object.entries(props)) this.style.setProperty(key, value);
-		},
-	});
+	installObsidianDomHelpers(dom);
 	const doc = dom.window.document, old = doc.querySelector<HTMLElement>("article")!;
 	Object.assign(old.querySelector(".knomo-card-content")!, { getBoundingClientRect: () => ({ top: 10, bottom: 166, height: 156 }) });
 	Object.assign(old.querySelector("[data-knomo-fold-control]")!, { getBoundingClientRect: () => ({ bottom: 194 }) });

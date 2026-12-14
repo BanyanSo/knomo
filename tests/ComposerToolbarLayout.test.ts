@@ -270,12 +270,14 @@ test("mobile Composer keeps send reachable when the keyboard reduces the input h
 					sendCalls: number;
 				};
 				Object.assign(HTMLElement.prototype, {
-					createDiv(this: HTMLElement, options: { cls?: string; attr?: Record<string, string> } = {}) {
-						const el = document.createElement("div");
+					createEl(this: HTMLElement, tag: string, options: { cls?: string; attr?: Record<string, string>; prepend?: boolean } = {}) {
+						const el = document.createElement(tag);
 						el.className = options.cls ?? "";
 						for (const [key, value] of Object.entries(options.attr ?? {})) el.setAttribute(key, value);
-						return this.appendChild(el);
+						if (options.prepend) this.prepend(el); else this.appendChild(el);
+						return el;
 					},
+					createDiv(this: HTMLElement, options: { cls?: string; attr?: Record<string, string>; prepend?: boolean } = {}) { return this.createEl("div", options); },
 					setAttr(this: HTMLElement, key: string, value: string) { this.setAttribute(key, value); },
 				});
 				const fixture = win.KnomoComposerLayoutFixture;

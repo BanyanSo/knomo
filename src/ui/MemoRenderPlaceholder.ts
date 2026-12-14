@@ -1,7 +1,7 @@
 import type { MemoViewItem } from "../types/memoView";
 import { retainReadonlyCardImages } from "./KnomoCardImages";
 import { getMemoRenderKey } from "./MemoRenderRevision";
-import { clearMemoFoldSnapshot, foldFootprint, FOLD_CONTROL, FOLD_EXCERPT, FOLD_HIDDEN } from "./MemoCardFoldPreview";
+import { clearMemoFoldSnapshot, foldFootprint, FOLD_CLIPPED, FOLD_CONTROL, FOLD_EXCERPT, FOLD_HIDDEN } from "./MemoCardFoldPreview";
 
 export function makeReadonlyMemoCard(card: HTMLElement): HTMLElement {
 	const snapshot = card.cloneNode(true) as HTMLElement;
@@ -37,13 +37,25 @@ function preserveReadonlyMemoPreview(card: HTMLElement, content: HTMLElement | n
 	label.className = "knomo-fold-label";
 	label.setAttribute("aria-hidden", "true");
 	label.dataset.label = control.textContent ?? "";
-	const inline = content.querySelector(`[${FOLD_CONTROL}]`);
-	if (inline) inline.replaceWith(label);
-	else content.append(label);
+	content.querySelectorAll(`[${FOLD_HIDDEN}]`).forEach(element => element.remove());
+	if (original.hasAttribute(FOLD_CLIPPED)) {
+		const clipBox = content.ownerDocument.createElement("div");
+		clipBox.className = "knomo-fold-static-clip";
+		const clipHeight = original.style.getPropertyValue("--knomo-fold-clip-height")
+			|| (original.getBoundingClientRect().height > 0 ? `${original.getBoundingClientRect().height}px` : "");
+		if (clipHeight) clipBox.setCssProps({ "--knomo-fold-clip-height": clipHeight });
+		clipBox.append(...Array.from(content.childNodes));
+		content.replaceChildren(clipBox, label);
+		content.removeAttribute(FOLD_CLIPPED);
+		content.style.removeProperty("--knomo-fold-clip-height");
+	} else {
+		const inline = content.querySelector(`[${FOLD_CONTROL}]`);
+		if (inline) inline.replaceWith(label);
+		else content.append(label);
+	}
 	if (height > 0) {
 		content.setCssProps({ "--knomo-fold-static-height": `${height}px` });
 	}
-	content.querySelectorAll(`[${FOLD_HIDDEN}]`).forEach(element => element.remove());
 	content.querySelectorAll(`[${FOLD_EXCERPT}]`).forEach(element => {
 		element.classList.add("knomo-card-fold-excerpt");
 		element.removeAttribute(FOLD_EXCERPT);

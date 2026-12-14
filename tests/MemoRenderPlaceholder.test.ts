@@ -174,3 +174,38 @@ test("同文 occurrence 的被引用占位独立，连续重建仍不可操作�
 	const shifted = document.createElement("article"); seed(memo(3), shifted); assert.equal(shifted.textContent, "");
 	dom.window.close();
 });
+
+test("视觉裁剪卡片在只读交接与重建占位期间保留渐隐裁剪容器与独立展开标签", () => {
+	const dom = new JSDOM('<article id="clip-card"><div class="knomo-card-body">'
+		+ '<div class="knomo-card-content" data-knomo-fold-clipped style="--knomo-fold-clip-height: 156px">'
+		+ '<pre>line 1\nline 2</pre><p data-knomo-fold-hidden>Hidden tail</p></div>'
+		+ '<button data-knomo-fold-control>Read full memo</button></div></article>');
+	Object.assign(dom.window.HTMLElement.prototype, {
+		setCssProps(this: HTMLElement, props: Record<string, string>) {
+			for (const [key, value] of Object.entries(props)) this.style.setProperty(key, value);
+		},
+	});
+	const doc = dom.window.document, old = doc.querySelector<HTMLElement>("article")!;
+	Object.assign(old.querySelector(".knomo-card-content")!, { getBoundingClientRect: () => ({ top: 10, bottom: 166, height: 156 }) });
+	Object.assign(old.querySelector("[data-knomo-fold-control]")!, { getBoundingClientRect: () => ({ bottom: 194 }) });
+	const memo = { id: "clip", contentSnapshot: "```js\nline 1\n```", dailyRef: { path: "Daily.md" } } as MemoViewItem;
+	const readonly = makeReadonlyMemoCard(old);
+	const seed = createMemoRenderPlaceholders([{ memo, card: readonly }]);
+	const fresh = doc.createElement("article");
+	fresh.innerHTML = '<div class="knomo-card-body"><div class="knomo-card-content"></div></div>';
+	seed(memo, fresh);
+	for (const snapshot of [readonly, fresh]) {
+		const staticHost = snapshot.querySelector<HTMLElement>(".knomo-fold-static");
+		const clipBox = staticHost?.querySelector<HTMLElement>(":scope > .knomo-fold-static-clip");
+		const label = staticHost?.querySelector<HTMLElement>(":scope > .knomo-fold-label");
+		assert.ok(staticHost);
+		assert.ok(clipBox);
+		assert.ok(label);
+		assert.equal(staticHost.style.getPropertyValue("--knomo-fold-static-height"), "184px");
+		assert.equal(clipBox.style.getPropertyValue("--knomo-fold-clip-height"), "156px");
+		assert.equal(label.getAttribute("data-label"), "Read full memo");
+		assert.equal(clipBox.querySelector("pre")?.textContent, "line 1\nline 2");
+		assert.equal(snapshot.querySelector("[data-knomo-fold-clipped], [data-knomo-fold-hidden], [data-knomo-fold-control]"), null);
+	}
+	dom.window.close();
+});

@@ -241,7 +241,8 @@ test("Chromium 测量六行预算、完整清单、图文顺序和复杂块回�
 		await t.test("mobile controls and continuation stay outside header and bottom overlays", async () => {
 			const page = await browser.newPage();
 			try {
-				await boot(page, article("above", lines(5)) + article("note", lines(64)) + article("after", `<pre>${"text\n".repeat(90)}</pre>`), bundle, 340);
+				await boot(page, article("above", lines(5)) + article("note", lines(64))
+					+ Array.from({ length: 8 }, (_, index) => article(`after-${index}`, lines(5))).join(""), bundle, 340);
 				await page.evaluate(() => {
 					const { root, track } = (window as any).fold;
 					root.parentElement.classList.add("is-layout-mobile");
@@ -278,10 +279,10 @@ test("Chromium 测量六行预算、完整清单、图文顺序和复杂块回�
 					(window as any).fold.track();
 					await new Promise(requestAnimationFrame);
 				});
-				assert.deepEqual(await page.locator(button).evaluateAll(buttons => buttons.map(el => el.closest("article")!.id)), ["late", "link"]);
-				assert.ok(await page.locator("#old del").isVisible());
-				assert.ok(await page.locator("#strike s").isVisible());
-				assert.ok(await page.locator("#early a").isVisible());
+				assert.deepEqual(await page.locator(button).evaluateAll(buttons => buttons.map(el => el.closest("article")!.id)), ["old", "strike", "early", "late", "link"]);
+				assert.ok(await page.locator("#old [data-knomo-fold-excerpt] del").isVisible());
+				assert.ok(await page.locator("#strike [data-knomo-fold-excerpt] s").isVisible());
+				assert.ok(await page.locator("#early [data-knomo-fold-excerpt] a[href='#time']").isVisible());
 				assert.ok(await page.locator("#late .tag").isHidden());
 				await page.locator(`#late ${button}`).press("Enter");
 				await page.keyboard.press("Tab");
@@ -313,9 +314,12 @@ test("Chromium 测量六行预算、完整清单、图文顺序和复杂块回�
 					})));
 					await page.evaluate(() => (window as any).fold.track());
 					await page.locator(`#english ${button}`).waitFor();
-					for (const id of ["line-5", "line-6", "photo", "code", "table", "callout"]) assert.equal(await page.locator(`#${id} ${button}`).count(), 0, id);
-					for (const id of ["line-9", "reading", "english", "chinese", "similar-a", "similar-b", "list", "illustrated"]) {
+					for (const id of ["line-5", "line-6", "photo"]) assert.equal(await page.locator(`#${id} ${button}`).count(), 0, id);
+					for (const id of ["line-9", "reading", "english", "chinese", "similar-a", "similar-b", "list", "illustrated", "code", "table", "callout"]) {
 						assert.equal(await page.locator(`#${id} ${button}`).count(), 1, id);
+					}
+					for (const id of ["code", "table", "callout"]) {
+						assert.equal(await page.locator(`#${id} ${content}[data-knomo-fold-clipped]`).count(), 1, id);
 					}
 					const measured = await page.locator("article").evaluateAll(elements => Object.fromEntries(elements.map(card => {
 						const body = card.querySelector<HTMLElement>(".knomo-card-content")!;
@@ -325,8 +329,26 @@ test("Chromium 测量六行预算、完整清单、图文顺序和复杂块回�
 						const F = Math.max(rect.bottom, toggle?.getBoundingClientRect().bottom ?? rect.bottom) - rect.top;
 						const original = body.querySelector<HTMLElement>("[data-knomo-fold-hidden]");
 						const excerpt = body.querySelector<HTMLElement>("[data-knomo-fold-excerpt]");
-						const originalText = Array.from(original?.childNodes ?? []).map(node => node.nodeName === "BR" ? "\n" : node.textContent).join("");
-						const suffix = excerpt ? originalText.slice(excerpt.firstChild!.textContent!.length).trimStart() : originalText.trimStart();
+						const serialize = (root: Element | null) => {
+							if (!root) return "";
+							let out = "";
+							const walk = (parent: Node) => {
+								for (const child of Array.from(parent.childNodes)) {
+									if (child.nodeType === 3) out += child.textContent ?? "";
+									else if (child.nodeType === 1) {
+										const el = child as Element;
+										if (el.classList.contains("knomo-fold-ellipsis") || el.hasAttribute("data-knomo-fold-control")) continue;
+										if (el.nodeName === "BR") out += "\n";
+										else walk(el);
+									}
+								}
+							};
+							walk(root);
+							return out;
+						};
+						const originalText = serialize(original);
+						const excerptText = serialize(excerpt);
+						const suffix = excerpt ? originalText.slice(excerptText.length).trimStart() : originalText.trimStart();
 						return [card.id, { visible: shown, next: suffix?.slice(0, 65),
 							height: rect.height, F, control: !toggle ? null : body.contains(toggle) ? "inline" : "below" }];
 					})));
@@ -660,7 +682,13 @@ test("Chromium 测量六行预算、完整清单、图文顺序和复杂块回�
 		await t.test("Daily 刷新的只读交接保留预览、卡高与下方卡片位置，新正文重新测量", async () => {
 			const page = await browser.newPage();
 			try {
-				for (const html of [lines(20, "Field note"), tasks, tasks.replace(/Same task/g, "<code>Task</code>")]) {
+				for (const html of [
+					lines(20, "Field note"),
+					tasks,
+					tasks.replace(/Same task/g, "<code>Task</code>"),
+					`<p><a class="tag" href="#work" data-tag="work">#work</a> <strong>Note</strong> <code>v3</code><br>${en}</p>`,
+					`<h2>Setup</h2><p>Read this:</p><pre>${"code line\n".repeat(40)}</pre><p>Trailing summary</p>`,
+				]) {
 					const image = '<div class="knomo-card-images">Images</div>';
 					await boot(page, article("old", html, image) + article("below", lines(2)), bundle, 320);
 					await page.evaluate(() => (window as any).fold.track());
@@ -765,7 +793,7 @@ test("Chromium 测量六行预算、完整清单、图文顺序和复杂块回�
 				assert.equal(await lastItem.locator(button).count(), 1);
 			} finally { await page.close(); }
 		});
-		await t.test("同一引言在宽栏一行和窄栏两行时都要有正文才折叠", async () => {
+		await t.test("同一引言在宽栏一行和窄栏两行时，普通段走富文本摘录、代码块走安全裁剪兜底", async () => {
 			const page = await browser.newPage();
 			try {
 				const intro = "<p>以下是本次会议整理的完整记录，供各位同事在会后集中查阅。</p>";
@@ -780,10 +808,203 @@ test("Chromium 测量六行预算、完整清单、图文顺序和复杂块回�
 					await page.evaluate(() => (window as any).fold.track());
 					await page.locator(`#plain ${button}`).waitFor();
 					assert.match(await page.locator("#plain [data-knomo-fold-excerpt]").innerText(), /Page 1 records/);
-					assert.equal(await page.locator(`#code ${button}, #link ${button}`).count(), 0, String(width));
+					assert.equal(await page.locator(`#link ${button}`).count(), 1, String(width));
+					assert.ok(await page.locator("#link [data-knomo-fold-excerpt] a[href='#minutes']").isVisible(), String(width));
+					assert.equal(await page.locator(`#code ${button}`).count(), 1, String(width));
+					assert.equal(await page.locator(`#code ${content}[data-knomo-fold-clipped]`).count(), 1, String(width));
 					assert.ok(await page.locator("#code pre").isVisible());
-					assert.ok(await page.locator("#link a").isVisible());
 				}
+			} finally { await page.close(); }
+		});
+		await t.test("第1层：富文本摘录支持标签、双链、行内格式、去重id与边界修复", async () => {
+			const page = await browser.newPage();
+			try {
+				const tagFirst = `<p><a class="tag" href="#work" data-tag="work" data-tag-key="work" id="dup-tag">#work</a><br>${Array.from({ length: 18 }, (_, i) => `Task detail line ${i + 1}.`).join("<br>")}</p>`;
+				const richLinks = `<p>Morning check-in.<br>See <a class="internal-link" data-href="Plan" data-knomo-source-path="Daily.md" id="dup-link">Plan</a> and <a class="external-link" href="https://example.com">Docs</a> for <strong>bold</strong>, <code>npm test</code>, <del>old</del> new, <span class="math"><em>E</em>=<em>mc</em><sup>2</sup></span>. ${en}</p>`;
+				const stopBeforeLink = `<p>${Array.from({ length: 6 }, (_, i) => `Line ${i + 1}.`).join("<br>")} <a href="#after-break">After link</a><br>Line 7.<br>Line 8.<br>Line 9.</p>`;
+				const lateBlocked = `<p>${en} <button type="button" id="late-btn">Late action</button></p>`;
+				const blankBreaks = `<p>Alpha 1<br><br>Alpha 3<br><br>Alpha 5<br><br>Alpha 7<br><br>Alpha 9<br><br>Alpha 11</p>`;
+				const midParagraph = `<p>Short first paragraph.</p><p>Short second paragraph.</p><p>${en}</p>`;
+				await boot(page,
+					article("tag-first", tagFirst)
+					+ article("rich-links", richLinks)
+					+ article("stop-link", stopBeforeLink)
+					+ article("late-blocked", lateBlocked)
+					+ article("blank-breaks", blankBreaks)
+					+ article("normal-lh", `<p style="line-height: normal">${en}</p>`)
+					+ article("mid-para", midParagraph), bundle, 360);
+				await page.evaluate(() => (window as any).fold.track());
+				for (const id of ["tag-first", "rich-links", "stop-link", "late-blocked", "blank-breaks", "normal-lh", "mid-para"]) {
+					await page.locator(`#${id} ${button}`).waitFor();
+					assert.equal(await page.locator(`#${id} ${content}[data-knomo-fold-clipped]`).count(), 0, id);
+					assert.equal(await page.locator(`#${id} ${content} > [data-knomo-fold-excerpt]`).count(), 1, id);
+				}
+				// 去重 id：克隆出的摘录不能与隐藏原段共享相同 id
+				assert.equal(await page.locator("#dup-tag").count(), 1);
+				assert.equal(await page.locator("#dup-link").count(), 1);
+				assert.equal(await page.locator("#tag-first [data-knomo-fold-excerpt] a.tag[data-tag='work']").isVisible(), true);
+				assert.equal(await page.locator("#rich-links [data-knomo-fold-excerpt] a.internal-link[data-knomo-source-path='Daily.md']").isVisible(), true);
+				assert.equal(await page.locator("#rich-links [data-knomo-fold-excerpt] code").isVisible(), true);
+				assert.equal(await page.locator("#rich-links [data-knomo-fold-excerpt] del").isVisible(), true);
+				assert.equal(await page.locator("#rich-links [data-knomo-fold-excerpt] .math").isVisible(), true);
+				// 多段卡片不再“2 行腰斩”，中间长段应产出摘录填满预算
+				assert.match(await page.locator("#mid-para [data-knomo-fold-excerpt]").innerText(), /Page 1 records/);
+				// 富文本摘录选区复制不包含省略号和按钮文案
+				const copied = await page.locator("#rich-links .knomo-card-content").evaluate(el => {
+					const sel = getSelection()!;
+					sel.selectAllChildren(el);
+					const str = sel.toString();
+					sel.removeAllRanges();
+					return str;
+				});
+				assert.doesNotMatch(copied, /Read full memo|…/);
+				assert.match(copied, /npm test/);
+				// 第 6 行停在链接前空格时，展开后焦点应可直接接续到该链接或续读起点，不误判 stale
+				await page.locator(`#stop-link ${button}`).press("Enter");
+				assert.equal(await page.locator(`#stop-link ${button}`).getAttribute("aria-expanded"), "true");
+				assert.ok(await page.locator("#stop-link a[href='#after-break']").isVisible());
+				assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("href") === "#after-break"
+					|| !!document.activeElement?.closest("#stop-link")), true);
+			} finally { await page.close(); }
+		});
+		await t.test("第2层：普通引用块结构化折断、复杂引用块降级裁剪与移动端 below 热区", async () => {
+			const page = await browser.newPage({ hasTouch: true });
+			try {
+				const plainQuote = `<blockquote><p>${en}</p></blockquote>`;
+				const multiQuote = `<blockquote><p>First quoted line one.<br>First quoted line two.</p><p>Second quoted line one.<br>Second quoted line two.</p><p>Third quoted line one.<br>Third quoted line two.<br>Third quoted line three.<br>Third quoted line four.</p></blockquote>`;
+				const complexQuote = `<blockquote><p>Quote intro:</p><pre>${"quoted code\n".repeat(25)}</pre></blockquote>`;
+				// 约 8.5 个正文行高（~230px）的 below 卡片：旧版 44px 布局占位（F≈213px）会误杀净收益，新版 24px + ::after 热区（F≈193px）与桌面端一致可正常折叠。
+				const eightLineCode = `<pre style="font-size:16px;line-height:1.7;padding:6px 0;margin:0">${Array.from({ length: 8 }, (_, i) => `const row${i + 1} = ${i + 1};`).join("\n")}</pre>`;
+				await boot(page,
+					article("plain-quote", plainQuote)
+					+ article("multi-quote", multiQuote)
+					+ article("complex-quote", complexQuote)
+					+ article("mobile-below", eightLineCode, '<div class="knomo-card-images"><a href="#img" style="display:block;height:36px">Image</a></div>')
+					+ article("after", lines(3)), bundle, 320, "theme-light", "zh", true);
+				await page.evaluate(() => (window as any).fold.track());
+				await page.locator(`#plain-quote ${button}`).waitFor();
+				// 纯文字引用块走第 1/2 层：无遮罩，行内按钮在 blockquote 内部
+				assert.equal(await page.locator(`#plain-quote ${content}[data-knomo-fold-clipped]`).count(), 0);
+				assert.equal(await page.locator(`#plain-quote blockquote p ${button}`).count(), 1);
+				assert.equal(await page.locator(`#multi-quote ${content}[data-knomo-fold-clipped]`).count(), 0);
+				assert.equal(await page.locator(`#multi-quote blockquote p ${button}`).count(), 1);
+				// 含代码块的复杂引用块降级第 3 层渐隐裁剪
+				assert.equal(await page.locator(`#complex-quote ${content}[data-knomo-fold-clipped]`).count(), 1);
+				assert.equal(await page.locator(`#complex-quote .knomo-card-body > ${button}`).count(), 1);
+				// 移动端 8 行 below 卡片不再因 44px 布局占位被误杀，且热区 >= 44x44 不抢占下方图片点击
+				const mobileBtn = page.locator(`#mobile-below .knomo-card-body > ${button}`);
+				await mobileBtn.waitFor();
+				const hit = await mobileBtn.evaluate(el => {
+					el.scrollIntoView({ block: "center" });
+					const rect = el.getBoundingClientRect();
+					const after = getComputedStyle(el, "::after");
+					const afterHeight = parseFloat(after.height);
+					const afterWidth = Math.max(rect.width, parseFloat(after.minWidth) || 0);
+					const imgLink = el.closest("article")!.querySelector<HTMLElement>(".knomo-card-images a")!;
+					const imgRect = imgLink.getBoundingClientRect();
+					const imgHit = document.elementFromPoint(imgRect.left + 8, imgRect.top + 4) === imgLink;
+					return { height: rect.height, afterHeight, afterWidth, imgHit };
+				});
+				assert.ok(hit.height <= 30, JSON.stringify(hit));
+				assert.ok(hit.afterHeight >= 44 && hit.afterWidth >= 44, JSON.stringify(hit));
+				assert.equal(hit.imgHit, true, JSON.stringify(hit));
+			} finally { await page.close(); }
+		});
+		await t.test("第3层：复杂块裁剪、焦点防陷阱、属性无损恢复、续读不跳底与空闲零重测", async () => {
+			const page = await browser.newPage();
+			try {
+				const codeBlock = `<div class="code-wrap"><button type="button" class="copy-code-button">Copy</button><pre>${Array.from({ length: 40 }, (_, i) => `code line ${i + 1}`).join("\n")}</pre><button type="button" class="below-clip-btn" tabindex="0">Bottom action</button></div><p><a href="#after-code">After block link</a></p>`;
+				const tableBlock = `<table><tbody>${Array.from({ length: 24 }, (_, i) => `<tr><td>Row ${i + 1}</td><td><a href="#row-${i + 1}" data-row="${i + 1}">Link ${i + 1}</a></td></tr>`).join("")}</tbody></table>`;
+				const nestedTaskList = `<ul><li><input type="checkbox" data-nested="root"> Root item<ul>${Array.from({ length: 12 }, (_, i) => `<li><input type="checkbox" data-nested="${i + 1}"> Sub task ${i + 1}</li>`).join("")}</ul></li></ul>`;
+				const earlyInteractive = `<p>Intro <button type="button">Inline action</button> ${en}</p>`;
+				const tinyOverflowCode = `<pre>${Array.from({ length: 7 }, (_, i) => `tiny ${i + 1}`).join("\n")}</pre>`;
+				await boot(page,
+					article("code", codeBlock)
+					+ article("tbl", tableBlock)
+					+ article("nested", nestedTaskList)
+					+ article("early-btn", earlyInteractive)
+					+ article("tiny-code", tinyOverflowCode), bundle, 420);
+				await page.evaluate(() => (window as any).fold.track());
+				for (const id of ["code", "tbl", "nested", "early-btn"]) {
+					await page.locator(`#${id} ${button}`).waitFor();
+					assert.equal(await page.locator(`#${id} ${content}[data-knomo-fold-clipped]`).count(), 1, id);
+					assert.equal(await page.locator(`#${id} .knomo-card-body > ${button}`).count(), 1, id);
+				}
+				// 折叠态：裁剪线以下控件不可 Tab 聚焦且 aria-hidden="true"，后续兄弟块隐藏
+				assert.equal(await page.locator("#code a[href='#after-code']").isVisible(), false);
+				assert.equal(await page.locator("#code .below-clip-btn").getAttribute("tabindex"), "-1");
+				assert.equal(await page.locator("#code .below-clip-btn").getAttribute("aria-hidden"), "true");
+				assert.equal(await page.locator("#code .copy-code-button").getAttribute("tabindex"), null);
+				assert.equal(await page.locator("#tbl a[data-row='20']").getAttribute("tabindex"), "-1");
+				assert.equal(await page.locator("#tbl a[data-row='20']").getAttribute("aria-hidden"), "true");
+				assert.equal(await page.locator("#nested input[data-nested='12']").getAttribute("tabindex"), "-1");
+				// 表格行对齐：裁剪高度不超过 6L 且尽量对齐到完整行底边
+				const tableClip = await page.locator(`#tbl ${content}`).evaluate(el => {
+					const rect = el.getBoundingClientRect();
+					const mask = getComputedStyle(el).maskImage || getComputedStyle(el).webkitMaskImage;
+					return { height: rect.height, mask };
+				});
+				assert.match(tableClip.mask, /linear-gradient/);
+				// 展开嵌套任务列表：原 DOM 节点与事件监听完好，属性恢复
+				const taskResult = await page.evaluate(() => {
+					const win = window as any;
+					const cb = document.querySelector<HTMLInputElement>("#nested input[data-nested='12']")!;
+					win.nestedNode = cb;
+					win.nestedChanged = 0;
+					cb.addEventListener("change", () => win.nestedChanged++);
+					document.querySelector<HTMLButtonElement>("#nested [data-knomo-fold-control]")!.click();
+					cb.click();
+					return {
+						sameNode: win.nestedNode === document.querySelector("#nested input[data-nested='12']"),
+						changed: win.nestedChanged,
+						tabIndex: cb.getAttribute("tabindex"),
+						ariaHidden: cb.getAttribute("aria-hidden"),
+					};
+				});
+				assert.deepEqual(taskResult, { sameNode: true, changed: 1, tabIndex: null, ariaHidden: null });
+				// 键盘展开表格：焦点落到原裁剪线附近续读行，不跳到卡片底部
+				await page.locator(`#tbl ${button}`).focus();
+				await page.keyboard.press("Enter");
+				const tblExpand = await page.evaluate(() => {
+					const active = document.activeElement as HTMLElement | null;
+					const root = (window as any).fold.root as HTMLElement;
+					const btn = document.querySelector<HTMLElement>("#tbl [data-knomo-fold-control]")!;
+					return {
+						tag: active?.tagName,
+						restoredRow20Tab: document.querySelector("#tbl a[data-row='20']")!.getAttribute("tabindex"),
+						restoredRow20Aria: document.querySelector("#tbl a[data-row='20']")!.getAttribute("aria-hidden"),
+						buttonBelowViewport: btn.getBoundingClientRect().bottom > root.getBoundingClientRect().bottom,
+					};
+				});
+				assert.equal(tblExpand.tag, "TR");
+				assert.equal(tblExpand.restoredRow20Tab, null);
+				assert.equal(tblExpand.restoredRow20Aria, null);
+				// 空闲 0 轮重测 & 关闭开关后无任何属性残留（保留原 tabindex="0"）
+				const idleAndReset = await page.evaluate(async () => {
+					const { controller } = (window as any).fold;
+					let rounds = 0;
+					const originalMeasure = controller.measure.bind(controller);
+					controller.measure = (...args: any[]) => { rounds++; return originalMeasure(...args); };
+					for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
+					const idleRounds = rounds;
+					controller.setEnabled(false);
+					return {
+						idleRounds,
+						clippedLeft: document.querySelectorAll("[data-knomo-fold-clipped]").length,
+						hiddenLeft: document.querySelectorAll("[data-knomo-fold-hidden]").length,
+						bottomBtnTab: document.querySelector("#code .below-clip-btn")!.getAttribute("tabindex"),
+						bottomBtnAria: document.querySelector("#code .below-clip-btn")!.getAttribute("aria-hidden"),
+						clipVar: (document.querySelector<HTMLElement>("#code .knomo-card-content")!).style.getPropertyValue("--knomo-fold-clip-height"),
+					};
+				});
+				assert.deepEqual(idleAndReset, {
+					idleRounds: 0,
+					clippedLeft: 0,
+					hiddenLeft: 0,
+					bottomBtnTab: "0",
+					bottomBtnAria: null,
+					clipVar: "",
+				});
 			} finally { await page.close(); }
 		});
 	} finally { await browser.close(); }

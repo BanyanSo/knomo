@@ -1,6 +1,6 @@
 import { t } from "../i18n";
 import type { MemoViewItem } from "../types/memoView";
-import { FOLD_CONTINUATION, FOLD_CONTROL, FOLD_EXCERPT, FOLD_HIDDEN, PREVIEW_LINES, fitsPreview, foldFootprint, lastInlineTarget, findMemoCardPreview, type MemoCardPreview } from "./MemoCardFoldPreview";
+import { FOLD_CLIPPED, FOLD_CONTINUATION, FOLD_CONTROL, FOLD_EXCERPT, FOLD_HIDDEN, PREVIEW_LINES, findClippedPreview, fitsPreview, foldFootprint, lastInlineTarget, findMemoCardPreview, readingLineHeight, type ExcerptPosition, type MemoCardPreview, type TextPosition } from "./MemoCardFoldPreview";
 import { focusMemoReadingTarget, MemoReadingPosition, type MountedMemoCard } from "./MemoReadingContinuity";
 import { getMemoRenderKey } from "./MemoRenderRevision";
 import { focusForNavigation, isKeyboardActivation, releaseNavigationFocus } from "./NavigationFocus";
@@ -17,7 +17,10 @@ interface FoldCard {
 	button?: HTMLButtonElement;
 	preview?: MemoCardPreview;
 	excerpt?: HTMLElement;
+	clippedControls?: Array<{ element: HTMLElement; tabIndex: string | null; ariaHidden: string | null }>;
 }
+
+const CLIPPED_FOCUSABLE = "a[href], button, input, select, textarea, summary, [tabindex], [contenteditable]";
 
 let nextContentId = 0;
 
@@ -378,13 +381,14 @@ export class MemoCardFolding {
 			}
 			const trials = plans.map(({ card, plan }) => {
 				if (!plan || !card.button) return;
+				if (plan.clip) return { below: plan };
 				const paragraph = card.excerpt ?? lastInlineTarget(card.content, plan);
 				if (!paragraph) return { below: plan };
 				if (!plan.excerpt) return { below: plan, inline: plan, paragraph };
-				const text = paragraph.firstChild as Text;
-				const right = paragraph.getBoundingClientRect().right - paragraph.lastElementChild!.getBoundingClientRect().width;
-				const below = plan.excerpt.fit(text, right);
-				const inline = plan.excerpt.fit(text, right - card.button.getBoundingClientRect().width - 5);
+				const dots = paragraph.querySelector<HTMLElement>(".knomo-fold-ellipsis");
+				const right = paragraph.getBoundingClientRect().right - (dots?.getBoundingClientRect().width ?? 0);
+				const below = plan.excerpt.fit(paragraph, right, true);
+				const inline = plan.excerpt.fit(paragraph, right - card.button.getBoundingClientRect().width - 5, false);
 				return { paragraph, below: below && { ...plan, excerpt: below }, inline: inline && { ...plan, excerpt: inline } };
 			});
 			for (const [i, trial] of trials.entries()) {
@@ -412,6 +416,24 @@ export class MemoCardFolding {
 				this.setExcerpt(card, trials[i]!.below!);
 			}
 			for (const i of retry) accepted[i] = valid(i, false);
+			// 若第 1/2 层结构化切分未通过（如摘录拟合失败），降级尝试第 3 层安全视觉裁剪兜底。
+			const clipFallback = plans.flatMap(({ card, bounds, line, plan }, i) =>
+				plan && !plan.clip && !accepted[i] && bounds.height > (PREVIEW_LINES + 1) * line && card.button ? [i] : []);
+			for (const i of clipFallback) {
+				const { card, bounds, line } = plans[i];
+				card.button!.remove();
+				this.clearPreview(card);
+				const clipped = findClippedPreview(card.content, line);
+				if (!clipped) continue;
+				this.showButton(card, false);
+				this.applyPreview(card, clipped);
+				const button = card.button!.getBoundingClientRect();
+				const body = card.content.getBoundingClientRect();
+				if (fitsPreview(line, bounds.height, body.height, foldFootprint(body, button), false)) {
+					plans[i].plan = clipped;
+					accepted[i] = true;
+				}
+			}
 			for (const [i, { card, expanded, end }] of plans.entries()) {
 				if (!accepted[i]) {
 					this.removeButton(card);
@@ -420,6 +442,8 @@ export class MemoCardFolding {
 					card.button?.remove();
 					this.clearPreview(card);
 					this.showButton(card, true, end);
+				} else if (card.preview?.clip) {
+					this.applyClippedFocusGuard(card);
 				}
 			}
 			if (focused && win.document.activeElement === win.document.body) {
@@ -454,29 +478,73 @@ export class MemoCardFolding {
 	private applyPreview(card: FoldCard, preview: MemoCardPreview): void {
 		card.preview = preview;
 		for (const block of preview.hidden) block.setAttribute(FOLD_HIDDEN, "");
+		if (preview.clip) {
+			card.content.setAttribute(FOLD_CLIPPED, "");
+			card.content.setCssProps({ "--knomo-fold-clip-height": `${preview.clip.height}px` });
+		}
 		if (preview.excerpt) {
 			const excerpt = card.content.ownerDocument.createElement("p");
 			excerpt.setAttribute(FOLD_EXCERPT, "");
-			excerpt.textContent = preview.excerpt.text;
 			const dots = excerpt.ownerDocument.createElement("span");
 			dots.className = "knomo-fold-ellipsis";
 			dots.setAttribute("aria-hidden", "true");
 			dots.textContent = "…";
-			excerpt.append(dots);
+			excerpt.append(preview.excerpt.clone(), dots);
 			preview.hidden[0].before(excerpt);
 			card.excerpt = excerpt;
 		}
 	}
 
+	private applyClippedFocusGuard(card: FoldCard): void {
+		this.restoreClippedControls(card);
+		const clipBottom = card.content.getBoundingClientRect().bottom;
+		const saved: NonNullable<FoldCard["clippedControls"]> = [];
+		for (const element of Array.from(card.content.querySelectorAll<HTMLElement>(CLIPPED_FOCUSABLE))) {
+			if (element.closest(`[${FOLD_HIDDEN}]`)) continue;
+			const rect = element.getBoundingClientRect();
+			if (rect.width === 0 && rect.height === 0) continue;
+			// 仅对几何位置完全处于裁剪线下方的可聚焦后代屏蔽 Tab 焦点与无障碍暴露。
+			if (rect.top >= clipBottom - 1) {
+				saved.push({
+					element,
+					tabIndex: element.getAttribute("tabindex"),
+					ariaHidden: element.getAttribute("aria-hidden"),
+				});
+				element.setAttribute("tabindex", "-1");
+				element.setAttribute("aria-hidden", "true");
+			}
+		}
+		if (saved.length > 0) card.clippedControls = saved;
+	}
+
+	private restoreClippedControls(card: FoldCard): void {
+		if (!card.clippedControls) return;
+		for (const { element, tabIndex, ariaHidden } of card.clippedControls) {
+			if (tabIndex === null) element.removeAttribute("tabindex");
+			else element.setAttribute("tabindex", tabIndex);
+			if (ariaHidden === null) element.removeAttribute("aria-hidden");
+			else element.setAttribute("aria-hidden", ariaHidden);
+		}
+		card.clippedControls = undefined;
+	}
+
 	private setExcerpt(card: FoldCard, preview: MemoCardPreview): void {
 		if (!card.excerpt || !preview.excerpt) return;
 		card.preview = preview;
-		const { text } = preview.excerpt;
-		card.excerpt.firstChild!.textContent = text;
-		card.excerpt.querySelector(".knomo-fold-ellipsis")!.textContent = /(?:…|\.{3})$/u.test(text) ? "" : "…";
+		const dots = card.excerpt.querySelector<HTMLElement>(".knomo-fold-ellipsis") ?? (() => {
+			const el = card.excerpt!.ownerDocument.createElement("span");
+			el.className = "knomo-fold-ellipsis";
+			el.setAttribute("aria-hidden", "true");
+			return el;
+		})();
+		dots.textContent = /(?:…|\.{3})$/u.test(preview.excerpt.text) ? "" : "…";
+		card.excerpt.replaceChildren(preview.excerpt.clone(), dots);
 	}
 
 	private clearPreview(card: FoldCard): void {
+		this.restoreClippedControls(card);
+		card.content.removeAttribute(FOLD_CLIPPED);
+		card.content.style.removeProperty("--knomo-fold-clip-height");
 		for (const block of card.preview?.hidden ?? []) block.removeAttribute(FOLD_HIDDEN);
 		card.preview = undefined;
 		card.textChanged = false;
@@ -533,11 +601,12 @@ export class MemoCardFolding {
 		const preview = card.preview;
 		if (preview) {
 			const excerpt = preview.excerpt;
-			const text = card.excerpt?.firstChild as Text | undefined;
-			const before = text && textRect(text, text.length, true)?.bottom;
+			const clip = preview.clip;
+			const before = card.excerpt ? lastVisibleRect(card.excerpt)?.bottom : undefined;
+			const clipBottom = clip ? card.content.getBoundingClientRect().bottom : undefined;
 			const stale = card.textChanged || !card.content.contains(preview.next)
-				|| (excerpt && (!card.content.contains(excerpt.end.node) || !card.content.contains(excerpt.next.node)
-					|| excerpt.next.offset >= excerpt.next.node.length));
+				|| (clip && !card.content.contains(clip.overflowBlock))
+				|| (excerpt && (positionStale(card.content, excerpt.end, false) || positionStale(card.content, excerpt.next, true)));
 			card.button.remove();
 			this.clearPreview(card);
 			if (stale) {
@@ -549,19 +618,38 @@ export class MemoCardFolding {
 			}
 			this.expanded.add(card.key);
 			this.showButton(card, true, lastInlineTarget(card.content));
-			let next = preview.next.getBoundingClientRect();
-			if (excerpt && before !== undefined) {
-				const end = textRect(excerpt.end.node, excerpt.end.offset, true);
-				if (end) root.scrollTop += end.bottom - before;
-				next = textRect(excerpt.next.node, excerpt.next.offset) ?? next;
+			if (clip && clipBottom !== undefined) {
+				const overflowRect = clip.overflowBlock.getBoundingClientRect();
+				if (preview.hidden.length > 0 && overflowRect.bottom <= clipBottom + 4) {
+					const nextRect = preview.next.getBoundingClientRect();
+					if (keyboard || focused) focusMemoReadingTarget(preview.next, keyboard);
+					const firstLine = this.win ? readingLineHeight(this.win.getComputedStyle(preview.next)) : nextRect.height;
+					revealInList(root, nextRect.top, nextRect.top + Math.min(nextRect.height, firstLine));
+				} else {
+					const target = findClippedContinuationTarget(clip.overflowBlock, clipBottom);
+					if (keyboard || focused) focusMemoReadingTarget(target, keyboard);
+					const targetRect = target.getBoundingClientRect();
+					const revealTop = Math.max(clipBottom, targetRect.top);
+					const firstLine = this.win ? readingLineHeight(this.win.getComputedStyle(target)) : 24;
+					revealInList(root, revealTop, Math.min(Math.max(overflowRect.bottom, targetRect.bottom), revealTop + firstLine));
+				}
+			} else {
+				let next = preview.next.getBoundingClientRect();
+				if (excerpt && before !== undefined) {
+					const end = excerptPositionRect(excerpt.end, true);
+					if (end) root.scrollTop += end.bottom - before;
+					next = excerptPositionRect(excerpt.next, false) ?? next;
+				}
+				if (keyboard || focused) {
+					// 指针展开后按钮移到长文末尾，焦点也跟随续读起点。
+					if (excerpt) {
+						if (excerpt.next.kind === "text") focusExcerptContinuation(excerpt.next, keyboard);
+						else focusMemoReadingTarget(excerpt.next.element, keyboard);
+					} else focusMemoReadingTarget(preview.next, keyboard);
+				}
+				const firstLine = this.win ? readingLineHeight(this.win.getComputedStyle(preview.next)) : next.height;
+				revealInList(root, next.top, next.top + Math.min(next.height, firstLine));
 			}
-			if (keyboard || focused) {
-				// 指针展开后按钮移到长文末尾，焦点也跟随续读起点。
-				if (excerpt) focusExcerptContinuation(excerpt.next, keyboard);
-				else focusMemoReadingTarget(preview.next, keyboard);
-			}
-			const firstLine = this.win ? readingLineHeight(this.win.getComputedStyle(preview.next)) : next.height;
-			revealInList(root, next.top, next.top + Math.min(next.height, firstLine));
 			this.recordSize(card);
 		} else {
 			this.expanded.delete(card.key);
@@ -584,13 +672,51 @@ export class MemoCardFolding {
 function sameLine(paragraph: HTMLElement, button: DOMRect): boolean {
 	const bounds = paragraph.getBoundingClientRect();
 	if (button.right > bounds.right + 0.5 || button.left < bounds.left - 0.5 || paragraph.scrollWidth > paragraph.clientWidth + 1) return false;
-	const walker = paragraph.ownerDocument.createTreeWalker(paragraph, 4);
-	let last: Text | undefined;
-	for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-		if (node.textContent?.trim() && !node.parentElement?.closest("button, .knomo-fold-ellipsis")) last = node as Text;
-	}
-	const rect = last && textRect(last, last.data.trimEnd().length, true);
+	const rect = lastVisibleRect(paragraph);
 	return !!rect && rect.right <= button.left + 0.5 && rect.top < button.bottom && rect.bottom > button.top;
+}
+
+const ATOMIC_VISIBLE = ".math, a.tag, span.tag, img, svg";
+
+function lastVisibleRect(container: HTMLElement): DOMRect | undefined {
+	let last: DOMRect | undefined;
+	const walk = (parent: Node): void => {
+		for (let child = parent.firstChild; child; child = child.nextSibling) {
+			if (child.nodeType === 3) {
+				const node = child as Text;
+				if (!node.data.trim()) continue;
+				const rect = textRect(node, node.data.trimEnd().length, true);
+				if (rect) last = rect;
+				continue;
+			}
+			if (child.nodeType !== 1) continue;
+			const el = child as HTMLElement;
+			if (el.hasAttribute(FOLD_CONTROL) || el.classList.contains("knomo-fold-ellipsis")) continue;
+			if (el.matches(ATOMIC_VISIBLE)) {
+				const rects = Array.from(el.getClientRects()).filter(r => r.width > 0 && r.height > 0);
+				const rect = rects.length > 0 ? rects[rects.length - 1] : el.getBoundingClientRect();
+				if (rect.width > 0 && rect.height > 0) last = rect;
+				continue;
+			}
+			walk(el);
+		}
+	};
+	walk(container);
+	return last;
+}
+
+function positionStale(content: HTMLElement, pos: ExcerptPosition, requireFollowing: boolean): boolean {
+	if (pos.kind === "element") return !content.contains(pos.element);
+	return !content.contains(pos.node) || (requireFollowing ? pos.offset >= pos.node.length : pos.offset > pos.node.length);
+}
+
+function excerptPositionRect(pos: ExcerptPosition, previous = false): DOMRect | undefined {
+	if (pos.kind === "text") return textRect(pos.node, pos.offset, previous);
+	if (!pos.element.isConnected) return;
+	const rects = Array.from(pos.element.getClientRects()).filter(r => r.width > 0 && r.height > 0);
+	if (rects.length > 0) return previous ? rects[rects.length - 1] : rects[0];
+	const rect = pos.element.getBoundingClientRect();
+	return rect.width > 0 || rect.height > 0 ? rect : undefined;
 }
 
 function hasSelectedText(content: HTMLElement): boolean {
@@ -603,10 +729,10 @@ function textRect(node: Text, offset: number, previous = false): DOMRect | undef
 	const range = node.ownerDocument!.createRange();
 	range.setStart(node, Math.max(0, offset - Number(previous)));
 	range.setEnd(node, Math.min(node.length, offset + Number(!previous)));
-	return Array.from(range.getClientRects())[0];
+	return Array.from(range.getClientRects()).find(r => r.width > 0 || r.height > 0);
 }
 
-function focusExcerptContinuation({ node, offset }: NonNullable<MemoCardPreview["excerpt"]>["next"], keyboard: boolean): void {
+function focusExcerptContinuation({ node, offset }: TextPosition, keyboard: boolean): void {
 	if (!node.isConnected || offset >= node.length) return;
 	const tail = node.splitText(offset);
 	const continuation = node.ownerDocument!.createElement("span");
@@ -622,6 +748,18 @@ function focusExcerptContinuation({ node, offset }: NonNullable<MemoCardPreview[
 	}, { once: true });
 }
 
+function findClippedContinuationTarget(overflowBlock: HTMLElement, clipBottom: number): HTMLElement {
+	const candidates = Array.from(overflowBlock.querySelectorAll<HTMLElement>("tr, li, p, blockquote, pre, h1, h2, h3, h4, h5, h6"));
+	let spanning: HTMLElement | undefined;
+	for (const element of candidates) {
+		const rect = element.getBoundingClientRect();
+		if (rect.height === 0 || rect.bottom <= clipBottom + 1) continue;
+		if (rect.top >= clipBottom - 4) return element;
+		spanning = element;
+	}
+	return spanning ?? overflowBlock;
+}
+
 function revealInList(root: HTMLElement, top: number, bottom: number): void {
 	const bounds = root.getBoundingClientRect();
 	const win = root.ownerDocument.defaultView;
@@ -635,8 +773,4 @@ function revealInList(root: HTMLElement, top: number, bottom: number): void {
 	if (visibleBottom <= visibleTop) return;
 	if (bottom > visibleBottom) root.scrollTop += bottom - visibleBottom;
 	else if (top < visibleTop) root.scrollTop += top - visibleTop;
-}
-
-function readingLineHeight(style: CSSStyleDeclaration): number {
-	return Number.parseFloat(style.lineHeight) || Number.parseFloat(style.fontSize) * 1.2;
 }

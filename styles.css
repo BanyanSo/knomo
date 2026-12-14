@@ -3281,7 +3281,18 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 
 .knomo-plugin .knomo-card-content :is([data-knomo-fold-excerpt], .knomo-card-fold-excerpt) {
 	margin-bottom: 0;
-	white-space: pre-line;
+}
+
+.knomo-plugin .knomo-card-content[data-knomo-fold-clipped],
+.knomo-plugin .knomo-fold-static-clip {
+	max-height: var(--knomo-fold-clip-height);
+	overflow: hidden;
+	-webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 1.6em), transparent 100%);
+	mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 1.6em), transparent 100%);
+}
+
+.knomo-plugin .knomo-fold-static-clip > :first-child {
+	margin-top: 0;
 }
 
 .knomo-plugin .knomo-card-body :is(button[data-knomo-fold-control], .knomo-fold-label) {
@@ -3334,10 +3345,27 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 	white-space: nowrap;
 }
 
+/* 移动端独立按钮采用紧凑布局高度，靠 ::after 维持 44px 触摸热区，避免吃掉净收益行高。 */
 .knomo-plugin.is-layout-mobile .knomo-card-body > button[data-knomo-fold-control],
 .knomo-plugin.is-layout-mobile .knomo-card-body .knomo-fold-static > .knomo-fold-label {
+	justify-content: flex-start;
 	min-width: var(--knomo-touch-target);
-	min-height: var(--knomo-touch-target);
+	min-height: 24px;
+}
+
+.knomo-plugin.is-layout-mobile .knomo-card-body > button[data-knomo-fold-control] {
+	position: relative;
+	overflow: visible;
+}
+
+.knomo-plugin.is-layout-mobile .knomo-card-body > button[data-knomo-fold-control]::after {
+	content: "";
+	position: absolute;
+	inset-inline-start: 0;
+	top: -4px;
+	width: 100%;
+	min-width: var(--knomo-touch-target);
+	height: var(--knomo-touch-target);
 }
 
 /* 行内文字按正文基线排版，触摸区主要向下方留白延伸，避开上一行和句末文字。 */
@@ -3359,8 +3387,9 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 	height: var(--knomo-touch-target);
 }
 
-/* 相邻来源与引用优先接收点击，触摸区只借用空白。 */
-.knomo-plugin.is-layout-mobile .knomo-card-body:has(.knomo-card-content button[data-knomo-fold-control]) ~ :is(.knomo-card-meta, .knomo-memo-referrers) {
+/* 相邻图片、来源与引用优先接收点击，触摸区只借用空白。 */
+.knomo-plugin.is-layout-mobile .knomo-card-body:has(button[data-knomo-fold-control]) ~ :is(.knomo-card-meta, .knomo-memo-referrers),
+.knomo-plugin.is-layout-mobile .knomo-card-body > button[data-knomo-fold-control] ~ .knomo-card-images {
 	position: relative;
 }
 

@@ -29,14 +29,10 @@ export class MobileComposerHeight {
 		private refresh: () => void, private ready: () => boolean, private canReturn: () => boolean) {
 		const doc = content.ownerDocument;
 		const labels = options.heightLabels;
-		this.controls = doc.createElement("div");
-		this.controls.className = "knomo-height-controls";
-		content.prepend(this.controls);
-		this.handle = doc.createElement("button");
-		this.toggle = doc.createElement("button");
-		this.handle.className = "knomo-height-handle";
-		this.toggle.className = "knomo-height-toggle";
-		this.controls.append(this.handle, this.toggle);
+		this.controls = content.createDiv({ cls: "knomo-height-controls", prepend: true });
+		if (content.firstChild !== this.controls) content.prepend(this.controls);
+		this.handle = this.controls.createEl("button", { cls: "knomo-height-handle" });
+		this.toggle = this.controls.createEl("button", { cls: "knomo-height-toggle" });
 		for (const button of [this.handle, this.toggle]) {
 			button.type = "button";
 			button.addEventListener("mousedown", event => event.preventDefault());

@@ -48,11 +48,13 @@ test("mobile touch targets and confirm layering work across themes, host font ov
 				await page.addScriptTag({ content: bundle.outputFiles[0].text });
 				await page.evaluate(() => {
 					Object.assign(HTMLElement.prototype, {
-						createDiv(this: HTMLElement, options: { cls?: string; attr?: Record<string,string> } = {}) {
-							const el=document.createElement("div");el.className=options.cls ?? "";
+						createEl(this: HTMLElement, tag: string, options: { cls?: string; attr?: Record<string,string>; prepend?: boolean } = {}) {
+							const el=document.createElement(tag);el.className=options.cls ?? "";
 							for(const [key,value] of Object.entries(options.attr ?? {})) el.setAttribute(key,value);
-							return this.appendChild(el);
+							if(options.prepend) this.prepend(el); else this.appendChild(el);
+							return el;
 						},
+						createDiv(this: HTMLElement, options: { cls?: string; attr?: Record<string,string>; prepend?: boolean } = {}) { return this.createEl("div", options); },
 						setAttr(this: HTMLElement,key:string,value:string){this.setAttribute(key,value);},
 						toggleClass(this: HTMLElement,key:string,value:boolean){this.classList.toggle(key,value);},
 						hasClass(this: HTMLElement,key:string){return this.classList.contains(key);},
@@ -168,11 +170,13 @@ test("Composer coordinates keyboard dismissal, visual exit and reentry in a real
 		await page.addScriptTag({ content: bundle.outputFiles[0].text });
 		await page.evaluate(() => {
 			Object.assign(HTMLElement.prototype, {
-				createDiv(this: HTMLElement, options: { cls?: string; attr?: Record<string, string> } = {}) {
-					const el = document.createElement("div"); el.className = options.cls ?? "";
+				createEl(this: HTMLElement, tag: string, options: { cls?: string; attr?: Record<string, string>; prepend?: boolean } = {}) {
+					const el = document.createElement(tag); el.className = options.cls ?? "";
 					for (const [key, value] of Object.entries(options.attr ?? {})) el.setAttribute(key, value);
-					return this.appendChild(el);
+					if (options.prepend) this.prepend(el); else this.appendChild(el);
+					return el;
 				},
+				createDiv(this: HTMLElement, options: { cls?: string; attr?: Record<string, string>; prepend?: boolean } = {}) { return this.createEl("div", options); },
 				setAttr(this: HTMLElement, key: string, value: string) { this.setAttribute(key, value); },
 				hasClass(this: HTMLElement, cls: string) { return this.classList.contains(cls); },
 				toggleClass(this: HTMLElement, cls: string, enabled: boolean) { this.classList.toggle(cls, enabled); },

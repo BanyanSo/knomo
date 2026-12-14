@@ -25,11 +25,24 @@ async function boot(page: Page, markup: string, bundle: string, width: number, t
 	await page.locator("#chinese").evaluateAll(els => els.forEach(el => el.classList.add("is-cjk-content")));
 	await page.addScriptTag({ content: bundle });
 	await page.evaluate(() => {
-		Object.assign(HTMLElement.prototype, {
+		const installHelpers = (proto: HTMLElement) => Object.assign(proto, {
+			createEl(this: HTMLElement, tag: string, options: { cls?: string; text?: string; attr?: Record<string, string>; prepend?: boolean } = {}) {
+				const el = this.ownerDocument.createElement(tag);
+				if (options.cls) el.className = options.cls;
+				if (options.text) el.textContent = options.text;
+				for (const [key, value] of Object.entries(options.attr ?? {})) el.setAttribute(key, value);
+				if (options.prepend) this.prepend(el);
+				else this.appendChild(el);
+				return el;
+			},
+			createDiv(this: HTMLElement, options?: { cls?: string; text?: string; attr?: Record<string, string>; prepend?: boolean }) { return this.createEl("div", options); },
+			createSpan(this: HTMLElement, options?: { cls?: string; text?: string; attr?: Record<string, string>; prepend?: boolean }) { return this.createEl("span", options); },
 			setCssProps(this: HTMLElement, props: Record<string, string>) {
 				for (const [key, value] of Object.entries(props)) this.style.setProperty(key, value);
 			},
 		});
+		installHelpers(HTMLElement.prototype);
+		(window as any).__installFoldDomHelpers = installHelpers;
 		const win = window as any;
 		const root = document.querySelector(".fold-fixture")!;
 		const mounted = () => [...root.querySelectorAll("article")].map(card => ({ card, memo: { id: card.id } }));
@@ -503,6 +516,7 @@ test("Chromium 测量六行预算、完整清单、图文顺序和复杂块回�
 					const frame = document.createElement("iframe");
 					document.body.append(frame);
 					const target = frame.contentDocument!;
+					(window as any).__installFoldDomHelpers(target.defaultView!.HTMLElement.prototype);
 					target.head.append(document.querySelector("style")!.cloneNode(true));
 					target.body.className = "knomo-plugin";
 					target.body.append(second);
@@ -522,7 +536,7 @@ test("Chromium 测量六行预算、完整清单、图文顺序和复杂块回�
 					other.dispose();
 					other.published(body, true);
 					await settle();
-					return { hidden, independent, moved, idle, current, clean: !second.querySelector("[data-knomo-fold-hidden],button,[data-knomo-fold-id]") };
+					return { hidden, independent, moved, idle, current, clean: !second.querySelector("[data-knomo-fold-hidden],button,[data-knomo-fold-id],[data-knomo-fold-has-control],[data-knomo-fold-inline-expanded]") };
 				});
 				assert.deepEqual(result, { hidden: true, independent: true, moved: true, idle: 0, current: 1, clean: true });
 			} finally { await page.close(); }

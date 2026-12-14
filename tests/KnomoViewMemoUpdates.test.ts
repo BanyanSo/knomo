@@ -2926,6 +2926,16 @@ test("revoking a folded beacon freezes its height while mobile rendering is defe
 	const h = await fixture({ immediate: true });
 	const dom = new JSDOM('<main><article data-beacon-top><div class="knomo-card-content"><p data-knomo-fold-excerpt>Preview</p><p data-knomo-fold-hidden>Long tail</p></div><button data-knomo-fold-control></button></article></main>');
 	Object.assign(dom.window.HTMLElement.prototype, {
+		createEl(this: HTMLElement, tag: string, options: { cls?: string; text?: string; attr?: Record<string, string>; prepend?: boolean } = {}) {
+			const el = this.ownerDocument.createElement(tag);
+			if (options.cls) el.className = options.cls;
+			if (options.text) el.textContent = options.text;
+			for (const [key, value] of Object.entries(options.attr ?? {})) el.setAttribute(key, value);
+			if (options.prepend) this.prepend(el); else this.appendChild(el);
+			return el;
+		},
+		createDiv(this: HTMLElement, options?: { cls?: string; text?: string; attr?: Record<string, string>; prepend?: boolean }) { return this.createEl("div", options); },
+		createSpan(this: HTMLElement, options?: { cls?: string; text?: string; attr?: Record<string, string>; prepend?: boolean }) { return this.createEl("span", options); },
 		setCssProps(this: HTMLElement, props: Record<string, string>) {
 			for (const [key, value] of Object.entries(props)) this.style.setProperty(key, value);
 		},
@@ -2954,6 +2964,16 @@ test("displayed fold scope survives waiting and releases revoked beacons", async
 	const h = await fixture({ immediate: true });
 	const dom = new JSDOM('<main><article data-beacon-top><div class="knomo-card-content"></div></article></main>', { pretendToBeVisual: true });
 	Object.assign(dom.window.HTMLElement.prototype, {
+		createEl(this: HTMLElement, tag: string, options: { cls?: string; text?: string; attr?: Record<string, string>; prepend?: boolean } = {}) {
+			const el = this.ownerDocument.createElement(tag);
+			if (options.cls) el.className = options.cls;
+			if (options.text) el.textContent = options.text;
+			for (const [key, value] of Object.entries(options.attr ?? {})) el.setAttribute(key, value);
+			if (options.prepend) this.prepend(el); else this.appendChild(el);
+			return el;
+		},
+		createDiv(this: HTMLElement, options?: { cls?: string; text?: string; attr?: Record<string, string>; prepend?: boolean }) { return this.createEl("div", options); },
+		createSpan(this: HTMLElement, options?: { cls?: string; text?: string; attr?: Record<string, string>; prepend?: boolean }) { return this.createEl("span", options); },
 		setCssProps(this: HTMLElement, props: Record<string, string>) {
 			for (const [key, value] of Object.entries(props)) this.style.setProperty(key, value);
 		},

@@ -15,12 +15,16 @@ interface FoldCard {
 	replacingFold?: boolean;
 	size?: { width: number; height: number };
 	button?: HTMLButtonElement;
+	controlHost?: HTMLElement;
+	inlineExpandedHost?: HTMLElement;
 	preview?: MemoCardPreview;
 	excerpt?: HTMLElement;
 	clippedControls?: Array<{ element: HTMLElement; tabIndex: string | null; ariaHidden: string | null }>;
 }
 
 const CLIPPED_FOCUSABLE = "a[href], button, input, select, textarea, summary, [tabindex], [contenteditable]";
+const FOLD_HAS_CONTROL = "data-knomo-fold-has-control";
+const FOLD_INLINE_EXPANDED = "data-knomo-fold-inline-expanded";
 
 let nextContentId = 0;
 
@@ -362,6 +366,7 @@ export class MemoCardFolding {
 			}
 			for (const card of measurable) {
 				card.button?.remove();
+				this.clearButtonHostState(card);
 				this.clearPreview(card);
 			}
 			const plans = measurable.map(card => {
@@ -422,6 +427,7 @@ export class MemoCardFolding {
 			for (const i of clipFallback) {
 				const { card, bounds, line } = plans[i];
 				card.button!.remove();
+				this.clearButtonHostState(card);
 				this.clearPreview(card);
 				const clipped = findClippedPreview(card.content, line);
 				if (!clipped) continue;
@@ -440,6 +446,7 @@ export class MemoCardFolding {
 					this.clearPreview(card);
 				} else if (expanded) {
 					card.button?.remove();
+					this.clearButtonHostState(card);
 					this.clearPreview(card);
 					this.showButton(card, true, end);
 				} else if (card.preview?.clip) {
@@ -483,13 +490,9 @@ export class MemoCardFolding {
 			card.content.setCssProps({ "--knomo-fold-clip-height": `${preview.clip.height}px` });
 		}
 		if (preview.excerpt) {
-			const excerpt = card.content.ownerDocument.createElement("p");
-			excerpt.setAttribute(FOLD_EXCERPT, "");
-			const dots = excerpt.ownerDocument.createElement("span");
-			dots.className = "knomo-fold-ellipsis";
-			dots.setAttribute("aria-hidden", "true");
-			dots.textContent = "…";
-			excerpt.append(preview.excerpt.clone(), dots);
+			const excerpt = card.content.createEl("p", { attr: { [FOLD_EXCERPT]: "" } });
+			excerpt.append(preview.excerpt.clone());
+			excerpt.createSpan({ cls: "knomo-fold-ellipsis", attr: { "aria-hidden": "true" }, text: "…" });
 			preview.hidden[0].before(excerpt);
 			card.excerpt = excerpt;
 		}
@@ -529,16 +532,18 @@ export class MemoCardFolding {
 	}
 
 	private setExcerpt(card: FoldCard, preview: MemoCardPreview): void {
-		if (!card.excerpt || !preview.excerpt) return;
+		const excerpt = card.excerpt;
+		if (!excerpt || !preview.excerpt) return;
 		card.preview = preview;
-		const dots = card.excerpt.querySelector<HTMLElement>(".knomo-fold-ellipsis") ?? (() => {
-			const el = card.excerpt!.ownerDocument.createElement("span");
-			el.className = "knomo-fold-ellipsis";
-			el.setAttribute("aria-hidden", "true");
-			return el;
-		})();
-		dots.textContent = /(?:…|\.{3})$/u.test(preview.excerpt.text) ? "" : "…";
-		card.excerpt.replaceChildren(preview.excerpt.clone(), dots);
+		const text = /(?:…|\.{3})$/u.test(preview.excerpt.text) ? "" : "…";
+		const dots = excerpt.querySelector<HTMLElement>(".knomo-fold-ellipsis");
+		excerpt.replaceChildren(preview.excerpt.clone());
+		if (dots) {
+			dots.textContent = text;
+			excerpt.append(dots);
+		} else {
+			excerpt.createSpan({ cls: "knomo-fold-ellipsis", attr: { "aria-hidden": "true" }, text });
+		}
 	}
 
 	private clearPreview(card: FoldCard): void {
@@ -552,12 +557,20 @@ export class MemoCardFolding {
 		card.excerpt = undefined;
 	}
 
+	private clearButtonHostState(card: FoldCard): void {
+		card.controlHost?.removeAttribute(FOLD_HAS_CONTROL);
+		card.controlHost = undefined;
+		card.inlineExpandedHost?.removeAttribute(FOLD_INLINE_EXPANDED);
+		card.inlineExpandedHost = undefined;
+	}
+
 	private showButton(card: FoldCard, expanded: boolean, paragraph?: HTMLElement): void {
 		const doc = card.content.ownerDocument;
+		this.clearButtonHostState(card);
 		if (!card.button) {
-			const button = doc.createElement("button");
+			const host = paragraph ?? card.content.parentElement ?? card.content;
+			const button = host.createEl("button", { attr: { [FOLD_CONTROL]: "" } });
 			button.type = "button";
-			button.setAttribute(FOLD_CONTROL, "");
 			if (!card.content.id) {
 				let id: string;
 				do { id = `knomo-fold-content-${++nextContentId}`; } while (doc.getElementById(id));
@@ -573,14 +586,26 @@ export class MemoCardFolding {
 		}
 		card.button.textContent = expanded ? t("card.fold.collapse") : t("card.fold.expand");
 		card.button.setAttribute("aria-expanded", String(expanded));
+		const body = card.content.parentElement ?? undefined;
+		if (body) {
+			body.setAttribute(FOLD_HAS_CONTROL, "");
+			card.controlHost = body;
+		}
 		if (paragraph) {
 			paragraph.append(card.button);
-			if (!paragraph.closest("li") || sameLine(paragraph, card.button.getBoundingClientRect())) return;
+			if (!paragraph.closest("li") || sameLine(paragraph, card.button.getBoundingClientRect())) {
+				if (expanded) {
+					paragraph.setAttribute(FOLD_INLINE_EXPANDED, "");
+					card.inlineExpandedHost = paragraph;
+				}
+				return;
+			}
 		}
 		card.content.after(card.button);
 	}
 
 	private removeButton(card: FoldCard): void {
+		this.clearButtonHostState(card);
 		if (!card.button) return;
 		if (card.content.ownerDocument.activeElement === card.button) focusMemoReadingTarget(card.content);
 		card.button.remove();
@@ -608,6 +633,7 @@ export class MemoCardFolding {
 				|| (clip && !card.content.contains(clip.overflowBlock))
 				|| (excerpt && (positionStale(card.content, excerpt.end, false) || positionStale(card.content, excerpt.next, true)));
 			card.button.remove();
+			this.clearButtonHostState(card);
 			this.clearPreview(card);
 			if (stale) {
 				this.removeButton(card);
@@ -726,17 +752,16 @@ function hasSelectedText(content: HTMLElement): boolean {
 
 function textRect(node: Text, offset: number, previous = false): DOMRect | undefined {
 	if (!node.isConnected) return;
-	const range = node.ownerDocument!.createRange();
+	const range = node.ownerDocument.createRange();
 	range.setStart(node, Math.max(0, offset - Number(previous)));
 	range.setEnd(node, Math.min(node.length, offset + Number(!previous)));
 	return Array.from(range.getClientRects()).find(r => r.width > 0 || r.height > 0);
 }
 
 function focusExcerptContinuation({ node, offset }: TextPosition, keyboard: boolean): void {
-	if (!node.isConnected || offset >= node.length) return;
+	if (!node.isConnected || offset >= node.length || !node.parentElement) return;
 	const tail = node.splitText(offset);
-	const continuation = node.ownerDocument!.createElement("span");
-	continuation.setAttribute(FOLD_CONTINUATION, "");
+	const continuation = node.parentElement.createSpan({ attr: { [FOLD_CONTINUATION]: "" } });
 	tail.before(continuation);
 	continuation.append(tail);
 	focusMemoReadingTarget(continuation, keyboard);

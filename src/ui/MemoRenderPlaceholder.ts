@@ -33,25 +33,26 @@ function preserveReadonlyMemoPreview(card: HTMLElement, content: HTMLElement | n
 	const height = foldFootprint(original.getBoundingClientRect(), control.getBoundingClientRect());
 	content.classList.add("knomo-fold-static");
 	// 交接期间只画原按钮的文字，既不保留操作入口，也不把标签混入正文。
-	const label = content.ownerDocument.createElement("span");
-	label.className = "knomo-fold-label";
-	label.setAttribute("aria-hidden", "true");
-	label.dataset.label = control.textContent ?? "";
+	const labelOptions = {
+		cls: "knomo-fold-label",
+		attr: { "aria-hidden": "true", "data-label": control.textContent ?? "" },
+	};
 	content.querySelectorAll(`[${FOLD_HIDDEN}]`).forEach(element => element.remove());
 	if (original.hasAttribute(FOLD_CLIPPED)) {
-		const clipBox = content.ownerDocument.createElement("div");
-		clipBox.className = "knomo-fold-static-clip";
+		const children = Array.from(content.childNodes);
+		content.replaceChildren();
+		const clipBox = content.createDiv({ cls: "knomo-fold-static-clip" });
 		const clipHeight = original.style.getPropertyValue("--knomo-fold-clip-height")
 			|| (original.getBoundingClientRect().height > 0 ? `${original.getBoundingClientRect().height}px` : "");
 		if (clipHeight) clipBox.setCssProps({ "--knomo-fold-clip-height": clipHeight });
-		clipBox.append(...Array.from(content.childNodes));
-		content.replaceChildren(clipBox, label);
+		clipBox.append(...children);
+		content.createSpan(labelOptions);
 		content.removeAttribute(FOLD_CLIPPED);
 		content.style.removeProperty("--knomo-fold-clip-height");
 	} else {
 		const inline = content.querySelector(`[${FOLD_CONTROL}]`);
+		const label = content.createSpan(labelOptions);
 		if (inline) inline.replaceWith(label);
-		else content.append(label);
 	}
 	if (height > 0) {
 		content.setCssProps({ "--knomo-fold-static-height": `${height}px` });

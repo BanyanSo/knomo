@@ -3275,8 +3275,8 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 	overflow: hidden;
 }
 
-.knomo-plugin .knomo-card-content [data-knomo-fold-hidden] {
-	display: none !important;
+.knomo-plugin .knomo-card .knomo-card-body .knomo-card-content [data-knomo-fold-hidden] {
+	display: none;
 }
 
 .knomo-plugin .knomo-card-content :is([data-knomo-fold-excerpt], .knomo-card-fold-excerpt) {
@@ -3388,13 +3388,13 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 }
 
 /* 相邻图片、来源与引用优先接收点击，触摸区只借用空白。 */
-.knomo-plugin.is-layout-mobile .knomo-card-body:has(button[data-knomo-fold-control]) ~ :is(.knomo-card-meta, .knomo-memo-referrers),
+.knomo-plugin.is-layout-mobile .knomo-card-body[data-knomo-fold-has-control] ~ :is(.knomo-card-meta, .knomo-memo-referrers),
 .knomo-plugin.is-layout-mobile .knomo-card-body > button[data-knomo-fold-control] ~ .knomo-card-images {
 	position: relative;
 }
 
 /* 末行空间不足时尽量让收起按钮和末尾文字一起换行。 */
-.knomo-plugin .knomo-card-content :is(p, li):has(> button[data-knomo-fold-control][aria-expanded="true"]) {
+.knomo-plugin .knomo-card-content :is(p, li)[data-knomo-fold-inline-expanded] {
 	text-wrap: pretty;
 }
 

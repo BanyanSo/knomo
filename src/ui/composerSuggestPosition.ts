@@ -160,3 +160,20 @@ export function mobileSuggestionPosition(input: HTMLElement, anchor: DOMRect, co
 	const maxHeight = Math.min(240, Math.floor((scroll?.bottom ?? 0) - below));
 	return maxHeight >= min ? { top: below, maxHeight } : null;
 }
+
+export function hasRoomForMobileSuggestionRow(list: HTMLElement, selectedIndex: number): boolean {
+	const first = list.firstElementChild as HTMLElement | null;
+	const row = (list.children[selectedIndex] ?? first) as HTMLElement | null;
+	if (!first || !row) return false;
+	const rowHeight = row.offsetHeight;
+	const available = list.clientHeight - first.offsetTop;
+	if (rowHeight <= 0 || available <= 0) return false;
+	const style = list.ownerDocument.defaultView?.getComputedStyle(row);
+	if (!style) return rowHeight <= available;
+	const line = parseCssPixels(style.lineHeight) || parseCssPixels(style.fontSize);
+	const inset = parseCssPixels(style.paddingTop) + parseCssPixels(style.paddingBottom)
+		+ parseCssPixels(style.borderTopWidth) + parseCssPixels(style.borderBottomWidth);
+	// 超长候选可换行并滚动；可用空间只需容纳当前选中项的一行文字及其触摸区域。
+	const oneLine = Math.min(rowHeight, Math.ceil(Math.max(parseCssPixels(style.minHeight), line + inset)));
+	return oneLine <= available;
+}

@@ -11,6 +11,7 @@ import {
 	clamp,
 	getDesktopSuggestionPosition,
 	getTextareaCharacterRect,
+	hasRoomForMobileSuggestionRow,
 	mobileSuggestionPosition,
 	measureSuggestionContentHeight,
 	measureSuggestionContentWidth,
@@ -473,15 +474,15 @@ export class KnomoTagSuggest {
 			const width = Math.max(0, Math.min(targetWidth, availableWidth));
 			container.setCssProps({ "--knomo-suggest-width": `${Math.round(width)}px` });
 			const contentHeight = measureSuggestionContentHeight(this.inputEl, container, ".suggestion-item");
-			const position = mobileSuggestionPosition(this.inputEl, anchor, contentHeight, viewportTop,
-				list.firstElementChild as HTMLElement);
+			const selectedRow = (list.children[this.selectedIndex] ?? list.firstElementChild) as HTMLElement;
+			const position = mobileSuggestionPosition(this.inputEl, anchor, contentHeight, viewportTop, selectedRow);
 			if (!position) { this.setMobilePopoverVisible(container, list, false); return; }
 			const { top, maxHeight } = position;
 			const minLeft = viewportLeft + viewportMargin;
 			const maxLeft = Math.max(minLeft, viewportRight - viewportMargin - width);
 			const left = clamp(anchor.left, minLeft, maxLeft);
 			this.setPopoverOffsetPosition(container, left, top, width, maxHeight);
-			const visible = this.hasRoomForMobileRow(list);
+			const visible = hasRoomForMobileSuggestionRow(list, this.selectedIndex);
 			this.setMobilePopoverVisible(container, list, visible);
 			if (visible && followKeyboard) this.setSelectedIndex(this.selectedIndex, true);
 			return;
@@ -512,22 +513,6 @@ export class KnomoTagSuggest {
 		this.setPopoverOffsetPosition(container, left, position.top, width, position.maxHeight);
 		container.classList.remove("knomo-tag-suggest-positioning");
 		if (followKeyboard) this.setSelectedIndex(this.selectedIndex, true);
-	}
-
-	private hasRoomForMobileRow(list: HTMLElement): boolean {
-		const first = list.firstElementChild as HTMLElement;
-		const rowHeight = first.offsetHeight;
-		const available = list.clientHeight - first.offsetTop;
-		if (rowHeight <= 0 || available <= 0) return false;
-		const style = list.ownerDocument.defaultView?.getComputedStyle(first);
-		if (!style) return rowHeight <= available;
-		const pixels = (value: string) => Number.parseFloat(value) || 0;
-		const line = pixels(style.lineHeight) || pixels(style.fontSize);
-		const inset = pixels(style.paddingTop) + pixels(style.paddingBottom)
-			+ pixels(style.borderTopWidth) + pixels(style.borderBottomWidth);
-		// 超长标签可换行并滚动。可用空间只需容纳一行文字及其触摸区域。
-		const oneLine = Math.min(rowHeight, Math.ceil(Math.max(pixels(style.minHeight), line + inset)));
-		return oneLine <= available;
 	}
 
 	private setPopoverOffsetPosition(container: HTMLElement, left: number, top: number, width: number, maxHeight: number): void {

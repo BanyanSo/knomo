@@ -3266,6 +3266,10 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 	overflow-anchor: none;
 }
 
+.knomo-plugin .knomo-card-body[data-knomo-fold-hold] {
+	min-height: var(--knomo-fold-hold-height);
+}
+
 .knomo-plugin .knomo-card-content[data-knomo-fold-placeholder] > [data-knomo-render-placeholder] {
 	max-height: 6lh;
 	overflow: hidden;
@@ -3314,6 +3318,8 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 /* 单独一行的按钮高度已计入快照，文字沿原卡底部对齐。 */
 .knomo-plugin .knomo-fold-static {
 	position: relative;
+	box-sizing: border-box;
+	min-height: var(--knomo-fold-static-height, auto);
 }
 
 .knomo-plugin .knomo-card-body .knomo-fold-static > .knomo-fold-label {
@@ -3870,6 +3876,9 @@ body .knomo-mobile-create-fab.is-hidden {
 	bottom: 0;
 	z-index: 3;
 	max-height: var(--knomo-composer-content-max-height, calc(100dvh - 52px));
+	height: var(--knomo-mobile-composer-height, auto);
+	translate: var(--knomo-mobile-composer-translate, none);
+	clip-path: var(--knomo-mobile-composer-clip-path, none);
 	overflow: visible;
 	pointer-events: none;
 	background: var(--knomo-composer-surface);
@@ -5305,6 +5314,7 @@ body.is-mobile .workspace-leaf-content[data-type="knomo-view"] .view-header-titl
 .knomo-plugin .knomo-composer-editor .cm-line { padding: 0; }
 /* 键盘压缩可用空间时，最小高度不得超过动态上限，否则会挤出工具栏。 */
 .knomo-plugin.is-layout-mobile .knomo-composer-editor .cm-scroller { min-height: min(150px, var(--knomo-composer-input-max-height, 150px)); }
+.knomo-mobile-composer-layer .knomo-composer-editor .cm-scroller { height: var(--knomo-mobile-composer-scroll-height, auto); }
 .knomo-plugin.is-layout-mobile .knomo-composer-editor .knomo-composer-input { font-size: max(16px, var(--knomo-content-size)); }
 .knomo-plugin .knomo-composer-editor .cm-placeholder { color: var(--text-faint); }
 .knomo-plugin .knomo-composer-bold { font-weight: var(--bold-weight, var(--font-bold, 700)); color: var(--bold-color, inherit); }

@@ -93,7 +93,12 @@ test("真实浏览器触摸选择保留光标和输入层，候选仍可原生�
 							getSnapshot: () => ({ status: "ready", revision: 1, suggestions: tagNames }),
 						})
 							: new api.KnomoWikiLinkSuggest(app, input, { listboxId: "browser-links", getSourcePath: () => "Daily/today.md", onInputChanged() {}, closeTagSuggest() {}, registerVaultEvent() {} });
-						if (kind === "tag") { releaseSuggest = suggest.registerLifecycle(); suggest.open(); } else { releaseSuggest = undefined; suggest.openForCurrentRange(); }
+						if (kind === "tag") { releaseSuggest = suggest.registerLifecycle(); suggest.open(); } else {
+							const onKeydown = (event: KeyboardEvent) => { suggest.handleKeydown(event); };
+							input.addEventListener("keydown", onKeydown, true);
+							releaseSuggest = () => input.removeEventListener("keydown", onKeydown, true);
+							suggest.openForCurrentRange();
+						}
 						activePopup = document.querySelector(".knomo-native-suggest");
 					},
 					publishTags(next: string[]) {
@@ -301,6 +306,38 @@ test("真实浏览器触摸选择保留光标和输入层，候选仍可原生�
 				assert.equal(await handle.getAttribute("aria-expanded"), "true");
 				await drag(110);
 				assert.equal(await handle.getAttribute("aria-expanded"), "false");
+				// 先向下拖入关闭位再反向拖回展开，验证跟手位移与平移/裁剪变量清理且不误关。
+				{
+					const rect = await handle.boundingBox();
+					const x = rect.x + rect.width / 2, y = rect.y + 20;
+					await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+					await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y + 48 }] });
+					await page.waitForTimeout(120);
+					const downDuring = await handle.boundingBox();
+					assert.ok(Math.abs((downDuring.y - rect.y) - 48) < 2);
+					await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y - 90 }] });
+					await page.waitForTimeout(120);
+					const upDuring = await handle.boundingBox();
+					assert.ok(Math.abs((upDuring.y - rect.y) + 90) < 2);
+					await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+					await page.waitForTimeout(240);
+					assert.equal(await handle.getAttribute("aria-expanded"), "true");
+					assert.equal((await snapshot()).closes, 0);
+					const residue = await page.evaluate(() => {
+						const content = document.querySelector<HTMLElement>(".knomo-mobile-composer-content")!;
+						return [
+							content.style.getPropertyValue("--knomo-mobile-composer-translate"),
+							content.style.getPropertyValue("--knomo-mobile-composer-clip-path"),
+						];
+					});
+					assert.deepEqual(residue, ["", ""]);
+					await drag(110);
+					assert.equal(await handle.getAttribute("aria-expanded"), "false");
+				}
+				// 短距离下拖松手应回弹，不关闭且不残留位移。
+				assert.ok(Math.abs(await drag(36) - 36) < 2);
+				assert.equal((await snapshot()).closes, 0);
+				assert.equal(await page.evaluate(() => document.querySelector<HTMLElement>(".knomo-mobile-composer-content")!.style.getPropertyValue("--knomo-mobile-composer-translate")), "");
 				await page.evaluate(() => (window as any).suggestFixture.state.images = true);
 				await drag(100);
 				assert.equal((await snapshot()).closes, 0);
@@ -311,6 +348,56 @@ test("真实浏览器触摸选择保留光标和输入层，候选仍可原生�
 				await page.evaluate(() => (window as any).suggestFixture.controller.open());
 				await page.waitForTimeout(500);
 				assert.equal((await snapshot()).value, edit.value);
+			});
+			await t.test(`link and tag keep selected last item visible on panel shrink while preserving manual scroll (${theme})`, async () => {
+				const toggle = page.locator(".knomo-height-toggle");
+				try {
+					for (const [kind, expectedLast] of [["link", "tag15"], ["tag", "tag23"]] as const) {
+						if (await toggle.getAttribute("aria-expanded") !== "true") {
+							await toggle.tap();
+							await page.waitForTimeout(120);
+						}
+						assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+						await open(kind);
+						await page.keyboard.press("End");
+						const activeRow = page.locator('.knomo-native-suggest [aria-selected="true"]');
+						const rowIsVisible = () => activeRow.evaluate((row: HTMLElement) => {
+							const bounds = row.getBoundingClientRect(), listBounds = row.parentElement!.getBoundingClientRect();
+							return bounds.top >= listBounds.top - 1 && bounds.bottom <= listBounds.bottom + 1;
+						});
+						assert.equal(await activeRow.textContent(), expectedLast);
+						assert.equal(await rowIsVisible(), true);
+						// 收缩面板后，键盘选中的末项应保持在可见范围内。
+						await toggle.tap();
+						await page.waitForTimeout(160);
+						assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+						assert.equal(await activeRow.textContent(), expectedLast);
+						assert.equal(await rowIsVisible(), true, `${kind}: selected last item must stay visible after panel shrinks`);
+						// 空间不足时隐藏并阻止误确认，恢复空间后可继续确认。
+						await page.evaluate(() => (window as any).suggestFixture.setAnchor("tiny"));
+						await page.locator(".knomo-native-suggest").waitFor({ state: "hidden" });
+						for (const key of ["Enter", "Tab"]) {
+							assert.equal(await page.evaluate((key: string) => (window as any).suggestFixture.confirmationKey(key), key), false, `${kind}:${key}`);
+						}
+						await page.evaluate(() => (window as any).suggestFixture.setAnchor("normal"));
+						await page.locator(".knomo-native-suggest").waitFor({ state: "visible" });
+						// 手动触摸滚动后，保留用户滚动位置，重新键盘导航再恢复可见。
+						const beforeManual = await settledScrollTop();
+						await scrollList(100);
+						const manualTop = await settledScrollTop();
+						assert.ok(manualTop < beforeManual);
+						await page.keyboard.press("End");
+						assert.equal(await rowIsVisible(), true);
+						await page.keyboard.press("Enter");
+						assert.equal((await snapshot()).value, kind === "tag" ? `prefix #${expectedLast} suffix` : `prefix [[${expectedLast}]] suffix`);
+					}
+				} finally {
+					await page.evaluate(() => (window as any).suggestFixture.setAnchor("normal"));
+					if (await toggle.getAttribute("aria-expanded") === "true") {
+						await toggle.tap();
+						await page.waitForTimeout(120);
+					}
+				}
 			});
 			await t.test(`equal height and ten interrupted closes retain reading position and selection (${theme})`, async () => {
 				const toggle = page.locator(".knomo-height-toggle");

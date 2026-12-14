@@ -534,7 +534,7 @@ export class KnomoView extends ItemView {
 	private executingQuickCommand = false;
 	private mobileViewFocusRecovery: MobileViewFocusRecovery | null = null;
 	private editingMemo: MemoRecord | null = null;
-	private mobileReferenceRequest?: { cancel: () => void; message: string };
+	private mobileReferenceRequest?: { cancel: () => void; interrupt: () => void; message: string };
 	private quoteReferenceText: string | null = null;
 	private quoteMarkdownText: string | null = null;
 	private draftContent = "";
@@ -1430,6 +1430,33 @@ export class KnomoView extends ItemView {
 		}
 	}
 
+	private handleActiveLeafChange(): void {
+		if (this.app.workspace.getActiveViewOfType(KnomoView) === this && !this.trashViewClosed) {
+			this.recoverMobileViewFocus();
+		} else this.mobileViewFocusRecovery?.cancel();
+		if (this.app.workspace.getActiveViewOfType(KnomoView) !== this) {
+			this.mobileComposerController.clearFocus();
+			this.mobileComposerController.interruptHeightGesture();
+			this.mobileReferenceRequest?.interrupt();
+			this.closeDesktopFavoriteSort?.();
+			this.mobileMenuController?.close();
+			if (this.currentLayout === "mobile") {
+				this.tagSuggest?.close();
+				this.wikiLinkSuggest?.close();
+			}
+		}
+		this.syncPresentationVisibility();
+		if (!this.trashViewClosed && !this.isPresentationHidden() && this.containerEl.isShown()) {
+			this.handleLocalDateChange();
+			if (this.getPublishedLibraryIndexes() === null) this.renderTags();
+			if (this.mobileSearchController.isOpen) this.mobileSearchController.renderResults("content-change", true, true);
+		} else {
+			this.clearLoadingIndicators();
+			this.mobileSearchController.suspendLoadingFeedback();
+		}
+		this.syncTagIndexInteraction();
+	}
+
 	private cancelPendingQuickCommand(): void {
 		if (!this.executingQuickCommand) this.onQuickCommandInteraction?.();
 	}
@@ -1450,30 +1477,7 @@ export class KnomoView extends ItemView {
 			this.renderCardFlow();
 		});
 		this.registerEvent(this.app.workspace.on("active-leaf-change", () => {
-			if (this.app.workspace.getActiveViewOfType(KnomoView) === this && !this.trashViewClosed) {
-				this.recoverMobileViewFocus();
-			} else this.mobileViewFocusRecovery?.cancel();
-			if (this.app.workspace.getActiveViewOfType(KnomoView) !== this) {
-				this.mobileComposerController.clearFocus();
-				this.mobileComposerController.interruptHeightGesture();
-				this.mobileReferenceRequest?.cancel();
-				this.closeDesktopFavoriteSort?.();
-				this.mobileMenuController?.close();
-				if (this.currentLayout === "mobile") {
-					this.tagSuggest?.close();
-					this.wikiLinkSuggest?.close();
-				}
-			}
-			this.syncPresentationVisibility();
-			if (!this.trashViewClosed && !this.isPresentationHidden() && this.containerEl.isShown()) {
-				this.handleLocalDateChange();
-				if (this.getPublishedLibraryIndexes() === null) this.renderTags();
-				if (this.mobileSearchController.isOpen) this.mobileSearchController.renderResults("content-change", true, true);
-			} else {
-				this.clearLoadingIndicators();
-				this.mobileSearchController.suspendLoadingFeedback();
-			}
-			this.syncTagIndexInteraction();
+			this.handleActiveLeafChange();
 		}));
 		this.contentEl.addClass("knomo-view-host");
 		if (this.catalogReadService.relations) this.register(this.catalogReadService.relations.subscribe(() => this.onMemoRelationsChanged()));
@@ -7657,7 +7661,12 @@ export class KnomoView extends ItemView {
 					cancelled = true;
 					editor?.removeEventListener("composer-action-cancel", cancel);
 					editor?.removeEventListener("composer-reset", cancel);
-					if (resume) { editor?.removeEventListener("composer-compositionend", resume); resume(); }
+					if (resume) {
+						const finish = resume;
+						resume = undefined;
+						editor?.removeEventListener("composer-compositionend", finish);
+						finish();
+					}
 					if (mobileRequest && this.mobileReferenceRequest === mobileRequest) {
 						this.mobileReferenceRequest = undefined;
 						if (!this.trashViewClosed) {
@@ -7666,9 +7675,25 @@ export class KnomoView extends ItemView {
 						}
 					}
 				};
+				const interrupt = (): void => {
+					cancelled = true;
+					if (resume) {
+						const finish = resume;
+						resume = undefined;
+						editor?.removeEventListener("composer-compositionend", finish);
+						finish();
+					}
+					if (mobileRequest && this.mobileReferenceRequest === mobileRequest && !mobileRequest.message) {
+						mobileRequest.message = t("composer.referenceInterrupted");
+						if (!this.trashViewClosed) {
+							this.updateStatus(mobileRequest.message, true);
+							this.updateSendButtonState();
+						}
+					}
+				};
 				if (mobileReference) {
 					this.mobileReferenceRequest?.cancel();
-					this.mobileReferenceRequest = mobileRequest = { cancel, message: "" };
+					this.mobileReferenceRequest = mobileRequest = { cancel, interrupt, message: "" };
 					editor?.addEventListener("composer-reset", cancel);
 					this.updateSendButtonState();
 				}
@@ -8695,6 +8720,7 @@ export class KnomoView extends ItemView {
 
 	private clearReference(): void {
 		if (this.isSaving || this.editingMemo !== null) return;
+		this.mobileReferenceRequest?.cancel();
 		this.inputEl?.composer.invalidateContext();
 		this.quoteReferenceText = null;
 		this.quoteMarkdownText = null;

@@ -141,13 +141,16 @@ test("verify 仅豁免编辑器的单次精确动态高度写入", async () => {
 				`${statement}\nglobalThis.crypto;`,
 			]) {
 				fs.writeFileSync(file, source);
-				assert.ok(withCapturedConsoleError(() => assert.equal(scan(), 1, source)).length);
+				const messages = withCapturedConsoleError(() => assert.equal(scan(), 1, source));
+				assert.ok(messages.some((line) => new RegExp(`^${file.replace(/\./gu, "\\.")}:\\d+: `, "u").test(line)), messages.join("\n"));
 			}
 			const otherFile = `${file}.copy.ts`;
 			fs.writeFileSync(otherFile, statement);
-			withCapturedConsoleError(() => assert.equal(core.scanFiles([otherFile], core.FORBIDDEN_SOURCE_PATTERN), 1));
+			const otherMessages = withCapturedConsoleError(() => assert.equal(core.scanFiles([otherFile], core.FORBIDDEN_SOURCE_PATTERN), 1));
+			assert.deepEqual(otherMessages, [`${otherFile}:1: ${statement}`]);
 			fs.writeFileSync(file, `${statement}   `);
-			withCapturedConsoleError(() => assert.equal(core.scanFiles([file], /[ \t]+$/u), 1));
+			const trailingMessages = withCapturedConsoleError(() => assert.equal(core.scanFiles([file], /[ \t]+$/u), 1));
+			assert.deepEqual(trailingMessages, [`${file}:1: ${statement}   `]);
 		}
 		for (const [file, statement] of [
 			["src/services/LegacyTrashMigrationService.ts", "await this.app.vault.delete(folder, true);"],
@@ -221,5 +224,20 @@ test("verify whitespace check is independent of local docs and still checks READ
 	} finally {
 		process.chdir(previousCwd);
 		fs.rmSync(tempDir, { recursive: true, force: true });
+	}
+});
+
+test("repository passes verify-core forbidden source pattern and trailing whitespace checks", async () => {
+	const verifyCore = await loadVerifyCore();
+	// 仅复用静态扫描定义，不递归启动 verify、构建或完整测试套。
+	for (const checkName of ["forbidden source patterns", "trailing whitespace"] as const) {
+		const check = verifyCore.checks.find((entry) => entry.name === checkName);
+		assert.ok(check, `Missing verify-core check: ${checkName}`);
+		let exitCode = -1;
+		const messages = withCapturedConsoleError(() => {
+			exitCode = check.run();
+		});
+		assert.equal(exitCode, 0, `${checkName} failed:\n${messages.join("\n")}`);
+		assert.deepEqual(messages, []);
 	}
 });

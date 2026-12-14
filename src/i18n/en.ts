@@ -205,6 +205,7 @@ export const en: Record<TranslationKey, string> = {
 	"feedback.loadFailed": "Could not load this view. Try again.",
 	"feedback.sourceChanged": "The source changed. Some results are no longer available. Reload this view.",
 	"composer.draftTargetChanged": "The original edit target changed or is unavailable. Your text is kept. Refresh the list and choose Edit on the intended memo to apply this draft.",
+	"composer.referenceInterrupted": "Reference loading was interrupted when switching views. Your draft is kept. Select the memo to reference again, or close the composer to cancel before sending.",
 	"composer.draftUnconfirmed": "The previous save was not confirmed. Check Daily before saving again to avoid a duplicate.",
 	"composer.draftConfirmRetry": "The previous save was not confirmed. Check Daily to avoid a duplicate. Confirm only after checking the following submitted text; then press Save again if needed.",
 	"composer.draftChecked": "I have checked Daily",

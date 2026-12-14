@@ -203,6 +203,7 @@ export const zhCN = {
 	"feedback.loadFailed": "本次未能加载此页面。请重试。",
 	"feedback.sourceChanged": "来源已变化，部分结果已失效。请重新加载此页面。",
 	"composer.draftTargetChanged": "原编辑目标已变化或不可用，草稿文字已保留。请刷新列表，并在目标 Memo 上重新选择“编辑”以使用此草稿。",
+	"composer.referenceInterrupted": "切换视图已中断引用加载，草稿已保留。请重新选择要引用的记录，或收起输入面板取消后再发送。",
 	"composer.draftUnconfirmed": "上次保存尚未确认。请先核对 Daily，避免重复提交。",
 	"composer.draftConfirmRetry": "上次保存结果尚未确认，请先核对 Daily，避免重复提交。下方为上次提交的文字；核对后确认，再按需点击保存。",
 	"composer.draftChecked": "已核对 Daily",

@@ -41,8 +41,7 @@ function preserveReadonlyMemoPreview(card: HTMLElement, content: HTMLElement | n
 	if (inline) inline.replaceWith(label);
 	else content.append(label);
 	if (height > 0) {
-		content.style.boxSizing = "border-box";
-		content.style.minHeight = `${height}px`;
+		content.setCssProps({ "--knomo-fold-static-height": `${height}px` });
 	}
 	content.querySelectorAll(`[${FOLD_HIDDEN}]`).forEach(element => element.remove());
 	content.querySelectorAll(`[${FOLD_EXCERPT}]`).forEach(element => {

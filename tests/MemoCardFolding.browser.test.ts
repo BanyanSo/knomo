@@ -25,6 +25,11 @@ async function boot(page: Page, markup: string, bundle: string, width: number, t
 	await page.locator("#chinese").evaluateAll(els => els.forEach(el => el.classList.add("is-cjk-content")));
 	await page.addScriptTag({ content: bundle });
 	await page.evaluate(() => {
+		Object.assign(HTMLElement.prototype, {
+			setCssProps(this: HTMLElement, props: Record<string, string>) {
+				for (const [key, value] of Object.entries(props)) this.style.setProperty(key, value);
+			},
+		});
 		const win = window as any;
 		const root = document.querySelector(".fold-fixture")!;
 		const mounted = () => [...root.querySelectorAll("article")].map(card => ({ card, memo: { id: card.id } }));

@@ -81,10 +81,85 @@ export function getRunTestSelection(sourceFileNames: readonly string[], args: re
 	};
 }
 
+function stripCommentsAndStrings(source: string): string {
+	let result = "";
+	let index = 0;
+	const templateBraces: number[] = [];
+	while (index < source.length) {
+		const ch = source[index];
+		const next = source[index + 1];
+		if (ch === "/" && next === "/") {
+			index += 2;
+			while (index < source.length && source[index] !== "\n") index += 1;
+			result += " ";
+			continue;
+		}
+		if (ch === "/" && next === "*") {
+			index += 2;
+			while (index < source.length && !(source[index] === "*" && source[index + 1] === "/")) index += 1;
+			index = Math.min(source.length, index + 2);
+			result += " ";
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			const quote = ch;
+			index += 1;
+			while (index < source.length && source[index] !== quote && source[index] !== "\n") {
+				index += source[index] === "\\" ? 2 : 1;
+			}
+			index = Math.min(source.length, index + 1);
+			result += " ";
+			continue;
+		}
+		if (ch === "`") {
+			index += 1;
+			while (index < source.length) {
+				if (source[index] === "\\") { index += 2; continue; }
+				if (source[index] === "$" && source[index + 1] === "{") {
+					templateBraces.push(1);
+					index += 2;
+					result += " ";
+					break;
+				}
+				if (source[index] === "`") { index += 1; result += " "; break; }
+				index += 1;
+			}
+			continue;
+		}
+		if (templateBraces.length > 0) {
+			if (ch === "{") templateBraces[templateBraces.length - 1] += 1;
+			else if (ch === "}") {
+				templateBraces[templateBraces.length - 1] -= 1;
+				if (templateBraces[templateBraces.length - 1] === 0) {
+					templateBraces.pop();
+					index += 1;
+					while (index < source.length) {
+						if (source[index] === "\\") { index += 2; continue; }
+						if (source[index] === "$" && source[index + 1] === "{") {
+							templateBraces.push(1);
+							index += 2;
+							result += " ";
+							break;
+						}
+						if (source[index] === "`") { index += 1; result += " "; break; }
+						index += 1;
+					}
+					continue;
+				}
+			}
+		}
+		result += ch;
+		index += 1;
+	}
+	return result;
+}
+
 export function getBrowserTestSources(sourceFileNames: readonly string[]): string[] {
-	// 与现有浏览器用例的显式跳过条件一致，不依赖文件命名或本地设计资料。
+	// 与现有浏览器用例的显式跳过条件一致，忽略注释和字符串字面量，不依赖文件命名或本地设计资料。
 	return sourceFileNames.filter(file => file.endsWith(".test.ts")
-		&& /skip:\s*!process\.env\.KNOMO_LAYOUT_PLAYWRIGHT/u.test(fs.readFileSync(path.join(TESTS_DIR, file), "utf8")));
+		&& /skip:\s*!process\.env\.KNOMO_LAYOUT_PLAYWRIGHT/u.test(
+			stripCommentsAndStrings(fs.readFileSync(path.join(TESTS_DIR, file), "utf8")),
+		));
 }
 
 export function getTestRuns(sourceFileNames: readonly string[], args: readonly string[]) {

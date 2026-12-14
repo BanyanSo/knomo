@@ -23,7 +23,7 @@ let nextContentId = 0;
 
 export class MemoCardFolding {
 	private root?: HTMLElement;
-	private win?: Window & typeof globalThis;
+	private win?: NonNullable<Document["defaultView"]>;
 	private resize?: ResizeObserver;
 	private mutations?: MutationObserver;
 	private frame?: number;
@@ -330,7 +330,7 @@ export class MemoCardFolding {
 		const reflow = point && cards.includes(point.card) && this.sizeChanged(point.card)
 			&& point.card.content.contains(point.node) && !this.hasPendingScrollRestore();
 		this.captureReading();
-		const held = new Map<HTMLElement, string>();
+		const held = new Map<HTMLElement, { hadHold: boolean; value: string }>();
 		try {
 			const measurable = cards.filter(card => {
 				if (!card.ready || this.cards.get(card.content) !== card || !root.contains(card.content)
@@ -350,8 +350,12 @@ export class MemoCardFolding {
 				return body && this.expanded.has(card.key) ? [{ body, height: body.getBoundingClientRect().height }] : [];
 			});
 			for (const { body, height } of heights) {
-				held.set(body, body.style.minHeight);
-				body.style.minHeight = `${height}px`;
+				held.set(body, {
+					hadHold: body.hasAttribute("data-knomo-fold-hold"),
+					value: body.style.getPropertyValue("--knomo-fold-hold-height"),
+				});
+				body.setAttribute("data-knomo-fold-hold", "");
+				body.setCssProps({ "--knomo-fold-hold-height": `${height}px` });
 			}
 			for (const card of measurable) {
 				card.button?.remove();
@@ -424,7 +428,11 @@ export class MemoCardFolding {
 			}
 			for (const { card } of plans) this.recordSize(card);
 		} finally {
-			for (const [body, minHeight] of held) body.style.minHeight = minHeight;
+			for (const [body, previous] of held) {
+				if (previous.value) body.setCssProps({ "--knomo-fold-hold-height": previous.value });
+				else body.style.removeProperty("--knomo-fold-hold-height");
+				if (!previous.hadHold) body.removeAttribute("data-knomo-fold-hold");
+			}
 			this.mutations?.takeRecords();
 			// 只对仍在原卡中的同一文字节点接续；这一帧不再按卡片顶部重复补偿。
 			if (reflow && point && this.readingText === point && point.offset <= point.node.length) {

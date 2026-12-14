@@ -119,6 +119,8 @@ test("phone header attenuates background relative to an uncoated control while p
 	const extraHost = process.env.KNOMO_LAYOUT_HOST_CSS ? readFileSync(process.env.KNOMO_LAYOUT_HOST_CSS, "utf8") : "";
 	try {
 		const page = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 });
+		const cdp = await page.context().newCDPSession(page);
+		await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-transparency", value: "no-preference" }] });
 		for (const theme of ["theme-light", "theme-dark"]) for (const mode of ["", "is-floating-nav", "auto-full-screen"]) {
 			await page.setContent(`<style>${extraHost}${hostFixture}${css}
 			 .fixture-card:first-child { height:300px; }

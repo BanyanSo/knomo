@@ -11,7 +11,14 @@ test("只读卡片及其正文占位保留可见预览并移除折叠操作、ID
 		+ '<p><input data-knomo-memo-id="old" data-knomo-task-index="2" data-knomo-source-revision="old" type="checkbox"> Task</p>'
 		+ '<p data-knomo-fold-excerpt>Preview</p><p data-knomo-fold-hidden>Memo continues</p></div>'
 		+ '<button data-knomo-fold-control aria-controls="knomo-fold-content-1">Read</button></article>');
+	Object.assign(dom.window.HTMLElement.prototype, {
+		setCssProps(this: HTMLElement, props: Record<string, string>) {
+			for (const [key, value] of Object.entries(props)) this.style.setProperty(key, value);
+		},
+	});
 	const doc = dom.window.document, old = doc.querySelector("article")!;
+	Object.assign(old.querySelector(".knomo-card-content")!, { getBoundingClientRect: () => ({ top: 12, bottom: 162 }) });
+	Object.assign(old.querySelector("[data-knomo-fold-control]")!, { getBoundingClientRect: () => ({ bottom: 196 }) });
 	const memo = { id: "old", contentSnapshot: "Memo continues", dailyRef: { path: "Daily.md" } } as MemoViewItem;
 	const readonly = makeReadonlyMemoCard(old);
 	const seed = createMemoRenderPlaceholders([{ memo, card: readonly }]);
@@ -22,11 +29,16 @@ test("只读卡片及其正文占位保留可见预览并移除折叠操作、ID
 		assert.equal(snapshot.textContent, " TaskPreview");
 		assert.equal(snapshot.querySelector("[data-knomo-fold-hidden], [data-knomo-fold-continuation], [data-knomo-fold-control], [id], [data-knomo-memo-id], [data-knomo-task-index], [data-knomo-source-revision]"), null);
 		assert.equal(snapshot.querySelector("input")!.disabled, true);
+		const staticPreview = snapshot.querySelector<HTMLElement>(".knomo-fold-static");
+		assert.ok(staticPreview);
+		assert.equal(staticPreview.style.getPropertyValue("--knomo-fold-static-height"), "184px");
 	}
 	assert.equal(readonly.id, "");
 	assert.equal(readonly.hasAttribute("inert"), true);
 	assert.equal(fresh.querySelector("[data-knomo-render-placeholder]")?.hasAttribute("inert"), true);
 	assert.ok(old.querySelector("[data-knomo-fold-control]"));
+	const css = readFileSync("styles.css", "utf8");
+	assert.match(css, /\.knomo-plugin \.knomo-fold-static \{[^}]*box-sizing:\s*border-box;[^}]*min-height:\s*var\(--knomo-fold-static-height,\s*auto\);/u);
 	dom.window.close();
 });
 

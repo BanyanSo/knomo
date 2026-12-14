@@ -1,3 +1,7 @@
+export const MOBILE_COMPOSER_HEIGHT_VAR = "--knomo-mobile-composer-height";
+export const MOBILE_COMPOSER_TRANSLATE_VAR = "--knomo-mobile-composer-translate";
+export const MOBILE_COMPOSER_CLIP_PATH_VAR = "--knomo-mobile-composer-clip-path";
+
 // 只裁剪外壳。键盘移动时，起点和补底使用同一套窗口坐标。
 export class MobileComposerMotion {
 	private origin?: { button: HTMLElement; x: number; y: number; size: number; width: number; height: number };
@@ -104,7 +108,7 @@ export class MobileComposerMotion {
 		const rect = this.content.getBoundingClientRect();
 		if (rect.top > y || rect.bottom < y + size) return;
 		const start = win.getComputedStyle(this.content).clipPath;
-		this.content.style.removeProperty("clip-path");
+		this.content.style.removeProperty(MOBILE_COMPOSER_CLIP_PATH_VAR);
 		this.layer.classList.add("is-returning");
 		const clipPath = "inset(" + [y - rect.top, rect.right - x - size, rect.bottom - y - size, x - rect.left]
 			.map(value => value + "px").join(" ") + " round " + size / 2 + "px)";
@@ -114,7 +118,10 @@ export class MobileComposerMotion {
 		], { duration: 210, easing: "cubic-bezier(.32,.06,.22,1)", fill: "both" });
 		const watch = () => {
 			if (!active() || !this.reliableTarget()) {
-				this.content.style.clipPath = win.getComputedStyle(this.content).clipPath;
+				const currentClipPath = win.getComputedStyle(this.content).clipPath;
+				if (currentClipPath && currentClipPath !== "none") {
+					this.content.setCssProps({ [MOBILE_COMPOSER_CLIP_PATH_VAR]: currentClipPath });
+				}
 				this.cancelReturn();
 			} else if (this.returning?.playState === "running") this.watchFrame = win.requestAnimationFrame(watch);
 		};
@@ -129,7 +136,7 @@ export class MobileComposerMotion {
 	}
 
 	freeze(): void {
-		this.content.style.height = this.content.offsetHeight + "px";
+		this.content.setCssProps({ [MOBILE_COMPOSER_HEIGHT_VAR]: this.content.offsetHeight + "px" });
 		this.layer.classList.add("is-replacing-draft");
 	}
 
@@ -138,12 +145,12 @@ export class MobileComposerMotion {
 		this.reversing?.cancel();
 		const clipPath = this.returning && win.getComputedStyle(this.content).clipPath;
 		this.cancelReturn();
-		this.content.style.removeProperty("clip-path");
+		this.content.style.removeProperty(MOBILE_COMPOSER_CLIP_PATH_VAR);
 		if (clipPath && this.layer.classList.contains("is-active") && !this.layer.classList.contains("is-reduced-motion")) {
 			this.reversing = this.content.animate([{ clipPath }, { clipPath: "inset(0px round 22px 22px 0px 0px)" }], { duration: 170, easing: "ease-out" });
 		}
-		this.content.style.removeProperty("height");
-		this.content.style.removeProperty("translate");
+		this.content.style.removeProperty(MOBILE_COMPOSER_HEIGHT_VAR);
+		this.content.style.removeProperty(MOBILE_COMPOSER_TRANSLATE_VAR);
 		this.layer.classList.remove("is-replacing-draft");
 		this.finishEntry();
 	}

@@ -1,5 +1,10 @@
 import { bindHeightDrag, type HeightMode } from "./MobileComposerDrag";
+import { MOBILE_COMPOSER_CLIP_PATH_VAR, MOBILE_COMPOSER_TRANSLATE_VAR } from "./MobileComposerMotion";
 import type { MobileComposerControllerOptions } from "./MobileComposerController";
+
+const MOBILE_COMPOSER_SCROLL_HEIGHT_VAR = "--knomo-mobile-composer-scroll-height";
+const MOBILE_COMPOSER_REFERENCE_LINES_VAR = "--knomo-reference-lines";
+const MOBILE_COMPOSER_FEEDBACK_HEIGHT_VAR = "--knomo-feedback-height";
 
 type HeightOptions = Pick<MobileComposerControllerOptions,
 	"heightLabels" | "renderHeightIcon" | "closeComposerKeepingDraft" | "captureFocusContext" |
@@ -76,29 +81,30 @@ export class MobileComposerHeight {
 					this.options.onGeometryChange?.();
 				}
 				if (mode === "expanded" || dy < 0) {
-					scroll.style.height = Math.min(this.max, Math.max(regular, startHeight - dy)) + "px";
-					this.content.style.removeProperty("translate");
-					if (narrow) this.content.style.removeProperty("clip-path");
+					scroll.setCssProps({ [MOBILE_COMPOSER_SCROLL_HEIGHT_VAR]: Math.min(this.max, Math.max(regular, startHeight - dy)) + "px" });
+					this.content.style.removeProperty(MOBILE_COMPOSER_TRANSLATE_VAR);
+					if (narrow) this.content.style.removeProperty(MOBILE_COMPOSER_CLIP_PATH_VAR);
 				} else if (canClose) {
-					scroll.style.height = startHeight + "px";
-					this.content.style.translate = "0 " + Math.min(dy, panelHeight) + "px";
-					if (narrow) this.content.style.clipPath = "inset(0 " + Math.min(18, dy / 6) + "px 0 " + Math.min(52, dy / 2) + "px round 22px)";
+					scroll.setCssProps({ [MOBILE_COMPOSER_SCROLL_HEIGHT_VAR]: startHeight + "px" });
+					const props: Record<string, string> = { [MOBILE_COMPOSER_TRANSLATE_VAR]: "0 " + Math.min(dy, panelHeight) + "px" };
+					if (narrow) props[MOBILE_COMPOSER_CLIP_PATH_VAR] = "inset(0 " + Math.min(18, dy / 6) + "px 0 " + Math.min(52, dy / 2) + "px round 22px)";
+					this.content.setCssProps(props);
 				}
 			},
 			end: (result: "tap" | "cancel" | "restore" | "expand" | "close", speed: number) => {
 				const wasDragging = this.draftScroll !== undefined;
-				const offset = this.content.style.translate;
-				const clipPath = this.content.style.clipPath;
-				if (result !== "close") this.content.style.removeProperty("clip-path");
+				const offset = this.content.style.getPropertyValue(MOBILE_COMPOSER_TRANSLATE_VAR).trim();
+				const clipPath = this.content.style.getPropertyValue(MOBILE_COMPOSER_CLIP_PATH_VAR).trim();
+				if (result !== "close" || !canClose) this.content.style.removeProperty(MOBILE_COMPOSER_CLIP_PATH_VAR);
 				const previous = scroll.offsetHeight;
 				this.content.classList.remove("is-height-dragging");
 				this.draftScroll = undefined;
-				this.content.style.removeProperty("translate");
+				this.content.style.removeProperty(MOBILE_COMPOSER_TRANSLATE_VAR);
 				if (result === "expand" || result === "restore" || result === "tap") this.switchHeight();
 				else this.apply();
 				if (wasDragging) scroll.scrollTop = startTop;
 				if (result === "close" && canClose) {
-					this.content.style.translate = offset;
+					if (offset) this.content.setCssProps({ [MOBILE_COMPOSER_TRANSLATE_VAR]: offset });
 					this.options.closeComposerKeepingDraft();
 				} else if (wasDragging && !this.content.closest(".is-reduced-motion")) {
 					const timing = { duration: Math.max(120, 210 - Math.abs(speed) / 16), easing: "cubic-bezier(.2,.72,.24,1)" };
@@ -124,7 +130,8 @@ export class MobileComposerHeight {
 
 	private apply(): void {
 		if (!this.scroll) return;
-		this.scroll.style.height = this.expanded ? this.max + "px" : "";
+		if (this.expanded) this.scroll.setCssProps({ [MOBILE_COMPOSER_SCROLL_HEIGHT_VAR]: this.max + "px" });
+		else this.scroll.style.removeProperty(MOBILE_COMPOSER_SCROLL_HEIGHT_VAR);
 		this.options.onGeometryChange?.();
 	}
 
@@ -174,8 +181,8 @@ export class MobileComposerHeight {
 		const images = composer.querySelector<HTMLElement>(".knomo-image-status");
 		const remaining = () => height - box(composer) - box(area) - occupied(bar) - occupied(ref) - occupied(status) - occupied(images);
 		this.content.classList.remove("is-compact-panel", "is-minimal-panel");
-		this.content.style.removeProperty("--knomo-reference-lines");
-		this.content.style.removeProperty("--knomo-feedback-height");
+		this.content.style.removeProperty(MOBILE_COMPOSER_REFERENCE_LINES_VAR);
+		this.content.style.removeProperty(MOBILE_COMPOSER_FEEDBACK_HEIGHT_VAR);
 		let max = remaining();
 		if (max < 150) {
 			this.content.classList.add("is-compact-panel");
@@ -184,7 +191,7 @@ export class MobileComposerHeight {
 				const text = ref.querySelector<HTMLElement>(".knomo-reference-content");
 				const row = text && px(text, "lineHeight") || 20;
 				const lines = Math.max(1, Math.floor((text?.offsetHeight ?? 0) / row - (150 - max) / row));
-				this.content.style.setProperty("--knomo-reference-lines", String(lines));
+				this.content.setCssProps({ [MOBILE_COMPOSER_REFERENCE_LINES_VAR]: String(lines) });
 				max = remaining();
 			}
 			if (max < line) {
@@ -193,7 +200,7 @@ export class MobileComposerHeight {
 				const count = Number(!!status?.offsetHeight) + Number(!!images?.offsetHeight);
 				if (max < line && count) {
 					const budget = (max + occupied(status) + occupied(images) - line) / count;
-					this.content.style.setProperty("--knomo-feedback-height", Math.max(24, Math.floor(budget) - 4) + "px");
+					this.content.setCssProps({ [MOBILE_COMPOSER_FEEDBACK_HEIGHT_VAR]: Math.max(24, Math.floor(budget) - 4) + "px" });
 					max = remaining();
 				}
 			}
@@ -211,9 +218,13 @@ export class MobileComposerHeight {
 	reset(): void {
 		this.interrupt();
 		this.settling?.cancel();
-		this.content.style.removeProperty("translate");
+		this.content.style.removeProperty(MOBILE_COMPOSER_TRANSLATE_VAR);
+		this.content.style.removeProperty(MOBILE_COMPOSER_CLIP_PATH_VAR);
+		this.content.style.removeProperty(MOBILE_COMPOSER_REFERENCE_LINES_VAR);
+		this.content.style.removeProperty(MOBILE_COMPOSER_FEEDBACK_HEIGHT_VAR);
+		this.content.classList.remove("is-compact-panel", "is-minimal-panel");
 		this.observer?.disconnect();
 		this.expanded = false;
-		if (this.scroll) this.scroll.style.removeProperty("height");
+		if (this.scroll) this.scroll.style.removeProperty(MOBILE_COMPOSER_SCROLL_HEIGHT_VAR);
 	}
 }

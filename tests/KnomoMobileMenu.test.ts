@@ -1350,3 +1350,247 @@ test("mobile reference waits for composition, rejects obsolete results and prese
 		assert.equal(view.quoteReferenceText, "[[B]]");
 	} finally { real.controller.dispose(); h.close(); }
 });
+
+test("switching views interrupts pending mobile reference without silent stale submission and allows recovery", async t => {
+	for (const previous of [null, "[[A]]"] as const) {
+		for (const lateOutcome of ["resolve", "reject"] as const) {
+			await t.test(`initial=${previous ?? "none"} lateB=${lateOutcome}`, async () => {
+				const h = await createHarness();
+				const real = await useRealComposerActions(h);
+				const { KnomoView } = await import("../src/ui/KnomoView");
+				const { ComposerSaveShortcutController } = await import("../src/ui/ComposerSaveShortcutController");
+				const proto = KnomoView.prototype as unknown as {
+					saveInput(): Promise<void>;
+					handleActiveLeafChange(): void;
+					handleComposerSaveShortcut(event: KeyboardEvent): boolean;
+					updateStatus(message: string, isError: boolean): void;
+					syncComposerMode(): void;
+					closeMobileComposerKeepingDraft(): void;
+					clearReference(): void;
+				};
+				const creates: string[] = [];
+				let activeView: unknown = h.view;
+				let resolveB!: (result: { text: string }) => void;
+				let rejectB!: (error: Error) => void;
+				let resolveC!: (result: { text: string }) => void;
+				let requestIndex = 0;
+				const statusEl = h.f.win.document.createElement("div");
+				Object.assign(statusEl, {
+					setText(this: HTMLElement, text: string) { this.textContent = text; },
+					toggleClass(this: HTMLElement, cls: string, active: boolean) { this.classList.toggle(cls, active); },
+				});
+				const previewEl = h.f.view.composerEl.querySelector<HTMLElement>(".knomo-reference-preview") ?? h.f.win.document.createElement("div");
+				const view = Object.assign(h.view, {
+					saveInput: proto.saveInput,
+					handleActiveLeafChange: proto.handleActiveLeafChange,
+					handleComposerSaveShortcut: proto.handleComposerSaveShortcut,
+					updateStatus: proto.updateStatus,
+					syncComposerMode: proto.syncComposerMode,
+					closeMobileComposerKeepingDraft: proto.closeMobileComposerKeepingDraft,
+					clearReference: proto.clearReference,
+					composerSaveShortcutController: new ComposerSaveShortcutController(),
+					statusEl,
+					referencePreviewEl: previewEl,
+					scheduleLocalDraft: () => undefined,
+					setTooltipIfDesktopOnly: () => undefined,
+					updateMobileComposerMeasurements: () => undefined,
+					composerImages: undefined,
+					quoteReferenceText: previous,
+					quoteMarkdownText: previous ? "> A" : null,
+					getDailyNotesStatus: () => ({ enabled: true }),
+					containerEl: { doc: h.f.win.document, isShown: () => activeView === h.view },
+					recoverMobileViewFocus: () => undefined,
+					syncPresentationVisibility: () => undefined,
+					isPresentationHidden: () => activeView !== h.view,
+					handleLocalDateChange: () => undefined,
+					getPublishedLibraryIndexes: () => ({}),
+					clearLoadingIndicators: () => undefined,
+					mobileSearchController: { isOpen: false, suspendLoadingFeedback: () => undefined, renderResults: () => undefined },
+					syncTagIndexInteraction: () => undefined,
+					memoCommandService: {
+						createReferenceText: () => {
+							requestIndex += 1;
+							if (requestIndex === 1) return new Promise<{ text: string }>((resolve, reject) => { resolveB = resolve; rejectB = reject; });
+							return new Promise<{ text: string }>(resolve => { resolveC = resolve; });
+						},
+						startCreate(content: string) {
+							creates.push(content);
+							let finishCommit!: () => void;
+							const dailyCommitted = new Promise<void>(resolve => { finishCommit = resolve; });
+							queueMicrotask(() => finishCommit());
+							return { dailyCommitted, settled: dailyCommitted };
+						},
+					},
+					queueComposerSaveFinish: () => undefined,
+					closeTimeBuoyPicker: () => undefined,
+				}) as unknown as typeof h.view & {
+					saveInput(): Promise<void>;
+					handleActiveLeafChange(): void;
+					handleComposerSaveShortcut(event: KeyboardEvent): boolean;
+					closeMobileComposerKeepingDraft(): void;
+					clearReference(): void;
+					quoteReferenceText: string | null;
+					quoteMarkdownText: string | null;
+				};
+				view.app.workspace = { getActiveViewOfType: () => activeView };
+				try {
+					const pendingB = view.handleMemoAction("reference", h.originalMemo);
+					await Promise.resolve();
+					const editor = h.f.view.inputEl.composer.view;
+					editor.dispatch({ changes: { from: 0, insert: "draft body" }, selection: { anchor: 5, head: 2 } });
+					const expectedDraft = h.f.view.inputEl.value;
+					assert.equal(h.f.view.sendButtonEl.disabled, true);
+					assert.equal(h.f.view.sendButtonEl.getAttribute("aria-busy"), "true");
+
+					// B 返回前切换到其他视图（含二次切换），再切回原视图。
+					activeView = null;
+					view.handleActiveLeafChange();
+					view.handleActiveLeafChange();
+					activeView = view;
+					view.handleActiveLeafChange();
+
+					// 正文和选区保持，明确提示状态，按钮和快捷键都不得带着旧引用或漏掉 B 静默提交。
+					assert.equal(h.f.view.inputEl.value, expectedDraft);
+					assert.deepEqual([editor.state.selection.main.anchor, editor.state.selection.main.head], [5, 2]);
+					assert.equal(view.quoteReferenceText, previous);
+					assert.ok((statusEl.textContent ?? "").length > 0, "切换视图中断引用后应给出明确提示");
+					assert.equal(statusEl.classList.contains("is-error"), true);
+					assert.equal(h.f.view.sendButtonEl.disabled, true);
+					assert.equal(h.f.view.sendButtonEl.getAttribute("aria-busy"), "false");
+
+					await view.saveInput();
+					h.f.view.inputEl.focus();
+					view.handleComposerSaveShortcut(new h.f.win.KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, cancelable: true }));
+					await Promise.resolve();
+					assert.deepEqual(creates, [], "切换视图后点击发送或快捷键发送均不得静默提交");
+
+					// 模拟 B 迟到返回或迟到失败：不得覆盖当前状态或放开提交。
+					if (lateOutcome === "resolve") resolveB({ text: "[[B]]" });
+					else rejectB(new Error("late B failure"));
+					await pendingB;
+					assert.equal(view.quoteReferenceText, previous);
+					assert.equal(h.f.view.sendButtonEl.disabled, true);
+					assert.ok((statusEl.textContent ?? "").length > 0);
+					await view.saveInput();
+					assert.deepEqual(creates, []);
+
+					// 重新选择 C 后恢复，重复触发发送也仅提交一次且与预览一致。
+					const pendingC = view.handleMemoAction("reference", { ...h.originalMemo, contentSnapshot: "memo C" });
+					await Promise.resolve();
+					resolveC({ text: "[[C]]" });
+					await pendingC;
+					assert.equal(view.quoteReferenceText, "[[C]]");
+					assert.equal(statusEl.textContent, "");
+					assert.equal(h.f.view.sendButtonEl.disabled, false);
+					assert.match(previewEl.textContent ?? "", /memo C/);
+
+					await Promise.all([view.saveInput(), view.saveInput()]);
+					assert.equal(creates.length, 1);
+					assert.match(creates[0], /\[\[C\]\]/);
+					assert.doesNotMatch(creates[0], /\[\[A\]\]|\[\[B\]\]/);
+				} finally { real.controller.dispose(); h.close(); }
+			});
+		}
+	}
+});
+
+test("explicit cancel and close-reopen release interrupted mobile reference cleanly", async () => {
+	for (const recovery of ["clear-reference", "close-reopen", "action-cancel"] as const) {
+		const h = await createHarness();
+		const real = await useRealComposerActions(h);
+		const { KnomoView } = await import("../src/ui/KnomoView");
+		const proto = KnomoView.prototype as unknown as {
+			saveInput(): Promise<void>;
+			handleActiveLeafChange(): void;
+			updateStatus(message: string, isError: boolean): void;
+			syncComposerMode(): void;
+			closeMobileComposerKeepingDraft(): void;
+			clearReference(): void;
+		};
+		const creates: string[] = [];
+		let activeView: unknown = h.view;
+		let resolveB!: (result: { text: string }) => void;
+		const statusEl = h.f.win.document.createElement("div");
+		Object.assign(statusEl, {
+			setText(this: HTMLElement, text: string) { this.textContent = text; },
+			toggleClass(this: HTMLElement, cls: string, active: boolean) { this.classList.toggle(cls, active); },
+		});
+		const previewEl = h.f.view.composerEl.querySelector<HTMLElement>(".knomo-reference-preview") ?? h.f.win.document.createElement("div");
+		const view = Object.assign(h.view, {
+			saveInput: proto.saveInput,
+			handleActiveLeafChange: proto.handleActiveLeafChange,
+			updateStatus: proto.updateStatus,
+			syncComposerMode: proto.syncComposerMode,
+			closeMobileComposerKeepingDraft: proto.closeMobileComposerKeepingDraft,
+			clearReference: proto.clearReference,
+			statusEl,
+			referencePreviewEl: previewEl,
+			scheduleLocalDraft: () => undefined,
+			setTooltipIfDesktopOnly: () => undefined,
+			updateMobileComposerMeasurements: () => undefined,
+			composerImages: undefined,
+			quoteReferenceText: "[[A]]",
+			quoteMarkdownText: "> A",
+			getDailyNotesStatus: () => ({ enabled: true }),
+			containerEl: { doc: h.f.win.document, isShown: () => activeView === h.view },
+			recoverMobileViewFocus: () => undefined,
+			syncPresentationVisibility: () => undefined,
+			isPresentationHidden: () => activeView !== h.view,
+			handleLocalDateChange: () => undefined,
+			getPublishedLibraryIndexes: () => ({}),
+			clearLoadingIndicators: () => undefined,
+			mobileSearchController: { isOpen: false, suspendLoadingFeedback: () => undefined, renderResults: () => undefined },
+			syncTagIndexInteraction: () => undefined,
+			memoCommandService: {
+				createReferenceText: () => new Promise<{ text: string }>(resolve => { resolveB = resolve; }),
+				startCreate(content: string) {
+					creates.push(content);
+					return { dailyCommitted: Promise.resolve(), settled: Promise.resolve() };
+				},
+			},
+			queueComposerSaveFinish: () => undefined,
+			closeTimeBuoyPicker: () => undefined,
+		}) as unknown as typeof h.view & {
+			saveInput(): Promise<void>;
+			handleActiveLeafChange(): void;
+			closeMobileComposerKeepingDraft(): void;
+			clearReference(): void;
+			quoteReferenceText: string | null;
+		};
+		view.app.workspace = { getActiveViewOfType: () => activeView };
+		try {
+			const pendingB = view.handleMemoAction("reference", h.originalMemo);
+			await Promise.resolve();
+			h.f.view.inputEl.composer.view.dispatch({ changes: { from: 0, insert: "draft " } });
+			activeView = null;
+			view.handleActiveLeafChange();
+			activeView = view;
+			view.handleActiveLeafChange();
+			assert.equal(h.f.view.sendButtonEl.disabled, true);
+
+			if (recovery === "clear-reference") {
+				view.clearReference();
+				assert.equal(view.quoteReferenceText, null);
+			} else if (recovery === "close-reopen") {
+				view.closeMobileComposerKeepingDraft();
+				real.open();
+				assert.equal(view.quoteReferenceText, "[[A]]");
+			} else {
+				h.f.view.inputEl.dispatchEvent(new h.f.win.Event("composer-action-cancel"));
+				assert.equal(view.quoteReferenceText, "[[A]]");
+			}
+			assert.equal(statusEl.textContent, "");
+			assert.equal(h.f.view.sendButtonEl.disabled, false);
+
+			resolveB({ text: "[[late-B]]" });
+			await pendingB;
+			await view.saveInput();
+			assert.equal(creates.length, 1);
+			if (recovery === "clear-reference") assert.doesNotMatch(creates[0], /\[\[A\]\]|\[\[late-B\]\]/);
+			else {
+				assert.match(creates[0], /\[\[A\]\]/);
+				assert.doesNotMatch(creates[0], /\[\[late-B\]\]/);
+			}
+		} finally { real.controller.dispose(); h.close(); }
+	}
+});

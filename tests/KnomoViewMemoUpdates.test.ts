@@ -2925,6 +2925,11 @@ test("拾星重读期间保留卡片节点，取消当前卡片后接续相邻�
 test("revoking a folded beacon freezes its height while mobile rendering is deferred", async t => {
 	const h = await fixture({ immediate: true });
 	const dom = new JSDOM('<main><article data-beacon-top><div class="knomo-card-content"><p data-knomo-fold-excerpt>Preview</p><p data-knomo-fold-hidden>Long tail</p></div><button data-knomo-fold-control></button></article></main>');
+	Object.assign(dom.window.HTMLElement.prototype, {
+		setCssProps(this: HTMLElement, props: Record<string, string>) {
+			for (const [key, value] of Object.entries(props)) this.style.setProperty(key, value);
+		},
+	});
 	t.after(() => dom.window.close());
 	const root = dom.window.document.querySelector("main")!, card = root.querySelector("article")!;
 	Object.assign(card, { getAttr: () => "key", setAttr: card.setAttribute.bind(card) });
@@ -2938,7 +2943,9 @@ test("revoking a folded beacon freezes its height while mobile rendering is defe
 	}) as unknown as { handleBeaconChanged(): void };
 	view.handleBeaconChanged();
 	assert.ok(root.querySelector("[data-beacon-placeholder][inert][aria-hidden=true]"));
-	assert.equal(root.querySelector<HTMLElement>(".knomo-card-content")!.style.minHeight, "210px");
+	const content = root.querySelector<HTMLElement>(".knomo-card-content")!;
+	assert.equal(content.classList.contains("knomo-fold-static"), true);
+	assert.equal(content.style.getPropertyValue("--knomo-fold-static-height"), "210px");
 	assert.equal(root.textContent, "Preview");
 	assert.equal(root.querySelector("button"), null);
 });
@@ -2946,6 +2953,11 @@ test("revoking a folded beacon freezes its height while mobile rendering is defe
 test("displayed fold scope survives waiting and releases revoked beacons", async t => {
 	const h = await fixture({ immediate: true });
 	const dom = new JSDOM('<main><article data-beacon-top><div class="knomo-card-content"></div></article></main>', { pretendToBeVisual: true });
+	Object.assign(dom.window.HTMLElement.prototype, {
+		setCssProps(this: HTMLElement, props: Record<string, string>) {
+			for (const [key, value] of Object.entries(props)) this.style.setProperty(key, value);
+		},
+	});
 	const { MemoCardFolding } = await import("../src/ui/MemoCardFolding");
 	const { getMemoRenderKey } = await import("../src/ui/MemoRenderRevision");
 	const root = dom.window.document.querySelector("main")!, card = root.querySelector("article")!, body = card.firstElementChild as HTMLElement;

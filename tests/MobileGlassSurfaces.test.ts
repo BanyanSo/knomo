@@ -242,6 +242,8 @@ test("desktop and mobile candidate frames, row styles and measurement insets fol
 	});
 	try {
 		const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+		const cdp = await page.context().newCDPSession(page);
+		await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-transparency", value: "no-preference" }] });
 		for (const mobile of [false, true]) for (const theme of ["theme-light", "theme-dark"]) for (const padding of [0, 6]) for (const border of [1, 2]) {
 			await page.setContent(`<style>${hostFixture}${readFileSync("styles.css", "utf8")}</style><body class="${mobile ? "is-mobile is-phone" : ""} ${theme}" style="--fixture-suggest-padding:${padding}px;--fixture-suggest-radius:16px;--border-width:${border}px">${markup(false, mobile)}</body>`);
 			await page.addScriptTag({ content: bundle.outputFiles[0].text });

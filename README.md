@@ -2,6 +2,8 @@
 
 English | [简体中文](./README.zh-CN.md)
 
+[What's new in 1.17.0](./release-notes/1.17.0.md)
+
 > A local-first Memos entry for Obsidian: quick capture, Daily Note context, monthly Markdown collection, card review, and mobile-friendly input.
 
 Knomo is a memo-first capture plugin for Obsidian. It helps you write down fragmented thoughts quickly while keeping the content inside your own Vault, in regular Markdown files that remain readable and editable outside the plugin.
@@ -106,7 +108,7 @@ Good for:
 
 ### Quick commands
 
-Search for Knomo in Obsidian's command palette to run **New memo**, **Random revisit**, **Shuffle day**, **Time buoy**, **Record statistics**, or **On this day**. You can assign your own shortcuts in Obsidian's **Hotkeys** settings.
+Search for Knomo in Obsidian's command palette to run **New memo**, **Random revisit**, **Shuffle day**, **Time buoy**, **Record statistics**, **On this day**, **Favorites**, or **Things**. You can assign your own shortcuts in Obsidian's **Hotkeys** settings.
 
 Commands reuse an open Knomo view or open one when needed. **New memo** keeps the current draft; **Time buoy** requires the feature to be enabled in Knomo settings.
 
@@ -187,6 +189,8 @@ Knomo displays memos as cards so you can scan recent entries and jump straight t
 
 The default **All notes** view can show recent memos while older history is still being indexed. As you scroll, Knomo shows when older memos are still being prepared. Refreshing the same view or returning from mobile search keeps loaded pages and your reading position more reliably.
 
+**Automatically fold long cards** is off by default. You can set it separately on each device under Knomo’s **Display preferences**. For example, keep full cards on your computer and turn on folding on your phone to scan about six lines per long memo. Select **Read full memo** to expand a card and **Collapse** to fold it again. Text searches and **Things** show full memos.
+
 Cards are useful for:
 
 - quickly browsing recent memos;
@@ -242,6 +246,8 @@ Knomo uses a rebuildable local Catalog for historical queries, filters, and stat
 ### Tags, links, and backlinks-friendly Markdown
 
 Knomo recognizes tags and links written inside memos.
+
+When you type a tag in the Composer, exact matches appear first, followed by tags that start with what you typed and then other matching tags.
 
 ```md
 - 16:20:00 Improve the mobile composer spacing #knomo #interaction
@@ -412,19 +418,9 @@ Resizing the pane preserves your draft, search state, and sidebar width and coll
 
 ### Mobile input experience
 
-Knomo has dedicated mobile interaction improvements:
+Tap the quick-create button to open the Composer above the keyboard. For longer drafts, tap the height control or drag the top handle up to expand the panel. Drag down from the expanded panel to return to its regular height. Tap outside the panel or drag down from its regular height to close it and keep your draft.
 
-- touch-friendly quick create entry;
-- bottom composer designed for phone input;
-- better coordination with the system keyboard;
-- long-content height and scrolling control;
-- larger touch targets;
-- mobile search page;
-- mobile sidebar drawer;
-- mobile-friendly image preview;
-- adaptation for safe areas and Obsidian mobile navigation bars.
-
-Knomo's mobile goal is not just to open inside Obsidian mobile, but to make quick memo capture feel natural there.
+Tag and internal link suggestions adapt to the space available around the Composer and keyboard. Knomo also provides a mobile search page, a sidebar drawer, and a touch-friendly image preview.
 
 ---
 
@@ -621,7 +617,7 @@ Knomo settings include:
 - new memo insertion position.
 - memo time format.
 - Composer toolbar controls and a Time buoy toggle.
-- display preferences such as **Recent 3-day time flow** and **Reduce glass effects**.
+- display preferences such as **Recent 3-day time flow**, **Automatically fold long cards**, and **Reduce glass effects**.
 - Knomo folder for monthly archives, Trash, and Favorites.
 - monthly memos filename format.
 - date heading format inside monthly files.

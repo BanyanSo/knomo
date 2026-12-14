@@ -145,6 +145,17 @@ test("真实浏览器触摸选择保留光标和输入层，候选仍可原生�
 					const toggle = page.locator(".knomo-height-toggle");
 					const panel = page.locator(".knomo-mobile-composer-content");
 					const before = await panel.boundingBox();
+					const input = await page.locator(".knomo-composer-input-area").boundingBox();
+					assert.ok(input.y - before.y <= 32, JSON.stringify({ before, input }));
+					for (const control of [toggle, page.locator(".knomo-height-handle")]) {
+						const hits = await control.evaluate((button: HTMLElement, inputTop: number) => {
+							const rect = button.getBoundingClientRect();
+							const x = rect.left + rect.width / 2;
+							const hit = (y: number) => button.contains(document.elementFromPoint(x, y));
+							return [rect.height >= 44, rect.bottom <= inputTop, hit(rect.bottom - 43), hit(rect.bottom - 1), hit(inputTop + 2)];
+						}, input.y);
+						assert.deepEqual(hits, [true, true, true, true, false]);
+					}
 					await toggle.tap();
 					await page.waitForTimeout(120);
 					const after = await panel.boundingBox();

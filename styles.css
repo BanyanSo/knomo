@@ -3939,7 +3939,7 @@ body .knomo-mobile-create-fab.knomo-origin-hidden {
 	color: var(--text-on-accent);
 	background: var(--interactive-accent);
 	pointer-events: none;
-	animation: knomo-origin-fade 70ms ease-out both;
+	animation: knomo-origin-fade 140ms ease-in-out both;
 }
 
 @keyframes knomo-origin-fade {
@@ -3951,16 +3951,20 @@ body .knomo-mobile-create-fab.knomo-origin-hidden {
 	transition: none;
 }
 
+.knomo-mobile-composer-layer.has-create-origin {
+	--knomo-origin-duration: 400ms;
+}
+
 .knomo-mobile-composer-layer.has-create-origin.is-revealing .knomo-mobile-composer-content {
 	--knomo-clip-top: calc(100% + var(--knomo-origin-y) - 100vh + var(--knomo-mobile-composer-bottom-offset));
 	--knomo-clip-right: calc(100% - var(--knomo-origin-x) - var(--knomo-origin-size));
 	--knomo-clip-bottom: calc(100vh - var(--knomo-origin-y) - var(--knomo-origin-size));
-	animation: knomo-origin-expand 280ms linear;
+	animation: knomo-origin-expand var(--knomo-origin-duration) linear;
 }
 
 .knomo-mobile-composer-layer.is-revealing .knomo-height-controls,
 .knomo-mobile-composer-layer.is-revealing .knomo-composer {
-	animation: knomo-body-reveal 280ms linear both;
+	animation: knomo-body-reveal var(--knomo-origin-duration, 280ms) linear both;
 }
 
 @keyframes knomo-body-reveal {
@@ -3970,37 +3974,38 @@ body .knomo-mobile-create-fab.knomo-origin-hidden {
 
 @keyframes knomo-origin-expand {
 	from {
+		animation-timing-function: ease-in;
 		clip-path: inset(calc(100% + var(--knomo-origin-y) - 100vh + var(--knomo-mobile-composer-bottom-offset))
 			calc(100% - var(--knomo-origin-x) - var(--knomo-origin-size))
 			calc(100vh - var(--knomo-origin-y) - var(--knomo-origin-size) - var(--knomo-mobile-composer-bottom-offset))
 			var(--knomo-origin-x) round var(--knomo-origin-radius));
 	}
-	12% {
+	20% {
 		clip-path: inset(calc(var(--knomo-clip-top) * 0.84) calc(var(--knomo-clip-right) * 0.84)
 			calc(var(--knomo-clip-bottom) * 0.84 - var(--knomo-mobile-composer-fill-height))
 			calc(var(--knomo-origin-x) * 0.84) round 28px 28px 30px 30px);
 	}
-	30% {
+	40% {
 		clip-path: inset(calc(var(--knomo-clip-top) * 0.45) calc(var(--knomo-clip-right) * 0.45)
 			calc(var(--knomo-clip-bottom) * 0.45 - var(--knomo-mobile-composer-fill-height))
 			calc(var(--knomo-origin-x) * 0.45) round 26px 26px 30px 30px);
 	}
-	48% {
+	58% {
 		clip-path: inset(calc(var(--knomo-clip-top) * 0.19) calc(var(--knomo-clip-right) * 0.19)
 			calc(var(--knomo-clip-bottom) * 0.19 - var(--knomo-mobile-composer-fill-height))
 			calc(var(--knomo-origin-x) * 0.19) round 24px 24px 14px 30px);
 	}
-	65% {
+	75% {
 		clip-path: inset(calc(var(--knomo-clip-top) * 0.07) calc(var(--knomo-clip-right) * 0.07)
 			calc(var(--knomo-clip-bottom) * 0.07 - var(--knomo-mobile-composer-fill-height))
 			calc(var(--knomo-origin-x) * 0.07) round 23px 23px 0 30px);
 	}
-	75% {
+	83% {
 		clip-path: inset(calc(var(--knomo-clip-top) * 0.035) calc(var(--knomo-clip-right) * 0.035)
 			calc(var(--knomo-clip-bottom) * 0.035 - var(--knomo-mobile-composer-fill-height))
 			calc(var(--knomo-origin-x) * 0.035) round 22px 22px 0 30px);
 	}
-	90% {
+	92% {
 		clip-path: inset(calc(var(--knomo-clip-top) * 0.008) calc(var(--knomo-clip-right) * 0.008)
 			calc(var(--knomo-clip-bottom) * 0.008 - var(--knomo-mobile-composer-fill-height))
 			calc(var(--knomo-origin-x) * 0.008) round 22px 22px 0 8px);
@@ -4083,24 +4088,27 @@ body .knomo-mobile-create-fab.knomo-origin-hidden {
 .knomo-mobile-composer-layer .knomo-height-controls {
 	position: absolute;
 	inset: 0 0 auto;
-	height: 44px;
+	height: 28px;
 	z-index: 1;
 }
 
 .knomo-mobile-composer-layer .knomo-height-controls button {
 	position: absolute;
-	top: 0;
+	/* 触控区向面板上方延伸，图标仍在顶部留白中居中，不覆盖正文。 */
+	bottom: 0;
+	box-sizing: border-box;
 	right: 4px;
 	width: 44px;
 	height: 44px;
-	padding: 0;
+	padding: 16px 0 0;
 	display: grid;
 	place-items: center;
 	color: var(--text-muted);
 	background: transparent;
 	border: 0;
 	box-shadow: none;
-	font-size: 22px;
+	font-size: 16px;
+	line-height: 1;
 }
 
 .knomo-mobile-composer-layer .knomo-height-controls .knomo-height-handle {
@@ -4124,10 +4132,10 @@ body .knomo-mobile-create-fab.knomo-origin-hidden {
 	outline-offset: -4px;
 }
 
-.knomo-mobile-composer-layer .knomo-height-controls button svg { width: 18px; height: 18px; }
+.knomo-mobile-composer-layer .knomo-height-controls button svg { width: 16px; height: 16px; }
 .knomo-mobile-composer-layer .knomo-height-controls button:active { color: var(--text-accent); }
 .knomo-mobile-composer-layer .knomo-height-toggle[aria-disabled="true"] { color: var(--text-faint); }
-.knomo-mobile-composer-layer.knomo-plugin.is-layout-mobile .knomo-height-controls + .knomo-composer { padding-top: 44px; }
+.knomo-mobile-composer-layer.knomo-plugin.is-layout-mobile .knomo-height-controls + .knomo-composer { padding-top: 28px; }
 .knomo-mobile-composer-layer.knomo-plugin.is-layout-mobile .is-compact-panel .knomo-composer { padding-bottom: 0; }
 .knomo-mobile-composer-layer .is-compact-panel .knomo-reference-preview { margin-top: 2px; padding-block: 0; flex-shrink: 0; }
 .knomo-mobile-composer-layer .is-compact-panel .knomo-reference-content { -webkit-line-clamp: var(--knomo-reference-lines, 4); }

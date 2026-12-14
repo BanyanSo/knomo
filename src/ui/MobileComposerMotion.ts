@@ -61,7 +61,8 @@ export class MobileComposerMotion {
 			&& this.layer.ownerDocument.defaultView?.CSS?.supports("clip-path", "inset(1px round 1px)")) {
 			this.layer.classList.add("is-revealing");
 			// 主题禁用动画或 WebView 未发出结束事件时也要释放操作。
-			this.revealTimer = this.layer.ownerDocument.defaultView.setTimeout(() => this.finishEntry(), 320);
+			const timeout = this.layer.classList.contains("has-create-origin") ? 440 : 320;
+			this.revealTimer = this.layer.ownerDocument.defaultView.setTimeout(() => this.finishEntry(), timeout);
 		}
 	}
 

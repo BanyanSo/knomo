@@ -132,7 +132,8 @@ function measureScrollbarWidth(doc: Document): number {
 export function mobileSuggestionPosition(input: HTMLElement, anchor: DOMRect, contentHeight: number, viewportTop: number, row: HTMLElement) {
 	const layer = input.closest(".knomo-mobile-composer-layer");
 	const scroll = input.closest(".cm-scroller")?.getBoundingClientRect();
-	const controls = layer?.querySelector(".knomo-height-controls")?.getBoundingClientRect();
+	// 手柄的触控区向上超出可见栏，候选列表要避开完整触控区。
+	const controls = layer?.querySelector(".knomo-height-handle")?.getBoundingClientRect();
 	if (input.closest(".is-height-dragging") || (scroll && (anchor.bottom < scroll.top || anchor.top > scroll.bottom))) return null;
 	const limit = viewportTop + 52;
 	// 长标题和路径允许在列表内滚动，按一行文字和实际内边距判断可操作高度。

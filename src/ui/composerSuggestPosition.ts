@@ -127,3 +127,53 @@ function measureScrollbarWidth(doc: Document): number {
 	outer.detach();
 	return Math.max(0, scrollbarWidth);
 }
+
+// 候选可放在面板上方，也可放在编辑器内部，不能跨过高度控件或工具栏。
+export function mobileSuggestionPosition(input: HTMLElement, anchor: DOMRect, contentHeight: number, viewportTop: number, row: HTMLElement) {
+	const layer = input.closest(".knomo-mobile-composer-layer");
+	const scroll = input.closest(".cm-scroller")?.getBoundingClientRect();
+	// 手柄的触控区向上超出可见栏，候选列表要避开完整触控区。
+	const controls = layer?.querySelector(".knomo-height-handle")?.getBoundingClientRect();
+	if (input.closest(".is-height-dragging") || (scroll && (anchor.bottom < scroll.top || anchor.top > scroll.bottom))) return null;
+	const limit = viewportTop + 52;
+	// 长标题和路径允许在列表内滚动，按一行文字和实际内边距判断可操作高度。
+	const win = input.ownerDocument.defaultView!;
+	const style = win.getComputedStyle(row);
+	const list = row.parentElement!;
+	const vertical = (el: HTMLElement) => {
+		const css = win.getComputedStyle(el);
+		return parseCssPixels(css.paddingTop) + parseCssPixels(css.paddingBottom)
+			+ parseCssPixels(css.borderTopWidth) + parseCssPixels(css.borderBottomWidth);
+	};
+	const line = parseCssPixels(style.lineHeight) || parseCssPixels(style.fontSize) * 1.2;
+	const required = Math.max(44, parseCssPixels(style.minHeight), line + vertical(row));
+	const min = Math.ceil(Math.min(row.offsetHeight || required, required) + vertical(list) + vertical(list.parentElement!));
+	let bottom = anchor.top - 8;
+	let top = limit;
+	if (controls?.height && controls.bottom > limit) {
+		if (bottom - controls.bottom >= min) top = controls.bottom;
+		else bottom = Math.min(bottom, controls.top - 4);
+	}
+	const above = Math.min(240, Math.floor(bottom - top));
+	if (above >= min) return { top: bottom - Math.min(above, contentHeight || above), maxHeight: above };
+	const below = anchor.bottom + 8;
+	const maxHeight = Math.min(240, Math.floor((scroll?.bottom ?? 0) - below));
+	return maxHeight >= min ? { top: below, maxHeight } : null;
+}
+
+export function hasRoomForMobileSuggestionRow(list: HTMLElement, selectedIndex: number): boolean {
+	const first = list.firstElementChild as HTMLElement | null;
+	const row = (list.children[selectedIndex] ?? first) as HTMLElement | null;
+	if (!first || !row) return false;
+	const rowHeight = row.offsetHeight;
+	const available = list.clientHeight - first.offsetTop;
+	if (rowHeight <= 0 || available <= 0) return false;
+	const style = list.ownerDocument.defaultView?.getComputedStyle(row);
+	if (!style) return rowHeight <= available;
+	const line = parseCssPixels(style.lineHeight) || parseCssPixels(style.fontSize);
+	const inset = parseCssPixels(style.paddingTop) + parseCssPixels(style.paddingBottom)
+		+ parseCssPixels(style.borderTopWidth) + parseCssPixels(style.borderBottomWidth);
+	// 超长候选可换行并滚动；可用空间只需容纳当前选中项的一行文字及其触摸区域。
+	const oneLine = Math.min(rowHeight, Math.ceil(Math.max(parseCssPixels(style.minHeight), line + inset)));
+	return oneLine <= available;
+}

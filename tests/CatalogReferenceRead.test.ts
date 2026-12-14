@@ -3,6 +3,8 @@ import test from "node:test";
 import { createHash } from "node:crypto";
 import type { TFile as FileType } from "obsidian";
 import { ensureObsidianStub } from "./helpers/obsidianStub";
+import { toCatalogMemoView } from "../src/types/memoView";
+import { getMemoSourceReferenceMeta } from "../src/ui/KnomoCardMetadata";
 import { getPreferredMemoBlockReferenceText } from "../src/utils/references";
 
 test("列表、搜索、浮标和完整句柄读取保留正文引用，不读取引用目标分区", async () => {
@@ -41,6 +43,30 @@ test("当前 Markdown 的 alias、相对路径、同名目标、错误原文和�
 	assert.equal(getPreferredMemoBlockReferenceText(page.items[0]!.content), '[相对来源](../Folder/Target%20(1).md#%5Eanchor "title")');
 	assert.equal((await fixture.read.count({ hasReference: true })).count, 2);
 });
+
+for (const [scenario, content] of [
+	["top-level indented code", "    ```js\n    ```ts\n\n[[Real#^id]]"],
+	["over-indented closing marker inside a fence", "```js\n    ```\n[[Fake#^id]]\n```\n[[Real#^id]]"],
+]) {
+	test(`${scenario} preserves the card source and only the real Catalog reference`, async () => {
+		const fixture = await makeFixture();
+		const sourcePath = "Daily/2026-09-02.md";
+		const [first, ...rest] = content.split("\n");
+		await fixture.seed(sourcePath, "2026-09-02", [`- 11:00 ${first}`, ...rest.map(line => `  ${line}`)].join("\r\n"));
+		const [item] = (await fixture.read.query({ limit: 10 })).items;
+		assert.equal(item?.content, content);
+		const filtered = await fixture.read.query({ hasReference: true, limit: 10 });
+		assert.deepEqual({
+			source: getMemoSourceReferenceMeta(toCatalogMemoView(item)),
+			targets: item.observation.explicitReferenceTargets,
+			filteredKeys: filtered.items.map(match => match.key),
+		}, {
+			source: { type: "markdown", text: "[[Real#^id]]", sourcePath },
+			targets: ["Real#^id"],
+			filteredKeys: [item.key],
+		});
+	});
+}
 
 test("缺失目标、目标后到、重命名和同文多锚点不改变来源正文或选中 occurrence", async () => {
 	const fixture = await makeFixture();

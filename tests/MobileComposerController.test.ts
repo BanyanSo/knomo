@@ -1260,3 +1260,21 @@ class FakeWindow {
 		} as unknown as Event);
 	}
 }
+
+test("rotation invalidates native height and floating rectangles do not create a dock", () => {
+	const h = createHarness();
+	prepareComposerGeometry(h, 800, 780);
+	h.controller.open();
+	h.win.dispatchKeyboardEvent("keyboardWillShow", 300);
+	h.win.flushAnimationFrames();
+	h.win.innerHeight = h.win.visualViewport.height = 400;
+	h.win.virtualKeyboard.boundingRect = { y: 100, height: 160 };
+	h.win.dispatchEvent("orientationchange");
+	h.win.flushAnimationFrames();
+	assert.equal(h.getLayer()?.attrs.get("data-knomo-composer-dock-source"), "fallback");
+	h.win.virtualKeyboard.boundingRect = { y: 240, height: 160 };
+	h.controller.queueViewportUpdate();
+	h.win.flushAnimationFrames();
+	assert.equal(h.getLayer()?.attrs.get("data-knomo-composer-dock-source"), "virtual-keyboard");
+	h.controller.dispose();
+});

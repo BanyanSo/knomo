@@ -2923,6 +2923,11 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 	cursor: pointer;
 }
 
+/* 只读快照中的时间按钮保留正常显示的亮度。 */
+.knomo-plugin .knomo-card[data-knomo-readonly-transition] button.knomo-card-time[data-memo-time-open="daily"]:disabled {
+	opacity: 1;
+}
+
 .knomo-plugin:not(.is-layout-mobile) .knomo-card-time[data-memo-time-open="daily"]:hover,
 .knomo-plugin .knomo-card-time[data-memo-time-open="daily"]:focus,
 .knomo-plugin .knomo-card-time[data-memo-time-open="daily"]:focus-visible,
@@ -3255,6 +3260,161 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 
 .knomo-plugin .knomo-card-text-placeholder {
 	white-space: pre-wrap;
+}
+
+.knomo-plugin .knomo-card-flow.knomo-fold-layout {
+	overflow-anchor: none;
+}
+
+.knomo-plugin .knomo-card-body[data-knomo-fold-hold] {
+	min-height: var(--knomo-fold-hold-height);
+}
+
+.knomo-plugin .knomo-card-content[data-knomo-fold-placeholder] > [data-knomo-render-placeholder] {
+	max-height: 6lh;
+	overflow: hidden;
+}
+
+.knomo-plugin .knomo-card-content [data-knomo-fold-hidden] {
+	display: none !important;
+}
+
+.knomo-plugin .knomo-card-content :is([data-knomo-fold-excerpt], .knomo-card-fold-excerpt) {
+	margin-bottom: 0;
+}
+
+.knomo-plugin .knomo-card-content[data-knomo-fold-clipped],
+.knomo-plugin .knomo-fold-static-clip {
+	max-height: var(--knomo-fold-clip-height);
+	overflow: hidden;
+	-webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 1.6em), transparent 100%);
+	mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 1.6em), transparent 100%);
+}
+
+.knomo-plugin .knomo-fold-static-clip > :first-child {
+	margin-top: 0;
+}
+
+.knomo-plugin .knomo-card-body :is(button[data-knomo-fold-control], .knomo-fold-label) {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	align-self: flex-start;
+	min-height: 24px;
+	height: auto;
+	margin: 0;
+	padding: 2px 4px;
+	border: 0;
+	-webkit-tap-highlight-color: transparent;
+	background: transparent;
+	box-shadow: none;
+	text-decoration: none;
+	font: inherit;
+	color: var(--text-accent);
+	font-family: var(--knomo-content-font);
+	font-size: var(--knomo-text-meta);
+	line-height: 1.3;
+	cursor: pointer;
+}
+
+.knomo-plugin .knomo-card-body :is(button[data-knomo-fold-control], .knomo-fold-label, .knomo-fold-ellipsis) {
+	-webkit-user-select: none;
+	user-select: none;
+}
+
+.knomo-plugin .knomo-card-body .knomo-fold-label::before {
+	content: attr(data-label);
+}
+
+/* 单独一行的按钮高度已计入快照，文字沿原卡底部对齐。 */
+.knomo-plugin .knomo-fold-static {
+	position: relative;
+	box-sizing: border-box;
+	min-height: var(--knomo-fold-static-height, auto);
+}
+
+.knomo-plugin .knomo-card-body .knomo-fold-static > .knomo-fold-label {
+	position: absolute;
+	inset-inline-start: 0;
+	bottom: 0;
+}
+
+.knomo-plugin .knomo-card-content :is(p, li) > :is(button[data-knomo-fold-control], .knomo-fold-label) {
+	vertical-align: middle;
+	margin-inline-start: 4px;
+	white-space: nowrap;
+}
+
+/* 移动端独立按钮采用紧凑布局高度，靠 ::after 维持 44px 触摸热区，避免吃掉净收益行高。 */
+.knomo-plugin.is-layout-mobile .knomo-card-body > button[data-knomo-fold-control],
+.knomo-plugin.is-layout-mobile .knomo-card-body .knomo-fold-static > .knomo-fold-label {
+	justify-content: flex-start;
+	min-width: var(--knomo-touch-target);
+	min-height: 24px;
+}
+
+.knomo-plugin.is-layout-mobile .knomo-card-body > button[data-knomo-fold-control] {
+	position: relative;
+	overflow: visible;
+}
+
+.knomo-plugin.is-layout-mobile .knomo-card-body > button[data-knomo-fold-control]::after {
+	content: "";
+	position: absolute;
+	inset-inline-start: 0;
+	top: -4px;
+	width: 100%;
+	min-width: var(--knomo-touch-target);
+	height: var(--knomo-touch-target);
+}
+
+/* 行内文字按正文基线排版，触摸区主要向下方留白延伸，避开上一行和句末文字。 */
+.knomo-plugin.is-layout-mobile .knomo-card-content :is(p, li) > :is(button[data-knomo-fold-control], .knomo-fold-label) {
+	position: relative;
+	overflow: visible;
+	min-height: 0;
+	padding-block: 0;
+	vertical-align: baseline;
+}
+
+.knomo-plugin.is-layout-mobile .knomo-card-content :is(p, li) > button[data-knomo-fold-control]::after {
+	content: "";
+	position: absolute;
+	inset-inline-start: 0;
+	top: -0.35em;
+	width: 100%;
+	min-width: var(--knomo-touch-target);
+	height: var(--knomo-touch-target);
+}
+
+/* 相邻图片、来源与引用优先接收点击，触摸区只借用空白。 */
+.knomo-plugin.is-layout-mobile .knomo-card-body:has(button[data-knomo-fold-control]) ~ :is(.knomo-card-meta, .knomo-memo-referrers),
+.knomo-plugin.is-layout-mobile .knomo-card-body > button[data-knomo-fold-control] ~ .knomo-card-images {
+	position: relative;
+}
+
+/* 末行空间不足时尽量让收起按钮和末尾文字一起换行。 */
+.knomo-plugin .knomo-card-content :is(p, li):has(> button[data-knomo-fold-control][aria-expanded="true"]) {
+	text-wrap: pretty;
+}
+
+.knomo-plugin:not(.is-layout-mobile) .knomo-card-body button[data-knomo-fold-control]:hover,
+.knomo-plugin .knomo-card-body button[data-knomo-fold-control]:is(:focus, :active) {
+	color: var(--text-accent-hover);
+	text-decoration: none;
+	background: transparent;
+	box-shadow: none;
+	outline: none;
+}
+
+.knomo-plugin .knomo-card-body button[data-knomo-fold-control]:focus-visible:not([data-knomo-pointer-focus]) {
+	outline: 2px solid var(--interactive-accent, currentColor);
+	outline-offset: 2px;
+}
+
+.knomo-plugin .knomo-card-content [data-knomo-fold-continuation]:focus-visible:not([data-knomo-pointer-focus]) {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 2px;
 }
 
 .knomo-plugin .knomo-card-image-item.is-loading .knomo-card-image-button::before {
@@ -3709,7 +3869,8 @@ body .knomo-mobile-create-fab.is-hidden {
 /* 移动端 composer body layer：最终层级覆盖 */
 .knomo-mobile-composer-layer {
 	--knomo-mobile-composer-bottom-offset: 0px;
-	--knomo-mobile-composer-enter-motion: 280ms cubic-bezier(0.28, 0.05, 0.2, 1);
+	--knomo-mobile-composer-enter-motion: 280ms cubic-bezier(0.22, 0.08, 0.16, 1);
+	--knomo-mobile-composer-exit-motion: 210ms cubic-bezier(0.32, 0.06, 0.22, 1);
 	position: fixed;
 	inset: 0;
 	z-index: 10000;
@@ -3723,7 +3884,7 @@ body .knomo-mobile-create-fab.is-hidden {
 	inset: 0;
 	z-index: 1;
 	pointer-events: none;
-	background: rgba(0, 0, 0, var(--knomo-composer-backdrop-alpha, 0.4));
+	background: rgba(0, 0, 0, var(--knomo-composer-backdrop-alpha, 0.34));
 	opacity: 0;
 	transition: opacity var(--knomo-transition-backdrop);
 }
@@ -3744,10 +3905,13 @@ body .knomo-mobile-create-fab.is-hidden {
 	bottom: 0;
 	z-index: 3;
 	max-height: var(--knomo-composer-content-max-height, calc(100dvh - 52px));
+	height: var(--knomo-mobile-composer-height, auto);
+	translate: var(--knomo-mobile-composer-translate, none);
+	clip-path: var(--knomo-mobile-composer-clip-path, none);
 	overflow: visible;
 	pointer-events: none;
 	background: var(--knomo-composer-surface);
-	border-radius: 18px 18px 0 0;
+	border-radius: 22px 22px 0 0;
 	opacity: 0;
 	transform: translate3d(0, calc(0px - var(--knomo-mobile-composer-bottom-offset, 0px)), 0);
 	transition: opacity var(--knomo-mobile-composer-enter-motion);
@@ -3789,9 +3953,107 @@ body .knomo-mobile-create-fab.is-hidden {
 	transform: translate3d(0, calc(0px - var(--knomo-mobile-composer-bottom-offset, 0px)), 0);
 }
 
+body .knomo-mobile-create-fab.knomo-origin-hidden {
+	transform: none;
+	visibility: hidden;
+	transition: none;
+}
+
+.knomo-mobile-composer-layer.knomo-plugin.is-layout-mobile.is-replacing-draft .knomo-composer,
+.knomo-mobile-composer-layer.is-replacing-draft .knomo-height-controls {
+	visibility: hidden;
+}
+
+.knomo-mobile-composer-layer .knomo-origin-badge {
+	position: absolute;
+	left: var(--knomo-origin-x);
+	top: var(--knomo-origin-y);
+	width: var(--knomo-origin-size);
+	height: var(--knomo-origin-size);
+	z-index: 4;
+	display: grid;
+	place-items: center;
+	border-radius: 50%;
+	color: var(--text-on-accent);
+	background: var(--interactive-accent);
+	pointer-events: none;
+	animation: knomo-origin-fade 140ms ease-in-out both;
+}
+
+@keyframes knomo-origin-fade {
+	to { opacity: 0; }
+}
+
+.knomo-mobile-composer-layer.is-entry-complete.is-open .knomo-mobile-composer-content,
+.knomo-mobile-composer-layer.has-create-origin.is-open .knomo-mobile-composer-content {
+	transition: none;
+}
+
+.knomo-mobile-composer-layer.has-create-origin {
+	--knomo-origin-duration: 400ms;
+}
+
+.knomo-mobile-composer-layer.has-create-origin.is-revealing .knomo-mobile-composer-content {
+	--knomo-clip-top: calc(100% + var(--knomo-origin-y) - 100vh + var(--knomo-mobile-composer-bottom-offset));
+	--knomo-clip-right: calc(100% - var(--knomo-origin-x) - var(--knomo-origin-size));
+	--knomo-clip-bottom: calc(100vh - var(--knomo-origin-y) - var(--knomo-origin-size));
+	animation: knomo-origin-expand var(--knomo-origin-duration) linear;
+}
+
+.knomo-mobile-composer-layer.is-revealing .knomo-height-controls,
+.knomo-mobile-composer-layer.is-revealing .knomo-composer {
+	animation: knomo-body-reveal var(--knomo-origin-duration, 280ms) linear both;
+}
+
+@keyframes knomo-body-reveal {
+	0%, 32% { opacity: 0; }
+	82%, 100% { opacity: 1; }
+}
+
+@keyframes knomo-origin-expand {
+	from {
+		animation-timing-function: ease-in;
+		clip-path: inset(calc(100% + var(--knomo-origin-y) - 100vh + var(--knomo-mobile-composer-bottom-offset))
+			calc(100% - var(--knomo-origin-x) - var(--knomo-origin-size))
+			calc(100vh - var(--knomo-origin-y) - var(--knomo-origin-size) - var(--knomo-mobile-composer-bottom-offset))
+			var(--knomo-origin-x) round var(--knomo-origin-radius));
+	}
+	20% {
+		clip-path: inset(calc(var(--knomo-clip-top) * 0.84) calc(var(--knomo-clip-right) * 0.84)
+			calc(var(--knomo-clip-bottom) * 0.84 - var(--knomo-mobile-composer-fill-height))
+			calc(var(--knomo-origin-x) * 0.84) round 28px 28px 30px 30px);
+	}
+	40% {
+		clip-path: inset(calc(var(--knomo-clip-top) * 0.45) calc(var(--knomo-clip-right) * 0.45)
+			calc(var(--knomo-clip-bottom) * 0.45 - var(--knomo-mobile-composer-fill-height))
+			calc(var(--knomo-origin-x) * 0.45) round 26px 26px 30px 30px);
+	}
+	58% {
+		clip-path: inset(calc(var(--knomo-clip-top) * 0.19) calc(var(--knomo-clip-right) * 0.19)
+			calc(var(--knomo-clip-bottom) * 0.19 - var(--knomo-mobile-composer-fill-height))
+			calc(var(--knomo-origin-x) * 0.19) round 24px 24px 14px 30px);
+	}
+	75% {
+		clip-path: inset(calc(var(--knomo-clip-top) * 0.07) calc(var(--knomo-clip-right) * 0.07)
+			calc(var(--knomo-clip-bottom) * 0.07 - var(--knomo-mobile-composer-fill-height))
+			calc(var(--knomo-origin-x) * 0.07) round 23px 23px 0 30px);
+	}
+	83% {
+		clip-path: inset(calc(var(--knomo-clip-top) * 0.035) calc(var(--knomo-clip-right) * 0.035)
+			calc(var(--knomo-clip-bottom) * 0.035 - var(--knomo-mobile-composer-fill-height))
+			calc(var(--knomo-origin-x) * 0.035) round 22px 22px 0 30px);
+	}
+	92% {
+		clip-path: inset(calc(var(--knomo-clip-top) * 0.008) calc(var(--knomo-clip-right) * 0.008)
+			calc(var(--knomo-clip-bottom) * 0.008 - var(--knomo-mobile-composer-fill-height))
+			calc(var(--knomo-origin-x) * 0.008) round 22px 22px 0 8px);
+	}
+	to { clip-path: inset(0 0 calc(0px - var(--knomo-mobile-composer-fill-height)) round 22px 22px 0 0); }
+}
+
 /* 默认保留透明度过渡；支持圆角裁剪时，可见边缘从窗口底部升起。 */
 @supports (clip-path: inset(calc(100% + 1px) 0 -1px round 18px 18px 0 0)) {
-	.knomo-mobile-composer-layer:where(.is-active:is(.is-open, .is-closing)) .knomo-mobile-composer-content {
+	.knomo-mobile-composer-layer:where(.is-revealing:not(.has-create-origin)) .knomo-mobile-composer-content {
 		animation: knomo-mobile-composer-enter var(--knomo-mobile-composer-enter-motion);
 	}
 
@@ -3806,16 +4068,31 @@ body .knomo-mobile-create-fab.is-hidden {
 	}
 }
 
-.knomo-mobile-composer-layer[data-close-stage="exit"].is-closing .knomo-mobile-composer-backdrop {
+.knomo-mobile-composer-layer:where([data-close-stage="exit"].is-closing) .knomo-mobile-composer-backdrop {
+	transition: opacity var(--knomo-mobile-composer-exit-motion);
 	opacity: 0;
 }
 
 .knomo-mobile-composer-layer[data-close-stage="exit"].is-closing .knomo-mobile-composer-content {
 	opacity: 0;
 	transform: translate3d(0, 100%, 0);
-	transition: transform var(--knomo-transition-panel), opacity var(--knomo-transition-panel);
+	transition: transform var(--knomo-mobile-composer-exit-motion), opacity var(--knomo-mobile-composer-exit-motion);
 	/* 入场中途关闭时，从当前可见范围退场。 */
 	animation-play-state: paused;
+}
+
+.knomo-mobile-composer-layer.is-returning[data-close-stage="exit"].is-closing .knomo-mobile-composer-content {
+	transform: none;
+	opacity: 1;
+	transition: none;
+}
+
+.knomo-mobile-composer-layer.is-returning :is(.knomo-composer, .knomo-height-controls) {
+	animation: knomo-return-fade 100ms ease-out both;
+}
+
+@keyframes knomo-return-fade {
+	to { opacity: 0; }
 }
 
 .knomo-mobile-composer-layer.knomo-plugin.is-layout-mobile .knomo-composer {
@@ -3833,7 +4110,7 @@ body .knomo-mobile-create-fab.is-hidden {
 	border-left: 0;
 	border-right: 0;
 	border-bottom: 0;
-	border-radius: 18px 18px 0 0;
+	border-radius: 22px 22px 0 0;
 	background: var(--knomo-composer-surface);
 	box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.18);
 	opacity: 1;
@@ -3844,6 +4121,69 @@ body .knomo-mobile-create-fab.is-hidden {
 		background var(--knomo-transition-icon);
 	overflow: hidden;
 	pointer-events: auto;
+}
+
+.knomo-mobile-composer-layer .knomo-height-controls {
+	position: absolute;
+	inset: 0 0 auto;
+	height: 28px;
+	z-index: 1;
+}
+
+.knomo-mobile-composer-layer .knomo-height-controls button {
+	position: absolute;
+	/* 触控区向面板上方延伸，图标仍在顶部留白中居中，不覆盖正文。 */
+	bottom: 0;
+	box-sizing: border-box;
+	right: 4px;
+	width: 44px;
+	height: 44px;
+	padding: 16px 0 0;
+	display: grid;
+	place-items: center;
+	color: var(--text-muted);
+	background: transparent;
+	border: 0;
+	box-shadow: none;
+	font-size: 16px;
+	line-height: 1;
+}
+
+.knomo-mobile-composer-layer .knomo-height-controls .knomo-height-handle {
+	left: 50%;
+	transform: translateX(-50%);
+	width: 88px;
+	touch-action: none;
+}
+
+.knomo-mobile-composer-layer .knomo-height-handle::before {
+	content: "";
+	width: 36px;
+	height: 4px;
+	border-radius: 4px;
+	background: var(--text-faint);
+}
+
+.knomo-mobile-composer-layer .knomo-height-controls button:focus-visible,
+.knomo-mobile-composer-layer .knomo-mobile-composer-backdrop:focus-visible {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: -4px;
+}
+
+.knomo-mobile-composer-layer .knomo-height-controls button svg { width: 16px; height: 16px; }
+.knomo-mobile-composer-layer .knomo-height-controls button:active { color: var(--text-accent); }
+.knomo-mobile-composer-layer .knomo-height-toggle[aria-disabled="true"] { color: var(--text-faint); }
+.knomo-mobile-composer-layer.knomo-plugin.is-layout-mobile .knomo-height-controls + .knomo-composer { padding-top: 28px; }
+.knomo-mobile-composer-layer.knomo-plugin.is-layout-mobile .is-compact-panel .knomo-composer { padding-bottom: 0; }
+.knomo-mobile-composer-layer .is-compact-panel .knomo-reference-preview { margin-top: 2px; padding-block: 0; flex-shrink: 0; }
+.knomo-mobile-composer-layer .is-compact-panel .knomo-reference-content { -webkit-line-clamp: var(--knomo-reference-lines, 4); }
+.knomo-mobile-composer-layer .is-minimal-panel .knomo-height-controls { display: none; }
+.knomo-mobile-composer-layer.knomo-plugin.is-layout-mobile .knomo-mobile-composer-content.is-minimal-panel .knomo-composer { padding-top: 2px; }
+.knomo-mobile-composer-layer .is-minimal-panel :is(.knomo-status, .knomo-image-status) {
+	max-height: var(--knomo-feedback-height, none);
+	overflow: auto;
+	padding-block: 0;
+	overflow-wrap: anywhere;
 }
 
 .knomo-mobile-composer-layer .knomo-composer-input-area {
@@ -5003,6 +5343,7 @@ body.is-mobile .workspace-leaf-content[data-type="knomo-view"] .view-header-titl
 .knomo-plugin .knomo-composer-editor .cm-line { padding: 0; }
 /* 键盘压缩可用空间时，最小高度不得超过动态上限，否则会挤出工具栏。 */
 .knomo-plugin.is-layout-mobile .knomo-composer-editor .cm-scroller { min-height: min(150px, var(--knomo-composer-input-max-height, 150px)); }
+.knomo-mobile-composer-layer .knomo-composer-editor .cm-scroller { height: var(--knomo-mobile-composer-scroll-height, auto); }
 .knomo-plugin.is-layout-mobile .knomo-composer-editor .knomo-composer-input { font-size: max(16px, var(--knomo-content-size)); }
 .knomo-plugin .knomo-composer-editor .cm-placeholder { color: var(--text-faint); }
 .knomo-plugin .knomo-composer-bold { font-weight: var(--bold-weight, var(--font-bold, 700)); color: var(--bold-color, inherit); }
@@ -5503,7 +5844,8 @@ body.is-mobile :is(.workspace-leaf-content[data-type="knomo-view"], .knomo-plugi
 	--knomo-glass-depth: 0 4px 12px rgba(0, 0, 0, 0.14);
 }
 
-body.is-mobile.theme-dark :is(.workspace-leaf-content[data-type="knomo-view"], .knomo-plugin.is-layout-mobile, .knomo-mobile-glass-surface, .mobile-navbar.knomo-mobile-navbar-compact) {
+/* 暗色默认值维持基础优先级，便于后面的增强对比度规则覆盖。 */
+body.is-mobile:where(.theme-dark) :is(.workspace-leaf-content[data-type="knomo-view"], .knomo-plugin.is-layout-mobile, .knomo-mobile-glass-surface, .mobile-navbar.knomo-mobile-navbar-compact) {
 	--knomo-glass-highlight: rgba(255, 255, 255, 0.18);
 	--knomo-glass-rim: rgba(255, 255, 255, 0.26);
 	--knomo-glass-depth: 0 4px 14px rgba(0, 0, 0, 0.26);

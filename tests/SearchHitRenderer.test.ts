@@ -27,6 +27,19 @@ function memo(content: string): MemoViewItem {
 		tags: [], links: [], images: [], dailyRef: { path: "Daily.md", heading: null, lineNumberHint: 1 }, catalog: { observation } as NonNullable<MemoViewItem["catalog"]> };
 }
 
+test("line twelve remains uniquely highlighted after the preview is removed", () => {
+	const text = Array.from({ length: 12 }, (_, i) => i === 11 ? "unique-twelfth" : "entry" + i).join("\n");
+	const dom = environment('<div class="knomo-card-content"><p>' + text + '</p></div>');
+	try {
+		const target = dom.window.document.querySelector<HTMLElement>(".knomo-card-content")!;
+		renderSearchHits(target, memo(text), { textTerms: ["unique-twelfth"] });
+		assert.equal(target.querySelector("mark")?.textContent, "unique-twelfth");
+		renderSearchHits(target, memo(text), {});
+		assert.equal(target.querySelector("mark"), null);
+		assert.equal(target.textContent, text);
+	} finally { dom.close(); }
+});
+
 test("NFKC、组合字符、全角和折叠空白都映射回原始字素", () => {
 	const text = "Ａﬃe\u0301\t  😀";
 	const mapped = mapSearchText(text)!;

@@ -1,4 +1,5 @@
 import type { TimeBuoyMatch } from "../types/timeBuoy";
+import { advanceMarkdownFence, readMarkdownSourceLines } from "./markdownLines";
 import { isValidTimeBuoyDate } from "./timeBuoyDate";
 
 const DATE_TOKEN_LENGTH = 11;
@@ -16,18 +17,12 @@ interface ProtectedRange {
 	end: number;
 }
 
-interface FenceState {
-	marker: "`" | "~";
-	length: number;
-}
-
 export function parseTimeBuoyMatches(content: string): TimeBuoyMatch[] {
-	const normalized = normalizeLineEndings(content);
-	const protectedRanges = collectProtectedRanges(normalized);
+	const protectedRanges = collectProtectedRanges(content);
 	const matches: TimeBuoyMatch[] = [];
 	let rangeIndex = 0;
 
-	for (let index = 0; index <= normalized.length - DATE_TOKEN_LENGTH; index += 1) {
+	for (let index = 0; index <= content.length - DATE_TOKEN_LENGTH; index += 1) {
 		while (protectedRanges[rangeIndex]?.end <= index) {
 			rangeIndex += 1;
 		}
@@ -36,17 +31,17 @@ export function parseTimeBuoyMatches(content: string): TimeBuoyMatch[] {
 			index = protectedRange.end - 1;
 			continue;
 		}
-		const marker = normalized[index];
+		const marker = content[index];
 		if (marker !== "@" && marker !== "＠") {
 			continue;
 		}
-		const targetDate = normalized.slice(index + 1, index + DATE_TOKEN_LENGTH);
+		const targetDate = content.slice(index + 1, index + DATE_TOKEN_LENGTH);
 		const end = index + DATE_TOKEN_LENGTH;
 		if (
-			isEscaped(normalized, index)
-			|| !hasClosingBoundary(normalized, end)
+			isEscaped(content, index)
+			|| !hasClosingBoundary(content, end)
 			|| !isValidTimeBuoyDate(targetDate)
-			|| isEmbeddedInUrlEmailOrPath(normalized, index, end)
+			|| isEmbeddedInUrlEmailOrPath(content, index, end)
 		) {
 			continue;
 		}
@@ -65,21 +60,16 @@ export function hasTimeBuoyDate(content: string, targetDate: string): boolean {
 }
 
 export function isTimeBuoyTriggerAt(content: string, index: number): boolean {
-	const normalized = normalizeLineEndings(content);
-	if (index < 0 || index >= normalized.length || (normalized[index] !== "@" && normalized[index] !== "＠")) {
+	if (index < 0 || index >= content.length || (content[index] !== "@" && content[index] !== "＠")) {
 		return false;
 	}
-	if (isEscaped(normalized, index) || !hasOpeningBoundary(normalized, index)) {
+	if (isEscaped(content, index) || !hasOpeningBoundary(content, index)) {
 		return false;
 	}
-	if (collectProtectedRanges(normalized).some((range) => index >= range.start && index < range.end)) {
+	if (collectProtectedRanges(content).some((range) => index >= range.start && index < range.end)) {
 		return false;
 	}
-	return !isEmbeddedInUrlEmailOrPath(normalized, index, index + 1);
-}
-
-function normalizeLineEndings(value: string): string {
-	return value.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+	return !isEmbeddedInUrlEmailOrPath(content, index, index + 1);
 }
 
 function hasOpeningBoundary(content: string, index: number): boolean {
@@ -132,61 +122,22 @@ function isEmbeddedInUrlEmailOrPath(content: string, start: number, end: number)
 
 function collectProtectedRanges(content: string): ProtectedRange[] {
 	const ranges: ProtectedRange[] = [];
-	let fence: FenceState | null = null;
+	let fence: string | null = null;
 	let htmlCommentOpen = false;
-	let lineStart = 0;
-
-	while (lineStart <= content.length) {
-		const newlineIndex = content.indexOf("\n", lineStart);
-		const lineEnd = newlineIndex === -1 ? content.length : newlineIndex;
-		const line = content.slice(lineStart, lineEnd);
-		const fullLineEnd = newlineIndex === -1 ? lineEnd : lineEnd + 1;
-		if (fence !== null) {
-			ranges.push({ start: lineStart, end: fullLineEnd });
-			if (isClosingFence(line, fence)) {
-				fence = null;
-			}
+	for (const { line, start, nextStart } of readMarkdownSourceLines(content)) {
+		const wasFenced = fence !== null;
+		fence = advanceMarkdownFence(line, fence);
+		if (wasFenced || fence !== null || /^\s{0,3}>/.test(line)) {
+			ranges.push({ start, end: nextStart });
 		} else {
-			const openingFence = getOpeningFence(line);
-			if (openingFence !== null) {
-				ranges.push({ start: lineStart, end: fullLineEnd });
-				fence = openingFence;
-			} else if (/^\s{0,3}>/.test(line)) {
-				ranges.push({ start: lineStart, end: fullLineEnd });
-			} else {
-				htmlCommentOpen = collectInlineProtectedRanges(line, lineStart, ranges, htmlCommentOpen);
-				const blockId = /\s+\^[A-Za-z0-9_-]+\s*$/.exec(line);
-				if (blockId !== null) {
-					ranges.push({ start: lineStart + blockId.index, end: lineEnd });
-				}
+			htmlCommentOpen = collectInlineProtectedRanges(line, start, ranges, htmlCommentOpen);
+			const blockId = /\s+\^[A-Za-z0-9_-]+\s*$/.exec(line);
+			if (blockId !== null) {
+				ranges.push({ start: start + blockId.index, end: start + line.length });
 			}
 		}
-		if (newlineIndex === -1) {
-			break;
-		}
-		lineStart = newlineIndex + 1;
 	}
 	return mergeRanges(ranges);
-}
-
-function getOpeningFence(line: string): FenceState | null {
-	const match = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
-	if (match === null) {
-		return null;
-	}
-	return {
-		marker: match[1][0] as FenceState["marker"],
-		length: match[1].length,
-	};
-}
-
-function isClosingFence(line: string, fence: FenceState): boolean {
-	const trimmed = line.replace(/^\s{0,3}/, "");
-	let markerCount = 0;
-	while (trimmed[markerCount] === fence.marker) {
-		markerCount += 1;
-	}
-	return markerCount >= fence.length && trimmed.slice(markerCount).trim().length === 0;
 }
 
 function collectInlineProtectedRanges(

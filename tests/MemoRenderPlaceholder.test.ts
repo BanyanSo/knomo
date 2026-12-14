@@ -1,8 +1,93 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { fitsPreview, PREVIEW_LINES } from "../src/ui/MemoCardFoldPreview";
+import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
-import { createMemoRenderPlaceholders } from "../src/ui/MemoRenderPlaceholder";
+import { createMemoRenderPlaceholders, makeReadonlyMemoCard } from "../src/ui/MemoRenderPlaceholder";
 import type { MemoViewItem } from "../src/types/memoView";
+
+test("只读卡片及其正文占位保留可见预览并移除折叠操作、ID 和任务句柄", () => {
+	const dom = new JSDOM('<article id="old-card"><div class="knomo-card-content" id="knomo-fold-content-1" data-knomo-fold-id>'
+		+ '<p><input data-knomo-memo-id="old" data-knomo-task-index="2" data-knomo-source-revision="old" type="checkbox"> Task</p>'
+		+ '<p data-knomo-fold-excerpt>Preview</p><p data-knomo-fold-hidden>Memo continues</p></div>'
+		+ '<button data-knomo-fold-control aria-controls="knomo-fold-content-1">Read</button></article>');
+	Object.assign(dom.window.HTMLElement.prototype, {
+		setCssProps(this: HTMLElement, props: Record<string, string>) {
+			for (const [key, value] of Object.entries(props)) this.style.setProperty(key, value);
+		},
+	});
+	const doc = dom.window.document, old = doc.querySelector("article")!;
+	Object.assign(old.querySelector(".knomo-card-content")!, { getBoundingClientRect: () => ({ top: 12, bottom: 162 }) });
+	Object.assign(old.querySelector("[data-knomo-fold-control]")!, { getBoundingClientRect: () => ({ bottom: 196 }) });
+	const memo = { id: "old", contentSnapshot: "Memo continues", dailyRef: { path: "Daily.md" } } as MemoViewItem;
+	const readonly = makeReadonlyMemoCard(old);
+	const seed = createMemoRenderPlaceholders([{ memo, card: readonly }]);
+	const fresh = doc.createElement("article");
+	fresh.innerHTML = '<div class="knomo-card-content"></div>';
+	seed(memo, fresh);
+	for (const snapshot of [fresh, readonly]) {
+		assert.equal(snapshot.textContent, " TaskPreview");
+		assert.equal(snapshot.querySelector("[data-knomo-fold-hidden], [data-knomo-fold-continuation], [data-knomo-fold-control], [id], [data-knomo-memo-id], [data-knomo-task-index], [data-knomo-source-revision]"), null);
+		assert.equal(snapshot.querySelector("input")!.disabled, true);
+		const staticPreview = snapshot.querySelector<HTMLElement>(".knomo-fold-static");
+		assert.ok(staticPreview);
+		assert.equal(staticPreview.style.getPropertyValue("--knomo-fold-static-height"), "184px");
+	}
+	assert.equal(readonly.id, "");
+	assert.equal(readonly.hasAttribute("inert"), true);
+	assert.equal(fresh.querySelector("[data-knomo-render-placeholder]")?.hasAttribute("inert"), true);
+	assert.ok(old.querySelector("[data-knomo-fold-control]"));
+	const css = readFileSync("styles.css", "utf8");
+	assert.match(css, /\.knomo-plugin \.knomo-fold-static \{[^}]*box-sizing:\s*border-box;[^}]*min-height:\s*var\(--knomo-fold-static-height,\s*auto\);/u);
+	dom.window.close();
+});
+
+test("preview budget and net savings tolerate half a pixel", () => {
+	assert.ok(readFileSync("styles.css", "utf8").includes(`max-height: ${PREVIEW_LINES}lh;`));
+	assert.equal(fitsPreview(26, 182, 156, 156.5, true), true);
+	assert.equal(fitsPreview(26, 182, 156, 156.51, false), false);
+	assert.equal(fitsPreview(26, 300, 156, 156.51, true), false);
+	assert.equal(fitsPreview(26, 300, 156, 186, false), true);
+});
+
+test("inline handoffs freeze the visible body before reset and strip bindings", () => {
+	const dom = new JSDOM('<article><div class="knomo-card-content" id="body"><p data-knomo-fold-excerpt>Visible<button data-knomo-fold-control>Read</button></p><p data-knomo-fold-hidden>Hidden</p></div></article>');
+	const card = dom.window.document.querySelector("article")!;
+	const memo = { id: "one", contentSnapshot: "Visible Hidden", dailyRef: { path: "Daily.md" } } as MemoViewItem;
+	const seed = createMemoRenderPlaceholders([{ memo, card }]);
+	const frozen = makeReadonlyMemoCard(card);
+	card.firstElementChild!.textContent = "reset";
+	const target = card.cloneNode(true) as HTMLElement;
+	target.firstElementChild!.replaceChildren();
+	target.firstElementChild!.removeAttribute("id");
+	seed(memo, target);
+	for (const copy of [target, frozen]) {
+		assert.equal(copy.textContent, "Visible");
+		assert.equal(copy.querySelector("[id], button, [data-knomo-fold-excerpt], [data-knomo-fold-hidden]"), null);
+	}
+	dom.window.close();
+});
+
+test("duplicate bodies retain only their own static preview and height across a refresh", () => {
+	const dom = new JSDOM("<body></body>");
+	const card = (text: string, height = 0) => {
+		const el = dom.window.document.createElement("article");
+		el.innerHTML = `<div class="knomo-card-content" style="min-height:${height}px">${text}</div>`;
+		return el;
+	};
+	const memo = (id: string) => ({ id, contentSnapshot: "same", dailyRef: { path: "Daily.md" } } as MemoViewItem);
+	const seed = createMemoRenderPlaceholders([
+		{ memo: memo("a"), card: card("full", 1500) },
+		{ memo: memo("b"), card: card("excerpt", 190) },
+	], new Map([["b", memo("new-b")]]));
+	for (const [id, expected, height] of [["a", "full", "1500px"], ["new-b", "excerpt", "190px"], ["unknown", "", undefined]] as const) {
+		const target = card("");
+		seed(memo(id), target);
+		assert.equal(target.textContent, expected);
+		assert.equal(target.querySelector<HTMLElement>("[data-knomo-render-placeholder]")?.style.minHeight, height);
+	}
+	dom.window.close();
+});
 
 test("revision 更新时复用静态显示，不转移旧句柄且同文卡片独立", () => {
 	const dom = new JSDOM("<body></body>");
@@ -87,5 +172,40 @@ test("同文 occurrence 的被引用占位独立，连续重建仍不可操作�
 	}
 	const ready = old("fresh"); seed(memo(1), ready); assert.equal(ready.textContent, "fresh");
 	const shifted = document.createElement("article"); seed(memo(3), shifted); assert.equal(shifted.textContent, "");
+	dom.window.close();
+});
+
+test("视觉裁剪卡片在只读交接与重建占位期间保留渐隐裁剪容器与独立展开标签", () => {
+	const dom = new JSDOM('<article id="clip-card"><div class="knomo-card-body">'
+		+ '<div class="knomo-card-content" data-knomo-fold-clipped style="--knomo-fold-clip-height: 156px">'
+		+ '<pre>line 1\nline 2</pre><p data-knomo-fold-hidden>Hidden tail</p></div>'
+		+ '<button data-knomo-fold-control>Read full memo</button></div></article>');
+	Object.assign(dom.window.HTMLElement.prototype, {
+		setCssProps(this: HTMLElement, props: Record<string, string>) {
+			for (const [key, value] of Object.entries(props)) this.style.setProperty(key, value);
+		},
+	});
+	const doc = dom.window.document, old = doc.querySelector<HTMLElement>("article")!;
+	Object.assign(old.querySelector(".knomo-card-content")!, { getBoundingClientRect: () => ({ top: 10, bottom: 166, height: 156 }) });
+	Object.assign(old.querySelector("[data-knomo-fold-control]")!, { getBoundingClientRect: () => ({ bottom: 194 }) });
+	const memo = { id: "clip", contentSnapshot: "```js\nline 1\n```", dailyRef: { path: "Daily.md" } } as MemoViewItem;
+	const readonly = makeReadonlyMemoCard(old);
+	const seed = createMemoRenderPlaceholders([{ memo, card: readonly }]);
+	const fresh = doc.createElement("article");
+	fresh.innerHTML = '<div class="knomo-card-body"><div class="knomo-card-content"></div></div>';
+	seed(memo, fresh);
+	for (const snapshot of [readonly, fresh]) {
+		const staticHost = snapshot.querySelector<HTMLElement>(".knomo-fold-static");
+		const clipBox = staticHost?.querySelector<HTMLElement>(":scope > .knomo-fold-static-clip");
+		const label = staticHost?.querySelector<HTMLElement>(":scope > .knomo-fold-label");
+		assert.ok(staticHost);
+		assert.ok(clipBox);
+		assert.ok(label);
+		assert.equal(staticHost.style.getPropertyValue("--knomo-fold-static-height"), "184px");
+		assert.equal(clipBox.style.getPropertyValue("--knomo-fold-clip-height"), "156px");
+		assert.equal(label.getAttribute("data-label"), "Read full memo");
+		assert.equal(clipBox.querySelector("pre")?.textContent, "line 1\nline 2");
+		assert.equal(snapshot.querySelector("[data-knomo-fold-clipped], [data-knomo-fold-hidden], [data-knomo-fold-control]"), null);
+	}
 	dom.window.close();
 });

@@ -7,6 +7,7 @@ import { createReferenceMemo } from "./helpers/referenceMemo";
 
 test("桌面菜单的图标子节点、文字和行内空白均沿真实根路由执行一次，字数行不执行动作", async () => {
 	const f = await createMobilePopupFixture();
+	f.mountDesktopMenu();
 	try {
 		Object.assign(f.view, { currentLayout: "desktop-wide", setTitleMode: (mode: string) => f.calls.push(`scope:${mode}`) });
 		f.root.className = "knomo-plugin is-layout-desktop-wide";
@@ -47,6 +48,7 @@ interface DesktopMenuView {
 
 test("桌面菜单统一使用独立分隔线，关联入口动态更新不进入删除分组", async () => {
 	const f = await createMobilePopupFixture();
+	f.mountDesktopMenu();
 	const { syncMemoCardRelationsAction } = await import("../src/ui/KnomoCard");
 	try {
 		const menu = f.card.querySelector<HTMLElement>(".knomo-card-actions")!;
@@ -65,6 +67,7 @@ test("桌面菜单统一使用独立分隔线，关联入口动态更新不进�
 
 async function createDesktopMenuPositionFixture() {
 	const f = await createMobilePopupFixture();
+	f.mountDesktopMenu();
 	const { KnomoView } = await import("../src/ui/KnomoView");
 	let width = 700, height = 600, scrollCalls = 0;
 	let resizeObserved = () => {};
@@ -160,6 +163,41 @@ test("同一帧内的拾星来源通知合并为一次定向更新", async () =>
 	} finally { h.close(); }
 });
 
+test("desktop card menus mount on demand and check record availability and read-only state", async () => {
+	const h = await createDesktopMenuPositionFixture();
+	try {
+		const view = h.f.view as unknown as { toggleCardMenu(id: string, keyboard: boolean, source: HTMLElement): void };
+		const memo = { ...createReferenceMemo(), id: "p0-memo" };
+		let current: typeof memo | null = memo;
+		Object.assign(view, { findMemoById: () => current });
+		h.view.activeMenuMemoId = null;
+		h.view.syncCardMenuState();
+		const { card, win } = h.f;
+		const trigger = card.querySelector<HTMLButtonElement>(".knomo-card-menu")!;
+		card.setAttribute("data-has-referrers", "");
+		assert.equal(card.querySelector('[role="menu"]'), null);
+		trigger.focus();
+		view.toggleCardMenu(memo.id, true, trigger);
+		assert.equal(win.document.activeElement, trigger);
+		assert.equal(trigger.getAttribute("aria-expanded"), "true");
+		assert.ok(card.querySelector('[role="menu"] [data-memo-action="relations"]'));
+		view.toggleCardMenu(memo.id, true, trigger);
+		assert.equal(trigger.getAttribute("aria-expanded"), "false");
+		assert.equal(card.querySelector('[role="menu"]'), null);
+
+		current = null;
+		view.toggleCardMenu(memo.id, true, trigger);
+		assert.equal(h.view.activeMenuMemoId, null);
+		assert.equal(card.querySelector('[role="menu"]'), null);
+
+		current = memo;
+		card.setAttribute("inert", "");
+		view.toggleCardMenu(memo.id, true, trigger);
+		assert.equal(h.view.activeMenuMemoId, null);
+		assert.equal(card.querySelector('[role="menu"]'), null);
+	} finally { h.close(); }
+});
+
 test("桌面已打开的拾星菜单不能操作同一张卡片的新收藏", async () => {
 	const h = await createDesktopMenuPositionFixture();
 	try {
@@ -168,7 +206,7 @@ test("桌面已打开的拾星菜单不能操作同一张卡片的新收藏", as
 			toggleCardMenu(id: string, keyboard: boolean, source: HTMLElement): void;
 			handleFavoritesChanged(refresh: boolean): void;
 		};
-		const memo = createCardMemo({ id: "p0-memo" });
+		const memo = { ...createReferenceMemo(), id: "p0-memo" };
 		let favoriteId = "original";
 		const handled: (string | undefined)[] = [];
 		Object.assign(view, {
@@ -178,20 +216,24 @@ test("桌面已打开的拾星菜单不能操作同一张卡片的新收藏", as
 			handleMemoAction: async (_action: string, _memo: typeof memo, _focus: boolean, _beacon: number, token?: string) => { handled.push(token); },
 			runMemoActionById: Object.getPrototypeOf(view).runMemoActionById,
 		});
-		const row = h.menu.createEl("button", { attr: { "data-memo-id": memo.id, "data-memo-action": "unstar", "data-favorite-id": favoriteId } });
 		const trigger = h.f.card.querySelector<HTMLElement>(".knomo-card-menu")!;
 		h.view.activeMenuMemoId = null;
 		view.toggleCardMenu(memo.id, false, trigger);
 		assert.equal(h.view.activeMenuMemoId, memo.id);
+		const oldRow = h.f.card.querySelector<HTMLElement>('[data-memo-action="unstar"]')!;
+		assert.ok(oldRow);
 
 		favoriteId = "replacement";
 		view.handleFavoritesChanged(true);
 		assert.equal(h.view.activeMenuMemoId, null);
-		await view.runMemoActionById("unstar", memo.id, row);
+		await view.runMemoActionById("unstar", memo.id, oldRow);
 		assert.deepEqual(handled, []);
 
 		view.toggleCardMenu(memo.id, false, trigger);
-		await view.runMemoActionById("unstar", memo.id, row);
+		const newRow = h.f.card.querySelector<HTMLElement>('[data-memo-action="unstar"]')!;
+		assert.ok(newRow && newRow !== oldRow);
+		await view.runMemoActionById("unstar", memo.id, oldRow);
+		await view.runMemoActionById("unstar", memo.id, newRow);
 		assert.deepEqual(handled, ["replacement"]);
 	} finally { h.close(); }
 });

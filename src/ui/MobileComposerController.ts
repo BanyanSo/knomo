@@ -1,3 +1,5 @@
+import { MobileComposerHeight } from "./MobileComposerHeight";
+import { MobileComposerMotion } from "./MobileComposerMotion";
 import { prefersReducedPopupMotion, waitForPopupTransitions } from "./popupTransition";
 import type { LayoutMode } from "./KnomoLayout";
 import {
@@ -71,6 +73,12 @@ export interface MobileComposerControllerOptions {
 	getRootEl: () => HTMLElement | null;
 	getComposerEl: () => HTMLElement | null;
 	getInputEl: () => HTMLElement | null;
+	renderHeightIcon?: (button: HTMLElement, expanded: boolean) => void;
+	heightLabels?: { expand: string; restore: string; full: string; close: string };
+	isOriginCurrent?: () => boolean;
+	canDragClose?: () => boolean;
+	canChangeHeight?: () => boolean;
+	onGeometryChange?: () => void;
 	captureFocusContext?: () => (() => boolean);
 	getComposerBarEl: () => HTMLElement | null;
 	getReferencePreviewEl: () => HTMLElement | null;
@@ -100,6 +108,20 @@ export class MobileComposerController {
 	private mobileCapacitorKeyboardHideHandler: ((event: Event) => void) | null = null;
 	private mobileCapacitorKeyboardHeight: number | null = null;
 	private mobileCapacitorKeyboardDidHideRevision = 0;
+	private height?: MobileComposerHeight;
+	private motion?: MobileComposerMotion;
+
+	getDraftScroll(): number | undefined { return this.height?.draftScroll; }
+
+	interruptHeightGesture(): void { this.height?.interrupt(); }
+
+	freezeBeforeReplacement(): void {
+		this.interruptHeightGesture();
+		if (this.options.isComposerOpen()) this.motion?.freeze();
+	}
+
+	private viewportWidth = 0;
+	private keyboardEpoch = 0;
 	private ignorePreviousKeyboardHide = false;
 	private mobileKeyboardDismissRequest: MobileKeyboardDismissRequest | null = null;
 	private mobileComposerFocusFrameId: number | null = null;
@@ -233,7 +255,8 @@ export class MobileComposerController {
 		}
 	}
 
-	open(): void {
+	open(button?: HTMLElement, changedTarget = false): void {
+		if (changedTarget) this.motion?.reset();
 		if (this.options.isComposerOpen() && (this.mobileComposerPhase === "focusing" || this.mobileComposerPhase === "open")) {
 			this.cancelKeyboardDismissRequest();
 			this.clearFocus();
@@ -257,10 +280,15 @@ export class MobileComposerController {
 		this.mobileComposerLayerEl?.setAttr("aria-hidden", "false");
 		if (this.mobileComposerLayerEl) this.mobileComposerLayerEl.inert = false;
 		this.mobileComposerLayerEl?.toggleClass("is-reduced-motion", prefersReducedPopupMotion(win));
+		if (reopening) this.motion?.resume();
+		else this.motion?.start(button);
+		this.height?.observe();
 		this.mobileComposerLayerEl?.toggleClass("is-open", false);
 		this.mobileComposerLayerEl?.toggleClass("is-closing", false);
 		this.mobileComposerLayerEl?.removeAttribute("data-close-stage");
 		if (this.mobileComposerContentEl) this.mobileComposerContentEl.inert = false;
+		this.viewportWidth = win.innerWidth;
+		this.keyboardEpoch = win.performance.now();
 		this.ignorePreviousKeyboardHide = reopening;
 		this.mobileCapacitorKeyboardHeight = null;
 		if (!reopening) {
@@ -281,6 +309,7 @@ export class MobileComposerController {
 		this.scheduleKeyboardViewportFallback();
 		// 透明面板中的编辑器仍可同步聚焦，键盘停靠位置由后续采样决定。
 		this.options.focusInputNow(false, false, moveToEnd);
+		if (reopening || button || prefersReducedPopupMotion(win)) this.revealMobileComposer();
 		this.queueViewportUpdate();
 		this.scheduleOpenRootSync();
 	}
@@ -292,9 +321,15 @@ export class MobileComposerController {
 		this.clearOpenSyncFrame();
 		this.clearCloseTimer();
 		const round = this.closeRound;
+		this.interruptHeightGesture();
+		this.motion?.pauseEntry();
 		this.mobileComposerPhase = "closing";
 		this.setKeyboardTracking(true);
 		this.clearKeyboardViewportFallback();
+		if (!this.mobileKeyboardHeight && !this.mobileCapacitorKeyboardHeight && !this.mobileComposerBottomOffset
+			&& !prefersReducedPopupMotion(this.options.getWindow())) {
+			this.motion?.returnToButton(this.options.isOriginCurrent ?? (() => true));
+		}
 		this.mobileComposerLayerEl?.toggleClass("is-closing", true);
 		this.mobileComposerLayerEl?.setAttr("data-close-stage", "exit");
 		// 先取消未完成动作，保留编辑器实例、文本与选区。
@@ -382,7 +417,11 @@ export class MobileComposerController {
 		}
 		const win = this.options.getWindow();
 		if (this.mobileWindowResizeHandler === null) {
-			this.mobileWindowResizeHandler = () => this.queueViewportUpdate();
+			this.mobileWindowResizeHandler = () => {
+				if (this.viewportWidth !== win.innerWidth || win.innerHeight > (this.mobileComposerViewportBaselineHeight ?? 0)) {
+					this.handleViewportOrientationChange();
+				} else this.queueViewportUpdate();
+			};
 			win.addEventListener("resize", this.mobileWindowResizeHandler);
 		}
 		if (this.mobileOrientationChangeHandler === null) {
@@ -655,7 +694,7 @@ export class MobileComposerController {
 			topGuard: MOBILE_COMPOSER_TOP_GUARD,
 		});
 		const contentMaxHeightValue = `${measurements.contentMaxHeight}px`;
-		this.mobileComposerInputMaxHeight = measurements.inputMaxHeight;
+		this.mobileComposerInputMaxHeight = this.height?.measure(measurements.contentMaxHeight) ?? measurements.inputMaxHeight;
 		const inputMaxHeightValue = `${this.mobileComposerInputMaxHeight}px`;
 		for (const element of [this.options.getRootEl(), this.mobileComposerLayerEl]) {
 			element?.setCssProps({
@@ -663,7 +702,7 @@ export class MobileComposerController {
 				"--knomo-composer-input-max-height": inputMaxHeightValue,
 			});
 		}
-		return measurements.inputMaxHeight;
+		return this.mobileComposerInputMaxHeight;
 	}
 
 	private ensureLayer(): void {
@@ -676,8 +715,15 @@ export class MobileComposerController {
 			this.mobileComposerLayerEl = layer.layerEl;
 			this.mobileComposerContentEl = layer.contentEl;
 			this.mobileComposerBackdropEl = layer.backdropEl;
+			if (layer.contentEl.ownerDocument?.defaultView) {
+				this.motion = new MobileComposerMotion(layer.layerEl, layer.contentEl, () => this.revealMobileComposer());
+				this.height = new MobileComposerHeight(layer.contentEl, layer.backdropEl, this.options,
+					() => this.scheduleResize(), () => this.mobileComposerPhase === "open",
+					() => !this.mobileKeyboardHeight && !this.mobileComposerBottomOffset && !!this.motion?.reliableTarget()
+						&& !prefersReducedPopupMotion(this.options.getWindow()) && this.options.isOriginCurrent?.() !== false);
+			}
 			this.options.registerBackdropClick(layer.backdropEl, (event) => {
-				if (event.target === layer.backdropEl) {
+				if (event.target === layer.backdropEl && this.mobileComposerPhase !== "closing" && !this.motion?.contains(event)) {
 					this.options.closeComposerKeepingDraft();
 				}
 			});
@@ -709,6 +755,8 @@ export class MobileComposerController {
 	}
 
 	private clearLayerState(): void {
+		this.height?.reset();
+		this.motion?.reset();
 		clearMobileComposerLayerState(this.mobileComposerLayerEl);
 		this.mobileComposerLayerEl?.toggleClass("is-active", false);
 		this.mobileComposerLayerEl?.setAttr("aria-hidden", "true");
@@ -737,6 +785,8 @@ export class MobileComposerController {
 
 	private removeLayer(): void {
 		this.detachLayer();
+		this.height = undefined;
+		this.motion = undefined;
 		this.mobileComposerLayerEl = null;
 		this.mobileComposerContentEl = null;
 		this.mobileComposerBackdropEl = null;
@@ -770,6 +820,12 @@ export class MobileComposerController {
 		this.mobileKeyboardDockFrameId = this.options.getWindow().requestAnimationFrame(() => {
 			this.mobileKeyboardDockFrameId = null;
 			this.updateKeyboardMetrics();
+			if (this.mobileComposerPhase === "open") this.options.onGeometryChange?.();
+			if (this.mobileComposerPhase === "open" && this.mobileComposerLayerEl?.hasClass("has-create-origin")) {
+				this.updateMeasurements();
+				this.options.resizeInput();
+				this.refreshToolbarAnchorAndDock();
+			}
 			if (this.mobileComposerPhase === "focusing" && this.mobileComposerDockSource !== "fallback") {
 				this.updateMeasurements();
 				this.options.resizeInput();
@@ -834,24 +890,29 @@ export class MobileComposerController {
 	}
 
 	private handleViewportOrientationChange(): void {
-		if (this.mobileKeyboardHeight === 0 && this.mobileComposerBottomOffset === 0) {
-			this.mobileComposerViewportBaselineHeight = this.options.getWindow().innerHeight;
-			this.mobileComposerDockTop = this.mobileComposerViewportBaselineHeight;
-			this.mobileComposerDockSource = "fallback";
-		}
+		this.interruptHeightGesture();
+		const win = this.options.getWindow();
+		this.viewportWidth = win.innerWidth;
+		this.keyboardEpoch = win.performance.now();
+		this.mobileCapacitorKeyboardHeight = null;
+		this.mobileComposerViewportBaselineHeight = win.innerHeight;
+		this.mobileComposerDockTop = win.innerHeight;
+		this.mobileComposerDockSource = "fallback";
 		this.scheduleResize();
 		this.queueViewportUpdate();
 	}
 
 	private getComposerDockTop(win: Window, baselineHeight: number, viewport: VisualViewport | null | undefined): MobileComposerDockTop {
 		const virtualKeyboardRect = this.getVirtualKeyboard(win)?.boundingRect;
+		const floating = virtualKeyboardRect && virtualKeyboardRect.height > 0 &&
+			(virtualKeyboardRect.y + virtualKeyboardRect.height < baselineHeight - 2 || virtualKeyboardRect.width < win.innerWidth * 0.9);
 		const composerDock = calculateMobileComposerDockTop({
 			baselineHeight,
 			windowHeight: win.innerHeight,
 			viewportOffsetTop: viewport === undefined || viewport === null ? null : viewport.offsetTop,
 			viewportHeight: viewport === undefined || viewport === null ? null : viewport.height,
-			capacitorKeyboardHeight: this.mobileCapacitorKeyboardHeight,
-			virtualKeyboardRectY: virtualKeyboardRect === undefined ? null : virtualKeyboardRect.y,
+			capacitorKeyboardHeight: floating ? null : this.mobileCapacitorKeyboardHeight,
+			virtualKeyboardRectY: floating || virtualKeyboardRect === undefined ? null : virtualKeyboardRect.y,
 			virtualKeyboardRectHeight: virtualKeyboardRect === undefined ? null : virtualKeyboardRect.height,
 		});
 		return composerDock;
@@ -889,6 +950,7 @@ export class MobileComposerController {
 	}
 
 	private handleCapacitorKeyboardShow(event: Event): void {
+		if (event.timeStamp > 0 && event.timeStamp < this.keyboardEpoch) return;
 		if (this.options.getLayout() !== "mobile" || !this.options.isComposerOpen() || this.mobileComposerPhase === "closing") {
 			return;
 		}
@@ -901,6 +963,7 @@ export class MobileComposerController {
 	}
 
 	private handleCapacitorKeyboardHide(event: Event): void {
+		if (event.timeStamp > 0 && event.timeStamp < this.keyboardEpoch) return;
 		if (this.options.getLayout() !== "mobile" || !this.options.isComposerOpen() || this.mobileComposerPhase === "closing") {
 			return;
 		}
@@ -966,6 +1029,7 @@ export class MobileComposerController {
 		this.clearKeyboardViewportFallback();
 		// 先提交停靠位置和透明起点，再淡入，避免首个可见帧从窗口底边追赶键盘。
 		if (this.mobileComposerContentEl) void this.options.getWindow().getComputedStyle(this.mobileComposerContentEl).opacity;
+		this.motion?.reveal();
 		this.mobileComposerLayerEl?.toggleClass("is-open", true);
 		this.mobileComposerPhase = "open";
 	}
@@ -1074,7 +1138,9 @@ export class MobileComposerController {
 		this.mobileComposerToolbarWrapperBottom = toolbarWrapperBottom;
 		this.mobileComposerToolbarAnchorBottom = toolbarAnchor.bottom;
 		this.mobileComposerToolbarAnchorSource = toolbarAnchor.source;
-		this.mobileComposerToolbarAnchorInset = Math.max(0, contentBottom - toolbarAnchor.bottom);
+		const feedback = contentEl.querySelector?.<HTMLElement>(".knomo-image-status:not([hidden])")
+			?? contentEl.querySelector?.<HTMLElement>(".knomo-status:not(:empty)");
+		this.mobileComposerToolbarAnchorInset = Math.max(0, contentBottom - Math.max(toolbarAnchor.bottom, feedback?.getBoundingClientRect().bottom ?? 0));
 	}
 
 	private getToolbarVisualAnchorBottom(

@@ -592,6 +592,7 @@ export class FallbackMemoCatalogStore implements MemoCatalogStore {
 	listFileHeaders(): Promise<CatalogFileHeader[]> { return this.run((store) => store.listFileHeaders()); }
 	async count(request: CatalogQueryFilter, signal?: AbortSignal): Promise<CatalogQueryCountResult> {
 		const result = await this.run((store, readSignal) => store.count(request, readSignal), signal);
+		signal?.throwIfAborted();
 		return { ...result, lifecycle: this.getLifecycle() };
 	}
 	async query(request: CatalogQuery, signal?: AbortSignal): Promise<CatalogQueryPage> {

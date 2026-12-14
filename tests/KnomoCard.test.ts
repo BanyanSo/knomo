@@ -15,9 +15,9 @@ test("查看那一天只出现在随机批次卡片，整日详情沿用普通 D
 	await ensureObsidianStub();
 	const { renderKnomoMemoCard } = await import("../src/ui/KnomoCard");
 	for (const randomCard of [true, false]) {
-		const root = new TestElement("div");
-		renderKnomoMemoCard(root.asHtml(), createReferenceMemo(), {
-			generation: 1, renderIndex: 0, includeActions: true, randomCard, activeMenuMemoId: null,
+		const root = new TestElement("div"), memo = createReferenceMemo();
+		renderKnomoMemoCard(root.asHtml(), memo, {
+			generation: 1, renderIndex: 0, includeActions: true, randomCard, activeMenuMemoId: memo.id,
 			formatDisplayTime: value => value, getMarkdownPriority: () => "normal", getMemoCardPreview: item => ({ text: item.contentSnapshot, images: [] }),
 			queueMemoMarkdown: () => {}, renderMemoCardImages: () => {}, queueSourceReferenceMarkdown: () => {},
 		});
@@ -36,7 +36,7 @@ test("引用和复制链接使用固定简洁文案，有无自身锚点均与�
 	for (const anchor of [null, "own-anchor"]) {
 		const root = new TestElement("div"), memo = createReferenceMemo(anchor);
 		renderKnomoMemoCard(root.asHtml(), memo, {
-			generation: 1, renderIndex: 0, includeActions: true, randomCard: false, activeMenuMemoId: null,
+			generation: 1, renderIndex: 0, includeActions: true, randomCard: false, activeMenuMemoId: memo.id,
 			formatDisplayTime: value => value, getMarkdownPriority: () => "normal", getMemoCardPreview: item => ({ text: item.contentSnapshot, images: [] }),
 			queueMemoMarkdown: () => {}, renderMemoCardImages: () => {}, queueSourceReferenceMarkdown: () => {},
 		});
@@ -94,7 +94,7 @@ test("拾星卡片保留 Daily 分钟或秒精度，只有记录时间可打开�
 		for (const sort of ["note", "starred"] as const) {
 			const root = new TestElement("div");
 			renderKnomoMemoCard(root.asHtml(), memo, {
-				generation: 1, renderIndex: 0, includeActions: true, randomCard: false, activeMenuMemoId: null,
+				generation: 1, renderIndex: 0, includeActions: true, randomCard: false, activeMenuMemoId: memo.id,
 				favoriteTime: getFavoriteTimePresentation(memo, sort, context),
 				formatDisplayTime: value => value, getMarkdownPriority: () => "normal",
 				getMemoCardPreview: () => ({ text: "memo", images: [] }), queueMemoMarkdown: () => {},
@@ -278,7 +278,7 @@ test("memo card action menu includes open daily in the requested order", async (
 		renderIndex: 0,
 		includeActions: true,
 		randomCard: false,
-		activeMenuMemoId: null,
+		activeMenuMemoId: "memo-1",
 		formatDisplayTime: (value) => value,
 		getMarkdownPriority: () => "normal" as const,
 		getMemoCardPreview: (memo) => ({ text: memo.contentSnapshot, images: [] }),
@@ -424,7 +424,7 @@ test("renders Time buoy card states with the project icon and a today wave witho
 			includeActions: true,
 			randomCard: false,
 			timeBuoy: { status, label: `Time buoy ${status}` },
-			activeMenuMemoId: null,
+			activeMenuMemoId: "memo-1",
 			formatDisplayTime: (value) => value,
 			getMarkdownPriority: () => "normal" as const,
 			getMemoCardPreview: (memo) => ({ text: memo.contentSnapshot, images: [] }),
@@ -461,7 +461,7 @@ test("灯标保留时间精度和读屏名称，合并态同时显示灯塔和�
 		const root = new TestElement("div"), memo = createReferenceMemo();
 		memo.catalog!.observation.time = time;
 		renderKnomoMemoCard(root.asHtml(), memo, {
-			generation: 1, renderIndex: 0, includeActions: true, randomCard: false, activeMenuMemoId: null,
+			generation: 1, renderIndex: 0, includeActions: true, randomCard: false, activeMenuMemoId: memo.id,
 			beacon: { selection: 7, top: true }, timePresentation: { mode: "full" },
 			timeBuoy: status ? { status, label: "Time buoy " + status } : undefined,
 			formatDisplayTime: value => value, getMarkdownPriority: () => "normal",
@@ -779,8 +779,9 @@ test("来源图标独立于异步 Markdown 容器，菜单统一引用图标", a
 	const root = new TestElement("div");
 	let target: HTMLElement | undefined;
 	let markdown = "";
-	renderKnomoMemoCard(root.asHtml(), createReferenceMemo(), {
-		generation: 1, renderIndex: 0, includeActions: true, randomCard: false, activeMenuMemoId: null,
+	const memo = createReferenceMemo();
+	renderKnomoMemoCard(root.asHtml(), memo, {
+		generation: 1, renderIndex: 0, includeActions: true, randomCard: false, activeMenuMemoId: memo.id,
 		formatDisplayTime: value => value, getMarkdownPriority: () => "normal",
 		getMemoCardPreview: item => ({ text: item.contentSnapshot, images: [] }),
 		queueMemoMarkdown: () => {}, renderMemoCardImages: () => {},

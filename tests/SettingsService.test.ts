@@ -92,6 +92,30 @@ test("减少玻璃效果作为设备偏好保存，重载保留且失败不发�
 	assert.equal(service.getSettings().reduceGlassEffects, false);
 });
 
+test("长卡片折叠默认关闭，仅本机保存并通知所有打开的窗格", async () => {
+	const { SettingsService } = await loadSettingsService();
+	const plugin = await createPlugin({}, { settings: { ...createSettings(), autoFoldLongCards: true } });
+	let local: unknown = null;
+	Object.assign(plugin.app, {
+		loadLocalStorage: () => local,
+		saveLocalStorage: (_key: string, value: unknown) => { local = value; },
+	});
+	const service = new SettingsService(plugin as never);
+	await service.loadSettings();
+	assert.equal(service.getSettings().autoFoldLongCards, false);
+	const notifications: boolean[] = [];
+	for (let pane = 0; pane < 2; pane++) service.onChanged(() => notifications.push(service.getSettings().autoFoldLongCards === true));
+	await service.updateSettings({ autoFoldLongCards: true });
+	await service.loadSettings();
+	assert.equal(service.getSettings().autoFoldLongCards, true);
+	await service.updateSettings({ autoFoldLongCards: false });
+	assert.deepEqual(notifications, [true, true, true, true, false, false]);
+	assert.equal(plugin.saveCalls, 0);
+	local = { autoFoldLongCards: "true" };
+	await service.loadSettings();
+	assert.equal(service.getSettings().autoFoldLongCards, false);
+});
+
 test("enables Time Buoy by default when no setting was persisted", async () => {
 	const { SettingsService } = await loadSettingsService();
 	const legacySettings = { ...createSettings() } as Partial<KnomoSettings>;

@@ -16,6 +16,31 @@ export const mobilePopupText = {
 	reference: "> 引用原文：保留引用，直到用户明确清除。",
 };
 
+// JSDOM 没有布局，候选交互用例显式提供锚点和可见行的尺寸。
+export function mockMobileSuggestionLayout(input: ComposerInput): void {
+	const win = input.ownerDocument.defaultView!;
+	input.composer.coordsAtPos = () => new win.DOMRect(20, 400, 0, 24);
+	input.composer.view.scrollDOM.getBoundingClientRect = () => new win.DOMRect(14, 392, 340, 150);
+	const prototype = win.HTMLElement.prototype;
+	prototype.setCssProps ??= function (props) {
+		for (const [name, value] of Object.entries(props)) this.style.setProperty(name, value);
+	};
+	prototype.detach ??= function () { this.remove(); };
+	if (!win.Node.prototype.instanceOf) Object.assign(win.Node.prototype, {
+		instanceOf(this: Node, type: new () => Node) { return this instanceof type; },
+	});
+	const offsetHeight = Object.getOwnPropertyDescriptor(prototype, "offsetHeight")!.get!;
+	const clientHeight = Object.getOwnPropertyDescriptor(win.Element.prototype, "clientHeight")!.get!;
+	Object.defineProperties(prototype, {
+		offsetHeight: { configurable: true, get(this: HTMLElement) {
+			return this.matches(".knomo-suggest-mobile .suggestion-item") ? 44 : offsetHeight.call(this);
+		} },
+		clientHeight: { configurable: true, get(this: HTMLElement) {
+			return this.matches(".knomo-suggest-mobile .knomo-suggest-list") ? 88 : clientHeight.call(this);
+		} },
+	});
+}
+
 interface FixtureView {
 	composerEl: HTMLElement;
 	inputEl: ComposerInput;
@@ -45,7 +70,7 @@ export async function createMobilePopupFixture(action: MobilePopupAction = "save
 	const { KnomoView } = await import("../../src/ui/KnomoView");
 	const { renderComposerReferencePreview } = await import("../../src/ui/KnomoComposer");
 	const { renderKnomoScopePopover } = await import("../../src/ui/KnomoHeaderSearch");
-	const { renderKnomoMemoCard } = await import("../../src/ui/KnomoCard");
+	const { renderKnomoMemoCard, renderMemoCardMenu } = await import("../../src/ui/KnomoCard");
 	const errors: Error[] = [];
 	const virtualConsole = new VirtualConsole();
 	virtualConsole.on("jsdomError", error => errors.push(error));
@@ -155,6 +180,7 @@ export async function createMobilePopupFixture(action: MobilePopupAction = "save
 	const dailyButton = card.querySelector<HTMLButtonElement>("[data-memo-time-open='daily']")!;
 	return {
 		win, root, layer, view, popup, calls, button, dailyButton, scopeMenu, card,
+		mountDesktopMenu: () => renderMemoCardMenu(card.querySelector<HTMLElement>(".knomo-card-head")!, memo(), { randomCard: false }),
 		snapshot: () => ({ calls: [...calls], text: view.inputEl.value, editing: view.editingMemo?.id ?? null, reference: view.quoteReferenceText, composerOpen: view.composerOpen }),
 		openPopup(kind: MobilePopupKind) {
 			popup.scopeMenuOpen = kind === "scope";

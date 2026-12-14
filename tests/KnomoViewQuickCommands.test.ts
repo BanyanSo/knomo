@@ -126,10 +126,11 @@ test("保存或输入法组合期间的新建不重开或聚焦编辑器", async
 	}
 });
 
-test("五个功能命令调用共享入口且收起输入时保留会话", async () => {
+test("导航命令调用共享入口且收起输入时保留会话", async () => {
 	for (const [command, expected] of [
 		["random-revisit", "random"], ["shuffle-day", "shuffleDay"], ["time-buoy", "time-buoy"],
 		["record-stats", "record-stats"], ["on-this-day", "anniversary"],
+		["favorites", "favorites"], ["things", "things"],
 	] as const) {
 		const h = await harness();
 		const editing = { observationHandle: {} };
@@ -206,4 +207,20 @@ test("那年今日在闰日使用本地 02-29，不添加过去年份条件", as
 	context.mock.timers.enable({ apis: ["Date"], now: new Date(2024, 1, 29, 12).getTime() });
 	h.view.executeQuickCommand("on-this-day");
 	assert.deepEqual(h.view.buildCatalogActiveQuery(false), { monthDay: "02-29", excludeDate: "2024-02-29" });
+});
+
+test("new memo reopens a closing mobile controller and ignores inactive views", async () => {
+	const { view, events } = await harness();
+	view.currentLayout = "mobile";
+	view.composerOpen = true;
+	let active = false;
+	Object.assign(view, {
+		app: { workspace: { getActiveViewOfType: () => active ? view : null } },
+		mobileComposerController: { getPhase: () => "closing", open: () => events.push("reopen") },
+	});
+	view.executeQuickCommand("new-memo");
+	assert.deepEqual(events, []);
+	active = true;
+	view.executeQuickCommand("new-memo");
+	assert.deepEqual(events, ["reopen"]);
 });

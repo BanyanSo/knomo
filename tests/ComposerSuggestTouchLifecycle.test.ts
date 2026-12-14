@@ -5,7 +5,7 @@ import { undoDepth } from "@codemirror/commands";
 import { MobileComposerController } from "../src/ui/MobileComposerController";
 import { ComposerSaveShortcutController } from "../src/ui/ComposerSaveShortcutController";
 import { formatTimeBuoyDate } from "../src/utils/timeBuoyDate";
-import { createMobilePopupFixture } from "./helpers/mobilePopupFixture";
+import { createMobilePopupFixture, mockMobileSuggestionLayout } from "./helpers/mobilePopupFixture";
 
 // 复用生产 Composer 接线，并接入真实浮层控制器、窗口焦点入口和首击恢复。
 async function fixture(kind: "tag" | "link") {
@@ -74,7 +74,10 @@ async function fixture(kind: "tag" | "link") {
 	input.composer.reset(initial);
 	input.setSelectionRange(cursor, cursor);
 	input.composer.view.focus();
-	if (kind === "tag") view.tagSuggest.open(); else view.wikiLinkSuggest.openForCurrentRange();
+	mockMobileSuggestionLayout(input);
+	if (kind === "tag") view.tagSuggest.open();
+	else view.wikiLinkSuggest.openForCurrentRange();
+	await clock.advance(16);
 	const popup = f.win.document.querySelector<HTMLElement>(".knomo-native-suggest")!;
 	assert.ok(popup);
 	const list = popup.querySelector<HTMLElement>(".knomo-suggest-list")!;

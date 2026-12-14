@@ -1,3 +1,5 @@
+import { advanceMarkdownFence, readMarkdownSourceLines } from "./markdownLines";
+
 export type ParsedMarkdownImageSyntax = "obsidian_embed" | "markdown_image";
 
 export interface ParsedMarkdownImage {
@@ -227,25 +229,15 @@ function findClosingBracket(content: string, start: number): number {
 }
 
 function findFencedCodeEnd(content: string, start: number): number | null {
-	if (start > 0 && content.charAt(start - 1) !== "\n") {
+	const previous = content.charAt(start - 1);
+	if (start > 0 && previous !== "\n" && previous !== "\r") {
 		return null;
 	}
-	const lineEnd = findLineEnd(content, start);
-	const openingLine = content.slice(start, lineEnd);
-	const openingMatch = openingLine.match(/^ {0,3}(`{3,}|~{3,})/);
-	if (openingMatch === null) {
-		return null;
-	}
-	const fenceChar = openingMatch[1].charAt(0);
-	const fenceLength = openingMatch[1].length;
-	let lineStart = lineEnd < content.length ? lineEnd + 1 : content.length;
-	while (lineStart < content.length) {
-		const closingLineEnd = findLineEnd(content, lineStart);
-		const line = content.slice(lineStart, closingLineEnd);
-		if (isClosingFence(line, fenceChar, fenceLength)) {
-			return closingLineEnd < content.length ? closingLineEnd + 1 : content.length;
-		}
-		lineStart = closingLineEnd < content.length ? closingLineEnd + 1 : content.length;
+	let fence: string | null = null;
+	for (const { line, nextStart } of readMarkdownSourceLines(content, start)) {
+		const wasFenced = fence !== null;
+		fence = advanceMarkdownFence(line, fence);
+		if (fence === null) return wasFenced ? nextStart : null;
 	}
 	return content.length;
 }
@@ -305,32 +297,12 @@ function findUnescapedCharacter(content: string, start: number, target: string):
 	return -1;
 }
 
-function isClosingFence(line: string, fenceChar: string, fenceLength: number): boolean {
-	let index = 0;
-	while (index < line.length && index < 3 && line.charAt(index) === " ") {
-		index += 1;
-	}
-	let markerLength = 0;
-	while (line.charAt(index + markerLength) === fenceChar) {
-		markerLength += 1;
-	}
-	if (markerLength < fenceLength) {
-		return false;
-	}
-	return line.slice(index + markerLength).trim().length === 0;
-}
-
 function countBackticks(content: string, start: number): number {
 	let index = start;
 	while (content.charAt(index) === "`") {
 		index += 1;
 	}
 	return index - start;
-}
-
-function findLineEnd(content: string, start: number): number {
-	const lineEnd = content.indexOf("\n", start);
-	return lineEnd === -1 ? content.length : lineEnd;
 }
 
 function skipWhitespace(content: string, start: number): number {

@@ -1,4 +1,5 @@
 import { controlWindowClock } from "./helpers/windowClock";
+import { mockMobileSuggestionLayout } from "./helpers/mobilePopupFixture";
 import { LocalComposerDraftStore, type LocalComposerDraft } from "../src/ui/LocalComposerDraftStore";
 import test, { before } from "node:test";
 import assert from "node:assert/strict";
@@ -650,6 +651,7 @@ test("mobile Tag Suggest accepts row taps and rejects stale or scrolling gesture
 	prototype.removeClass = function(this: HTMLElement, name: string) { this.classList.remove(name); };
 	prototype.toggleClass = function(this: HTMLElement, name: string, enabled: boolean) { this.classList.toggle(name, enabled); };
 	(win.document.getElementById("host") as HTMLElement).classList.add("knomo-mobile-composer-layer");
+	mockMobileSuggestionLayout(editor.input);
 	let selections = 0;
 	let tags = ["alpha"];
 	let tagRevision = 1;
@@ -658,11 +660,12 @@ test("mobile Tag Suggest accepts row taps and rejects stale or scrolling gesture
 	} as never);
 	const unregister = suggest.registerLifecycle();
 	const initial = "before #alph after";
-	const open = (count = 1) => {
+	const open = async (count = 1) => {
 		editor.reset(initial);
 		editor.input.setSelectionRange(12, 12);
 		editor.view.focus();
 		suggest.open();
+		await clock.advance(16);
 		const popup = win.document.querySelector<HTMLElement>(".knomo-tag-suggest-mobile")!;
 		assert.ok(popup);
 		const list = popup.querySelector<HTMLElement>(".knomo-suggest-list")!;
@@ -677,7 +680,7 @@ test("mobile Tag Suggest accepts row taps and rejects stale or scrolling gesture
 	};
 	try {
 		for (const targetKind of ["row", "label", "held-label"] as const) {
-			const { row } = open();
+			const { row } = await open();
 			const target = targetKind === "row" ? row : row.firstElementChild as HTMLElement;
 			const before = selections;
 			pointer(target, "pointerdown");
@@ -711,7 +714,7 @@ test("mobile Tag Suggest accepts row taps and rejects stale or scrolling gesture
 			assert.equal(editor.input.value, "before #alpha after");
 		}
 		for (const invalid of ["up-distance", "return", "scroll", "scroll-event", "outside", "cancel", "second-finger", "selection", "composition", "readonly", "reset"] as const) {
-			const { popup, list, row } = open();
+			const { popup, list, row } = await open();
 			const before = selections;
 			pointer(row, "pointerdown");
 			if (invalid === "return") { pointer(row, "pointermove", 40); pointer(row, "pointermove"); }
@@ -736,7 +739,7 @@ test("mobile Tag Suggest accepts row taps and rejects stale or scrolling gesture
 		}
 		tags = ["alpha", "alphabet"];
 		tagRevision++;
-		const { popup, list, row } = open(2);
+		const { popup, list, row } = await open(2);
 		assert.equal(list.children.length, 2);
 		pointer(row, "pointerdown");
 		pointer(list.children[1] as HTMLElement, "pointerup");
@@ -1737,14 +1740,30 @@ test("原文变化后保留恢复文字和旧句柄，仅显式重选目标沿�
 	const f = environment("valuable edit");
 	try {
 		const view = await draftSession(f.editor, f.win);
-		const { TFile } = await import("obsidian");
+		const { Notice, TFile } = await import("obsidian");
+		const { t } = await import("../src/i18n");
+		const notices = (Notice as unknown as { messages: string[] }).messages;
+		const initialNoticeCount = notices.length;
 		const memo = sessionMemo("old-revision"); view.editingMemo = memo;
 		const originalHandle = memo.catalog!.observationHandle;
 		view.app = { vault: { getAbstractFileByPath: () => new TFile(), read: async () => "changed source" } };
 		await view.validateRestoredDraft(view.captureLocalDraft());
 		assert.equal(view.restoredEditNeedsTarget, true);
 		assert.equal(memo.catalog!.observationHandle, originalHandle);
-		await view.saveInput(); assert.equal(f.editor.input.value, "valuable edit");
+		const feedback: Array<{ message: string; error: boolean }> = [];
+		Object.assign(view, {
+			currentLayout: "mobile", statusEl: { isConnected: true },
+			updateStatus: (message: string, error: boolean) => { feedback.push({ message, error }); },
+		});
+		await view.saveInput();
+		assert.deepEqual(feedback, [{ message: t("composer.draftTargetChanged"), error: true }]);
+		assert.equal(notices.length, initialNoticeCount);
+		assert.equal(f.editor.input.value, "valuable edit");
+
+		view.currentLayout = "desktop";
+		await view.saveInput();
+		assert.deepEqual(notices.slice(initialNoticeCount), [t("composer.draftTargetChanged")]);
+		assert.equal(f.editor.input.value, "valuable edit");
 		const freshTarget = sessionMemo("explicit-new-selection");
 		Object.assign(freshTarget.catalog!.observationHandle, { startLine: 0, endLine: 1, rawBlockHash: "raw" });
 		const before = f.editor.view.state;
@@ -1903,7 +1922,7 @@ test("Tag Suggest reuses calculations for unchanged candidates and query, includ
 		toggleClass(this: HTMLElement, name: string, enabled: boolean) { this.classList.toggle(name, enabled); },
 	});
 	let reads = 0;
-	const tags = new Proxy(["alpha", "beta"], { get(target, key, receiver) {
+	const tags = new Proxy(["alpha", "beta", "gamma"], { get(target, key, receiver) {
 		if (typeof key === "string" && /^\d+$/.test(key)) reads++;
 		return Reflect.get(target, key, receiver);
 	} });
@@ -1917,6 +1936,16 @@ test("Tag Suggest reuses calculations for unchanged candidates and query, includ
 			editor.reset(`#${query}`); editor.view.focus(); suggest.open();
 			const baseline = reads;
 			const popup = win.document.querySelector(".suggestion-container");
+			if (query === "") {
+				const options = popup!.querySelectorAll('[role="option"]');
+				const changes = new win.MutationObserver(() => {});
+				changes.observe(popup!, { subtree: true, attributes: true, attributeFilter: ["aria-selected"] });
+				editor.input.dispatchEvent(new win.KeyboardEvent("keydown", { key: "End" }));
+				assert.deepEqual(changes.takeRecords().map(record => record.target), [options[0], options[2]]);
+				changes.disconnect();
+				assert.equal(popup!.querySelector('[aria-selected="true"]'), options[2]);
+				assert.equal(editor.input.getAttribute("aria-activedescendant"), options[2].id);
+			}
 			for (let i = 0; i < 10; i++) {
 				suggest.refresh();
 				editor.input.dispatchEvent(new win.KeyboardEvent("keyup", { key: "ArrowLeft" }));
@@ -1926,7 +1955,7 @@ test("Tag Suggest reuses calculations for unchanged candidates and query, includ
 			snapshot.revision++;
 			suggest.refresh();
 			assert.equal(reads, baseline, "无关索引发布不重复过滤候选");
-			snapshot.suggestions = new Proxy(["alpha", "beta"], { get(target, key, receiver) {
+			snapshot.suggestions = new Proxy(["alpha", "beta", "gamma"], { get(target, key, receiver) {
 				if (typeof key === "string" && /^\d+$/.test(key)) reads++;
 				return Reflect.get(target, key, receiver);
 			} });

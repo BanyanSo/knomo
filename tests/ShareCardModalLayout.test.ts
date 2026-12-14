@@ -6,7 +6,7 @@ import { build } from "esbuild";
 // 原生 Modal 的系统行为仍由实机验收负责；此宿主夹具验证真实产品控制器与 CSS。
 const host = `
 export const Platform = { isMobile:false };
-export function getLanguage() { return 'en'; }
+export function getLanguage() { return document.documentElement.lang; }
 export class TFile {}
 export function setIcon(el, icon) { el.textContent="↗"; el.dataset.icon=icon; }
 export class Modal {
@@ -38,8 +38,9 @@ window.shareModalTest={KnomoShareCardModal,createShareCardSnapshot,ShareCardErro
 		const page = await browser.newPage({ acceptDownloads: true });
 		for (const [width, height] of [[320, 568], [390, 844], [844, 390], [768, 1024], [1100, 800]]) for (const theme of ["theme-light", "theme-dark", "theme-custom"]) {
 			const realOutput = theme === "theme-light" && (width === 390 || width === 1100);
+			const chinese = theme === "theme-dark";
 			await page.setViewportSize({ width, height });
-			await page.setContent(`<body class="${theme} ${width < 1000 ? "is-mobile is-phone" : ""}"><button id="return">Card menu</button></body>`);
+			await page.setContent(`<html lang="${chinese ? "zh-CN" : "en"}"><body class="${theme} ${width < 1000 ? "is-mobile is-phone" : ""}"><button id="return">Card menu</button></body></html>`);
 			await page.addStyleTag({ content: mobileModalCss });
 			await page.addStyleTag({ content: `*{box-sizing:border-box} body{margin:0;--background-primary:#fff;--background-secondary:#eee;--text-normal:#222;--text-muted:#666;--interactive-accent:#7860b8;--text-accent:#7860b8;--font-ui-small:13px;font:15px Arial}.theme-dark{--background-primary:#222;--background-secondary:#333;--text-normal:#eee;--text-muted:#bbb}.theme-custom{--background-primary:#f5f1dc;--background-secondary:#e8e1c4;--text-normal:#493c27;--interactive-accent:#086f65;--text-accent:#086f65;font-size:24px}.modal-container{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}.modal{position:relative;background:var(--background-primary);color:var(--text-normal)}button{font:inherit} .modal-title{font-size:20px;line-height:28px}` + readFileSync("styles.css", "utf8") });
 			await page.evaluate(() => {
@@ -83,8 +84,10 @@ window.shareModalTest={KnomoShareCardModal,createShareCardSnapshot,ShareCardErro
 			await page.locator(".knomo-share-preview > img").waitFor();
 			assert.equal(await page.locator(".knomo-share-status").textContent(), "");
 			assert.equal(await page.getByRole("button", { name: "Retry", exact: true }).count(), 0);
-			assert.equal(await page.locator(".knomo-share-templates > button").count(), 4);
-			assert.deepEqual(await page.locator(".knomo-share-templates > button").allTextContents(), ["Paper", "Daybook", "Reflection", "Midnight"]);
+			const close = page.getByRole("button", { name: chinese ? "关闭图片分享" : "Close image sharing", exact: true });
+			const templates = page.getByRole("group", { name: chinese ? "图片模板" : "Image templates", exact: true });
+			assert.equal(await close.count(), 1);
+			assert.deepEqual(await templates.getByRole("button").allTextContents(), chinese ? ["素页", "日序", "观照", "墨夜"] : ["Paper", "Daybook", "Reflection", "Midnight"]);
 			assert.ok(await page.locator(".knomo-share-templates > button").evaluateAll((buttons: HTMLElement[]) => buttons.every(button => {
 				const decoration = getComputedStyle(button, "::after").content;
 				return decoration === "none" || decoration === "normal" || decoration === '""';
@@ -121,7 +124,7 @@ window.shareModalTest={KnomoShareCardModal,createShareCardSnapshot,ShareCardErro
 				assert.ok(geometry.closeRightGap <= 20, `${width}/${height}/${theme}: close button at right edge`);
 			}
 			assert.ok(geometry.buttonCursors.every((cursor: string) => cursor === "pointer"));
-			assert.equal(await page.locator(".knomo-share-close[aria-label], .knomo-share-preview[aria-label], .knomo-share-templates[aria-label]").count(), 0);
+			assert.equal(await page.locator(".knomo-share-preview[aria-label]").count(), 0);
 			assert.equal(await page.locator(".knomo-share-preview > img").getAttribute("alt"), "");
 			if (realOutput) {
 				await page.locator('[data-template="reflection"]').click();
@@ -193,7 +196,8 @@ window.shareModalTest={KnomoShareCardModal,createShareCardSnapshot,ShareCardErro
 				assert.equal(await page.locator(".knomo-share-status").textContent(), "");
 				assert.deepEqual(await page.evaluate(() => (window as any).sharedFiles), Array(3).fill("Knomo-20261027-083000.png"));
 			}
-			await page.locator(".knomo-share-close").click();
+			if (width >= 1000) await close.press("Enter");
+			else await close.click();
 			assert.equal(await page.locator("iframe").count(), 0);
 			assert.equal(await page.evaluate(() => document.activeElement?.id), "return");
 			assert.deepEqual(await page.evaluate(() => (window as any).shareModalState), { reads: 1, locks: 1, unlocks: 1 });

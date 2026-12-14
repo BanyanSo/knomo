@@ -69,6 +69,16 @@ test("reports source ranges without rewriting full-width markers", () => {
 	}]);
 });
 
+test("only a valid closing fence exposes buoy tokens and triggers at original CRLF offsets", () => {
+	const content = ["```lang`info", "first @2026-07-20", "   ~~~text", "   ~~~\u00a0", "example @2026-07-21",
+		" ~~~~ \t", "表情 🌱 ＠2026-07-22"].join("\r\n");
+	const matches = parseTimeBuoyMatches(content);
+	assert.deepEqual(matches.map(match => match.targetDate), ["2026-07-20", "2026-07-22"]);
+	assert.deepEqual(matches.map(match => content.slice(match.start, match.end)), ["@2026-07-20", "＠2026-07-22"]);
+	assert.equal(isTimeBuoyTriggerAt(content, content.indexOf("@2026-07-21")), false);
+	assert.equal(isTimeBuoyTriggerAt(content, content.indexOf("＠2026-07-22")), true);
+});
+
 test("detects direct at-sign trigger only at a legal unprotected token start", () => {
 	assert.equal(isTimeBuoyTriggerAt("回看 @", 3), true);
 	assert.equal(isTimeBuoyTriggerAt("回看 ＠", 3), true);

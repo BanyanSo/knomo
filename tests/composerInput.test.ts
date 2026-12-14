@@ -33,6 +33,17 @@ test("detects tag query around the cursor", () => {
 	assert.equal(getTagQueryAtCursor("今天#pro", 6), null);
 });
 
+test("requires a collapsed cursor at the tag end and accepts adjacent punctuation", () => {
+	for (const suffix of ["ning", "123", "/5k", "步", "_log", "-log", "𠮷", "\u0301", "😀", "🇨🇳", "★"]) {
+		assert.equal(getTagQueryAtCursor("#run" + suffix, 4), null, suffix);
+	}
+	for (const suffix of ["，今天", ", today", "。", "+", "]", "\n"]) {
+		assert.deepEqual(getTagQueryAtCursor("#run" + suffix, 4), { from: 0, to: 4, query: "run" });
+	}
+	assert.equal(getTagQueryAtCursor("#run", 1, 4), null);
+	assert.deepEqual(getTagQueryAtCursor("#运动/跑步", 6), { from: 0, to: 6, query: "运动/跑步" });
+});
+
 test("replaces current tag query with selected suggestion", () => {
 	assert.deepEqual(replaceTagQueryWithSuggestion("今天 #pro 明天", { from: 3, to: 7, query: "pro" }, "project/knomo"), {
 		value: "今天 #project/knomo 明天",
@@ -141,6 +152,21 @@ test("continues nested and ordered Markdown task lists", () => {
 		value: "2. [x] done\n3. [ ] ",
 		cursor: 19,
 	});
+});
+
+test("editor Enter only continues tasks outside fenced examples", () => {
+	for (const indent of ["", "    "]) {
+		const prefix = indent === "" ? [] : ["1. parent"];
+		const example = [...prefix, indent + "```text", indent + "```ts", indent + "- [x] example"].join("\n");
+		assert.equal(getListEnterPatch(example, example.length, example.length), null);
+		const nativeExample = example + "\n";
+		assert.equal(getListEnterPatchForNativeInput(example, nativeExample, nativeExample.length, nativeExample.length), null);
+		const real = [example, indent + "```` \t", "- [x] real"].join("\n");
+		const expected = { value: real + "\n- [ ] ", cursor: real.length + 7 };
+		assert.deepEqual(getListEnterPatch(real, real.length, real.length), expected);
+		const nativeReal = real + "\n";
+		assert.deepEqual(getListEnterPatchForNativeInput(real, nativeReal, nativeReal.length, nativeReal.length), expected);
+	}
 });
 
 test("corrects native newline insertion in Markdown bullet lists", () => {

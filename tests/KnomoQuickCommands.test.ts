@@ -55,12 +55,12 @@ function harness() {
 	return { state, controller, calls, notices, makeLeaf };
 }
 
-test("六个独立全局命令使用稳定本地 ID、现有名称且无默认快捷键", async () => {
+test("八个独立全局命令使用稳定本地 ID、现有名称且无默认快捷键", async () => {
 	const called: KnomoQuickCommand[] = [];
 	const commands = createKnomoQuickCommands(async (id) => { called.push(id); });
-	const ids = ["new-memo", "random-revisit", "shuffle-day", "time-buoy", "record-stats", "on-this-day"];
+	const ids = ["new-memo", "random-revisit", "shuffle-day", "time-buoy", "record-stats", "on-this-day", "favorites", "things"];
 	assert.deepEqual(commands.map((command) => command.id), ids);
-	assert.deepEqual(commands.map((command) => command.name), ["New memo", "Random revisit", "Shuffle day", "Time buoy", "Record statistics", "On this day"]);
+	assert.deepEqual(commands.map((command) => command.name), ["New memo", "Random revisit", "Shuffle day", "Time buoy", "Record statistics", "On this day", "Favorites", "Things"]);
 	for (const command of commands) {
 		assert.equal(command.hotkeys, undefined);
 		assert.equal(command.editorCallback, undefined);
@@ -68,9 +68,9 @@ test("六个独立全局命令使用稳定本地 ID、现有名称且无默认�
 		await command.callback?.();
 	}
 	assert.deepEqual(called, ids);
-	assert.deepEqual(["command.newMemo", "nav.random", "nav.shuffleDay", "nav.timeBuoy", "nav.recordStats", "filter.anniversary"].map(
+	assert.deepEqual(["command.newMemo", "nav.random", "nav.shuffleDay", "nav.timeBuoy", "nav.recordStats", "filter.anniversary", "favorite.title", "nav.things"].map(
 		(key) => translate("zh-CN", key as Parameters<typeof translate>[1]),
-	), ["新建 Memo", "随机重逢", "往日漫游", "时光浮标", "记录统计", "那年今日"]);
+	), ["新建 Memo", "随机重逢", "往日漫游", "时光浮标", "记录统计", "那年今日", "拾星集", "勾事记"]);
 });
 
 test("每个命令均可从空工作区打开，后续复用同一视图", async () => {

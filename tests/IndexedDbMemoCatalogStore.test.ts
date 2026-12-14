@@ -499,6 +499,11 @@ test("组合筛选根据候选量选索引，标签输入顺序不放大正文�
 	try {
 		await store.replaceFilePartition(makePartition(path, "2026-07-01", Array.from({ length: 300 }, (_, i) =>
 			makeObservation(path, "2026-07-01", i + 1, "10:30", "memo", { tags: i === 0 ? ["Common", "Rare/Child"] : ["Common"] }))));
+		const openCursor = FakeIndex.prototype.openCursor;
+		t.mock.method(FakeIndex.prototype, "openCursor", function(this: IDBIndex, ...args: Parameters<IDBIndex["openCursor"]>) {
+			assert.notEqual(this.name, "byLookup", "posting 只能读取索引键");
+			return openCursor.apply(this, args);
+		});
 		let reads = 0;
 		t.mock.method(FakeObjectStore.prototype, "get", function(this: IDBObjectStore, key: IDBValidKey | IDBKeyRange) {
 			if (this.name === "observations") reads++;
@@ -569,6 +574,66 @@ test("取消计数立即终止游标，主数据库保持可用且不激活 fall
 		assert.equal(store.getLifecycle().persistent, true);
 		assert.equal((await store.query({ limit: 1 })).items.length, 1);
 	} finally { store.close(); await deleteDatabase(databaseName); }
+});
+
+test("关闭或换版中止正在扫描的计数，重开后重新得到完整总数", async t => {
+	for (const action of ["close", "versionchange"] as const) await t.test(action, async t => {
+		const name = uniqueDatabaseName(`count-${action}`), primary = createStore(name);
+		const store = new FallbackMemoCatalogStore(primary, new InMemoryMemoCatalogStore());
+		const date = "2026-09-05", path = `Daily/${date}.md`, filter = { text: "common" };
+		let reads = 0;
+		try {
+			await store.open();
+			await store.replaceFilePartition(makePartition(path, date, Array.from({ length: 20 }, (_, i) =>
+				makeObservation(path, date, i + 1, "10:30", "common memo"))));
+			const db = Reflect.get(primary, "database") as IDBDatabase;
+			const get = FakeObjectStore.prototype.get;
+			const mock = t.mock.method(FakeObjectStore.prototype, "get", function(this: IDBObjectStore, key: IDBValidKey | IDBKeyRange) {
+				const request = get.call(this, key);
+				if (this.name === "observations") request.addEventListener("success", () => {
+					if (++reads !== 2) return;
+					if (action === "close") primary.close();
+					else db.onversionchange?.call(db, { target: db } as unknown as IDBVersionChangeEvent);
+				});
+				return request;
+			});
+			await assert.rejects(store.count(filter), CatalogQueryCancelledError);
+			assert.equal(reads, 2);
+			assert.equal(store.isUsingFallback, false);
+			mock.mock.restore();
+			assert.equal((await store.count(filter)).count, 20);
+			assert.equal(store.getLifecycle().state, "ready");
+		} finally { store.close(); await deleteDatabase(name); }
+	});
+});
+
+test("失联事务先中止时计数走主库重连，并重新计算完整总数", async t => {
+	const name = uniqueDatabaseName("count-disconnect"), primary = createStore(name);
+	const store = new FallbackMemoCatalogStore(primary, new InMemoryMemoCatalogStore());
+	const date = "2026-09-05", path = `Daily/${date}.md`, filter = { text: "common" };
+	let reads = 0;
+	try {
+		await store.open();
+		await store.replaceFilePartition(makePartition(path, date, Array.from({ length: 20 }, (_, i) =>
+			makeObservation(path, date, i + 1, "10:30", "common memo"))));
+		const reopen = t.mock.method(primary, "reopenClosedConnection");
+		const get = FakeObjectStore.prototype.get;
+		t.mock.method(FakeObjectStore.prototype, "get", function(this: IDBObjectStore, key: IDBValidKey | IDBKeyRange) {
+			const request = get.call(this, key);
+			if (this.name === "observations") request.addEventListener("success", () => {
+				if (++reads !== 2) return;
+				// 模拟读取事务先中止，数据库的 close 通知尚未送达。
+				this.transaction.db.close();
+				this.transaction.abort();
+			});
+			return request;
+		});
+		assert.equal((await store.count(filter)).count, 20);
+		assert.equal(reads, 22);
+		assert.equal(reopen.mock.callCount(), 1);
+		assert.equal(store.isUsingFallback, false);
+		assert.equal(store.getLifecycle().state, "ready");
+	} finally { store.close(); await deleteDatabase(name); }
 });
 
 test("浮标游标缺少错误原因时仍以 Error 拒绝查询", async t => {
@@ -1799,4 +1864,20 @@ test("主库忽略 signal 并完成读取后，fallback wrapper 提交前取消�
 		assert.equal(store.isUsingFallback, false);
 		store.close();
 	});
+});
+
+test("主库完成计数后，提交前取消仍拒绝结果且不切换 fallback", async t => {
+	const primary = new InMemoryMemoCatalogStore();
+	const store = new FallbackMemoCatalogStore(primary, new InMemoryMemoCatalogStore());
+	const controller = new AbortController();
+	try {
+		await store.open();
+		const count = await primary.count({});
+		t.mock.method(primary, "count", async () => {
+			queueMicrotask(() => controller.abort());
+			return count;
+		});
+		await assert.rejects(store.count({}, controller.signal), { name: "AbortError" });
+		assert.equal(store.isUsingFallback, false);
+	} finally { store.close(); }
 });

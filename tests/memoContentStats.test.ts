@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+import markdownReferences = require("../src/utils/markdownReferences");
 import { getMemoContentStats } from "../src/utils/memoContentStats";
 
 test("counts Chinese characters, English words, and numbers", () => {
@@ -61,19 +62,33 @@ test("ignores the internal trailing block reference for referenced memos", () =>
 	});
 });
 
+test("counts text around fences with invalid opening info and nonblank closing suffixes", () => {
+	const content = ["``` `", "first 1", "~~~text", "~~~\u00a0", "example 范例 9", "~~~~ \t", "last 2"].join("\r\n");
+	assert.deepEqual(getMemoContentStats(makeSource(content)), {
+		chineseCharacterCount: 0, englishWordCount: 2, numberCount: 2, wordCount: 4,
+	});
+});
+
 test("ignores punctuation, whitespace, and emoji", () => {
 	assert.equal(getMemoContentStats(makeSource("，。！？；：、,.!? 😄\n\t")).wordCount, 0);
 });
 
-test("reuses cached statistics until countable memo content changes", () => {
-	const memo = makeSource("one two");
+test("reuses cached statistics without rescanning references until the same memo changes", (context) => {
+	const scans = context.mock.method(markdownReferences, "parseMarkdownReferences");
+	const memo = makeSource("[[Notes|one two]]");
 	const first = getMemoContentStats(memo);
+	assert.equal(first.wordCount, 2);
+	const initialScans = scans.mock.callCount();
 	assert.equal(getMemoContentStats(memo), first);
+	assert.equal(scans.mock.callCount(), initialScans);
 
-	memo.contentSnapshot = "one two three";
+	memo.contentSnapshot = "one two three [[Daily/2026-06-19#^abc123|ignored alias]]";
 	const updated = getMemoContentStats(memo);
 	assert.notEqual(updated, first);
 	assert.equal(updated.wordCount, 3);
+
+	memo.contentSnapshot = "one two three [[Notes|visible alias]]";
+	assert.equal(getMemoContentStats(memo).wordCount, 5);
 });
 
 function makeSource(contentSnapshot: string): { contentSnapshot: string } {

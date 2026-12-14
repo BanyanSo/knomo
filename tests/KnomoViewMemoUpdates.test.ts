@@ -2182,6 +2182,46 @@ test("连续外部保存的重叠复核按最后事件接纳，较早读取不�
 	}
 });
 
+test("reuses read-only cards across two completed checks of one Daily and accepts the latest save", async t => {
+	const h = await fixture({ immediate: true, body: "## Memos\n- 09:00 stable\n- 08:00 previous\n" });
+	h.failCatalog();
+	await h.edit(h.memos[1]!, "before external save");
+	const dom = attachCardFlow(h.view);
+	try {
+		const renderer: { releaseCard: (card: HTMLElement, surface: string) => void } = Reflect.get(h.view, "memoMarkdownRenderer");
+		const release = t.mock.method(renderer, "releaseCard");
+		const liveCards = [...dom.root.querySelectorAll(".knomo-card")];
+		const snapshots = () => [...dom.root.querySelectorAll<HTMLElement>("[data-knomo-readonly-transition]")];
+		h.vault.replace(PATH, "## Memos\n- 09:00 stable\n- 08:00 intermediate\n");
+		await h.view.checkConfirmedDailyFile(PATH, false);
+		const first = snapshots();
+		assert.equal(first.length, 2);
+		assert.deepEqual(release.mock.calls.map(call => call.arguments[0]), liveCards);
+
+		const latest = "## Memos\n- 10:00 latest\n- 09:00 stable\n";
+		h.vault.replace(PATH, latest);
+		await h.view.checkConfirmedDailyFile(PATH, false);
+		const second = snapshots();
+		assert.equal(second.length, first.length);
+		second.forEach((card, index) => assert.equal(card, first[index], "复核新版本时保留已挂载的快照"));
+		assert.equal(release.mock.callCount(), liveCards.length);
+		assert.ok(second.every(card => card.hasAttribute("inert") && card.querySelector("input:disabled")
+			&& card.querySelector("[data-memo-id], [data-knomo-memo-id], [data-action]") === null));
+		assert.equal(h.view.getFilteredMemos().length, 0);
+		const { CatalogDiscoveryInvalidatedError } = await import("../src/services/CatalogReadService");
+		await assert.rejects(h.view.queryCatalogFeature({ limit: 50 }), CatalogDiscoveryInvalidatedError);
+
+		await h.externalReplace(latest);
+		await h.view.queryCatalogFeature({ limit: 50 }); h.view.prepareCatalogResultAcceptance()();
+		await h.view.reloadMemos(); dom.render();
+		assert.equal(snapshots().length, 0);
+		const current = h.view.getFilteredMemos();
+		assert.deepEqual([...dom.root.querySelectorAll(".knomo-card-content")].map(content => content.textContent), ["latest", "stable"]);
+		const revision = createHash("sha256").update(latest).digest("hex");
+		for (const memo of current) assert.equal(dom.findMemo(memo.id)?.catalog?.observationHandle.sourceRevision, revision);
+	} finally { dom.dispose(); }
+});
+
 test("普通列表的只读交接在失败和两个视图间独立保留，其它文件仍可操作，当前零结果才清空", async t => {
 	const h = await fixture({ immediate: true, otherBody: "- 11:00 C\n" });
 	const other = await h.createView();
@@ -2527,14 +2567,17 @@ test("手机保存时先准备卡片再退场，普通输入期间仍保留延�
 	const previous = Platform.isMobile;
 	const deferredRenders: boolean[] = [];
 	prepareComposer(h.view, "mobile immediate");
+	const frozen: string[] = [];
 	Object.assign(Platform, { isMobile: true });
 	Object.assign(h.view, { currentLayout: "mobile", cardFlowCoordinator: new KnomoCardFlowCoordinator(),
+		mobileComposerController: { freezeBeforeReplacement: () => frozen.push(h.view.inputEl!.value) },
 		closeMobileComposerKeepingDraft: () => {},
 		renderUiState: () => deferredRenders.push(h.view.deferMobileCardFlowRender(null, false, "content-change")),
 	});
 	try {
 		await h.view.saveInput();
 		assert.equal(h.view.inputEl!.value, "");
+		assert.deepEqual(frozen, ["mobile immediate"]);
 		assert.deepEqual(deferredRenders, [false]);
 		assert.equal(h.view.getFilteredMemos()[0]!.contentSnapshot, "mobile immediate");
 		assert.equal(h.view.deferMobileCardFlowRender(null, false, "content-change"), true);
@@ -2877,6 +2920,127 @@ test("拾星重读期间保留卡片节点，取消当前卡片后接续相邻�
 		assert.equal(dom.root.querySelectorAll(".knomo-card").length, 2);
 		assert.equal(dom.root.scrollTop, 50);
 	} finally { dom.dispose(); }
+});
+
+test("revoking a folded beacon freezes its height while mobile rendering is deferred", async t => {
+	const h = await fixture({ immediate: true });
+	const dom = new JSDOM('<main><article data-beacon-top><div class="knomo-card-content"><p data-knomo-fold-excerpt>Preview</p><p data-knomo-fold-hidden>Long tail</p></div><button data-knomo-fold-control></button></article></main>');
+	Object.assign(dom.window.HTMLElement.prototype, {
+		setCssProps(this: HTMLElement, props: Record<string, string>) {
+			for (const [key, value] of Object.entries(props)) this.style.setProperty(key, value);
+		},
+	});
+	t.after(() => dom.window.close());
+	const root = dom.window.document.querySelector("main")!, card = root.querySelector("article")!;
+	Object.assign(card, { getAttr: () => "key", setAttr: card.setAttribute.bind(card) });
+	Object.assign(card.firstElementChild!, { getBoundingClientRect: () => ({ top: 10, bottom: 170 }) });
+	Object.assign(card.lastElementChild!, { getBoundingClientRect: () => ({ bottom: 220 }) });
+	const view = Object.assign(h.view, {
+		cardFlowEl: root, renderedCardMemos: new Map([["key", h.memos[0]]]),
+		isCurrentBeacon: () => false, beaconService: { getSnapshot: () => ({ state: "unset" }) },
+		syncBeaconMotion() {}, renderCardFlow() {}, syncOpenCardBeaconActions() {}, removeCardImageTargets() {},
+		memoMarkdownRenderer: { releaseCard() {} }, cardFolding: { releaseCard() { card.firstElementChild!.textContent = "Long tail"; } },
+	}) as unknown as { handleBeaconChanged(): void };
+	view.handleBeaconChanged();
+	assert.ok(root.querySelector("[data-beacon-placeholder][inert][aria-hidden=true]"));
+	const content = root.querySelector<HTMLElement>(".knomo-card-content")!;
+	assert.equal(content.classList.contains("knomo-fold-static"), true);
+	assert.equal(content.style.getPropertyValue("--knomo-fold-static-height"), "210px");
+	assert.equal(root.textContent, "Preview");
+	assert.equal(root.querySelector("button"), null);
+});
+
+test("displayed fold scope survives waiting and releases revoked beacons", async t => {
+	const h = await fixture({ immediate: true });
+	const dom = new JSDOM('<main><article data-beacon-top><div class="knomo-card-content"></div></article></main>', { pretendToBeVisual: true });
+	Object.assign(dom.window.HTMLElement.prototype, {
+		setCssProps(this: HTMLElement, props: Record<string, string>) {
+			for (const [key, value] of Object.entries(props)) this.style.setProperty(key, value);
+		},
+	});
+	const { MemoCardFolding } = await import("../src/ui/MemoCardFolding");
+	const { getMemoRenderKey } = await import("../src/ui/MemoRenderRevision");
+	const root = dom.window.document.querySelector("main")!, card = root.querySelector("article")!, body = card.firstElementChild as HTMLElement;
+	const memo = h.memos[0]!;
+	const controller = new MemoCardFolding(() => [{ memo, card }], () => false);
+	controller.bind(root);
+	controller.setEnabled(true);
+	t.after(() => { controller.dispose(); dom.window.close(); });
+	const view = Object.assign(h.view, { cardFlowEl: root, cardFolding: controller, beaconPresentation: { state: "ready" },
+		isCurrentBeacon: () => true, memoMarkdownRenderer: { hasRenderedMemo: () => true } }) as unknown as {
+		syncCardFoldingList(presentation: object): void; trackCardFolding(card: HTMLElement, memo: MemoViewItem): void;
+	};
+	const state = h.view.viewStateController, session = state.search;
+	const accept = () => session.commitResult(session.getFilter(), 0, "", { source: state.getSearchSourceContext(), sourceFilter: {}, today: new Date() });
+	const items = { type: "items", mode: "memo", memos: h.memos, headers: [] };
+	accept();
+	view.syncCardFoldingList(items);
+	view.trackCardFolding(card, memo);
+	const tracked = controller as unknown as { cards: Map<HTMLElement, unknown>; expanded: Set<string> };
+	assert.ok(tracked.cards.has(body));
+	card.setAttribute("inert", "");
+	view.trackCardFolding(card, memo);
+	assert.equal(tracked.cards.size, 0);
+	card.removeAttribute("inert");
+	const key = getMemoRenderKey(memo);
+	tracked.expanded.add(key);
+	session.toggleShortcut("week");
+	session.beginRequest();
+	view.syncCardFoldingList({ ...items, memos: [], loading: true });
+	assert.ok(tracked.expanded.has(key));
+	accept();
+	view.syncCardFoldingList(items);
+	assert.equal(tracked.expanded.size, 0);
+	view.trackCardFolding(card, memo);
+	session.updateDraft("unique-twelfth");
+	session.submit();
+	session.beginRequest();
+	session.requestStatus = "failed";
+	view.syncCardFoldingList(items);
+	assert.ok(tracked.cards.has(body));
+	accept();
+	view.syncCardFoldingList(items);
+	assert.equal(tracked.cards.size, 0);
+	session.updateDraft("");
+	session.submit();
+	session.toggleShortcut("week");
+	accept();
+	view.syncCardFoldingList(items);
+	view.trackCardFolding(card, memo);
+	assert.ok(tracked.cards.has(body));
+	tracked.expanded.add(key);
+	view.syncCardFoldingList({ ...items, memos: [] });
+	assert.equal(tracked.expanded.size, 0);
+});
+
+test("fold scopes distinguish accepted random batches and both daily entry points", async () => {
+	const h = await fixture({ immediate: true });
+	const state = h.view.viewStateController;
+	state.activeNav = "random";
+	state.search.updateDraft("old query");
+	state.search.submit();
+	const view = h.view as unknown as { getDisplayedCardFoldScope(): string | null };
+	const scope = () => view.getDisplayedCardFoldScope();
+	const first = scope();
+	assert.ok(first);
+	const old = h.random.getSnapshot().memos!;
+	h.random.reconcileMemos([...old], old);
+	assert.equal(scope(), first);
+	const refresh = h.random.refresh();
+	assert.equal(scope(), first);
+	await refresh;
+	const second = scope();
+	assert.ok(second && second !== first);
+	let selectedDate: string | null = DATE;
+	Object.assign(view, { randomDayController: { getSnapshot: () => ({ selectedDate }) } });
+	const day = scope();
+	assert.ok(day && day !== second);
+	selectedDate = "2026-01-01";
+	assert.notEqual(scope(), day);
+	selectedDate = null;
+	assert.equal(scope(), second);
+	state.activeNav = "shuffleDay";
+	assert.ok(scope() && scope() !== day && scope() !== second);
 });
 
 async function fixture(options: { body?: string; otherBody?: string; immediate?: boolean; catalogGate?: Promise<void>; deletePresentation?: boolean; sidebarIndexes?: boolean;

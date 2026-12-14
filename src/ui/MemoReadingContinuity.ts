@@ -1,5 +1,6 @@
 import type { MemoViewItem } from "../types/memoView";
 import { getMemoRenderKey } from "./MemoRenderRevision";
+import { focusForNavigation } from "./NavigationFocus";
 
 export interface MountedMemoCard { memo: MemoViewItem; card: HTMLElement }
 
@@ -104,8 +105,12 @@ export class MemoFocusRestore {
 		const current = changes?.has(this.previous.id) ? changes.get(this.previous.id) : this.previous;
 		const card = current ? after.find(item => getMemoRenderKey(item.memo) === getMemoRenderKey(current))?.card : undefined;
 		// 只有已确认映射或仍有效的原绑定才允许接续菜单；任务与文本输入回到中立区。
-		const target = active.matches(".knomo-card-menu") ? card?.querySelector<HTMLElement>(".knomo-card-menu") : undefined;
-		if (target) target.focus({ preventScroll: true });
+		const menu = active.matches(".knomo-card-menu") ? card?.querySelector<HTMLElement>(".knomo-card-menu") : undefined;
+		const foldButton = active.matches("[data-knomo-fold-control]") ? card?.querySelector<HTMLElement>("[data-knomo-fold-control]") : undefined;
+		const body = active.matches("[data-knomo-fold-control], [data-knomo-fold-continuation], .knomo-card-content")
+			? card?.querySelector<HTMLElement>(".knomo-card-content") : undefined;
+		if (menu) menu.focus({ preventScroll: true });
+		else if (foldButton || body) focusMemoReadingTarget((foldButton ?? body)!);
 		else {
 			const tabIndex = this.root.getAttribute("tabindex");
 			this.root.setAttribute("tabindex", "-1");
@@ -117,4 +122,12 @@ export class MemoFocusRestore {
 	dispose(): void {
 		if (this.previous && this.watch) for (const type of ["focusin", "pointerdown", "keydown", "compositionstart"]) this.doc?.removeEventListener(type, this.interrupt, true);
 	}
+}
+
+export function focusMemoReadingTarget(target: HTMLElement, keyboard = true): void {
+	if (!target.hasAttribute("tabindex") && !target.matches("a[href], button, input, select, textarea, summary")) {
+		target.tabIndex = -1;
+		target.addEventListener("blur", () => target.removeAttribute("tabindex"), { once: true });
+	}
+	focusForNavigation(target, keyboard);
 }

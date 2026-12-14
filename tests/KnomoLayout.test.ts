@@ -157,6 +157,44 @@ test("取消 Wide 拖拽保留最后有效宽度并拒绝旧 pointer 更新", ()
 	assert.equal(sidebar.cancelResize(), null);
 });
 
+test("sidebar pointer moves update width and ARIA before syncing the rest of the view on release", async () => {
+	await ensureObsidianStub();
+	const { KnomoView } = await import("../src/ui/KnomoView");
+	const dom = new JSDOM('<div class="is-resizing-sidebar"><div role="separator"></div></div>');
+	try {
+		const root = dom.window.document.body.firstElementChild as HTMLElement;
+		const handle = root.firstElementChild as HTMLElement;
+		const calls: string[] = [];
+		const sidebar = new DesktopSidebarStateController();
+		Object.assign(root, {
+			setCssProps: (properties: Record<string, string>) => {
+				for (const [name, value] of Object.entries(properties)) root.style.setProperty(name, value);
+			},
+			toggleClass: (name: string, on: boolean) => root.classList.toggle(name, on),
+		});
+		Object.assign(handle, {
+			setAttr: handle.setAttribute.bind(handle),
+			hasPointerCapture: (pointer: number) => pointer === 7,
+			releasePointerCapture: (pointer: number) => calls.push(`release ${pointer}`),
+		});
+		const view = Object.assign(Object.create(KnomoView.prototype), {
+			rootEl: root, sidebarResizerEl: handle, desktopSidebarStateController: sidebar,
+			syncRootState: () => calls.push("sync"), persistSidebarPreferences: () => calls.push("persist"),
+		}) as { resizeSidebar(event: { pointerId: number; clientX: number }): void; stopSidebarResize(event: { pointerId: number }): void };
+		assert.equal(sidebar.startResize(7, 100), true);
+		view.resizeSidebar({ pointerId: 7, clientX: 140 });
+		view.resizeSidebar({ pointerId: 8, clientX: 300 });
+		assert.equal(root.style.getPropertyValue("--knomo-sidebar-width"), "288px");
+		assert.equal(handle.getAttribute("aria-valuenow"), "288");
+		assert.deepEqual(calls, []);
+		view.stopSidebarResize({ pointerId: 7 });
+		view.resizeSidebar({ pointerId: 7, clientX: 300 });
+		assert.equal(root.classList.contains("is-resizing-sidebar"), false);
+		assert.equal(handle.getAttribute("aria-valuenow"), "288");
+		assert.deepEqual(calls, ["release 7", "sync", "persist"]);
+	} finally { dom.window.close(); }
+});
+
 test("布局观察器随所属窗口迁移，旧回调失效且关闭释放监听", async () => {
 	await ensureObsidianStub();
 	const { KnomoView } = await import("../src/ui/KnomoView");

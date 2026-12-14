@@ -177,7 +177,7 @@ test("卡片菜单随被引用信息加载、增删更新，只有引用来源�
 		const render = async (handle: typeof a) => {
 			const memo = await h.memo(handle);
 			const card = renderKnomoMemoCard(h.host, memo, {
-				generation: 1, renderIndex: 0, includeActions: true, randomCard: false, activeMenuMemoId: null,
+				generation: 1, renderIndex: 0, includeActions: true, randomCard: false, activeMenuMemoId: memo.id,
 				formatDisplayTime: value => value, getMarkdownPriority: () => "normal",
 				getMemoCardPreview: item => ({ text: item.contentSnapshot, images: [] }),
 				queueMemoMarkdown: () => {}, renderMemoCardImages: () => {}, queueSourceReferenceMarkdown: () => {},

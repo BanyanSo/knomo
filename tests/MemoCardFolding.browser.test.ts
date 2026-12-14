@@ -530,7 +530,7 @@ test("Chromium 测量六行预算、完整清单、图文顺序和复杂块回�
 		await t.test("plain text selection omits controls and narrow reflow matches a fresh card", async () => {
 			const page = await browser.newPage();
 			try {
-				const long = "👩🏽‍💻".repeat(170);
+				const long = "👩🏽‍💻".repeat(420);
 				await boot(page, article("a", `<p>${long}</p>`) + article("b", `<p>${long}</p>`)
 					+ article("dots", lines(10).replace("Line 6.", "Line 6…")), bundle, 640);
 				await page.evaluate(() => (window as any).fold.track());

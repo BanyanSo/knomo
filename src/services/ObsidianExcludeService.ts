@@ -25,18 +25,18 @@ const excludeListeners = new WeakMap<App, Set<() => void>>();
 export class ObsidianExcludeService {
 	constructor(private readonly app: App) {}
 
+	// 内部宿主能力集中在此边界；未知配置不能被当成空规则。
 	getExcludeRules(): string[] {
 		const value = this.getConfigValue();
-		return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+		if (value === null) return [];
+		if (!Array.isArray(value) || !value.every((item): item is string => typeof item === "string")) {
+			throw new Error("Obsidian exclude rules could not be read.");
+		}
+		return [...value];
 	}
 
-	// 内部宿主能力集中在此边界；未知配置不能被当成空规则。
 	readTagCandidatePolicy(): TagCandidatePolicy {
-		const value = this.getConfigValue();
-		if (value !== null && (!Array.isArray(value) || !value.every(item => typeof item === "string"))) {
-			throw new Error("Obsidian tag exclusions could not be read.");
-		}
-		const rules: string[] = value ?? [];
+		const rules = this.getExcludeRules();
 		const fingerprint = JSON.stringify(rules);
 		if (rules.length === 0) return { fingerprint, isIgnored: () => false };
 		const matcher = this.app.metadataCache as ExcludeMatcherAccess;
@@ -64,12 +64,11 @@ export class ObsidianExcludeService {
 	}
 
 	async setExcludeRules(rules: string[]): Promise<void> {
-		const uniqueRules = [...new Set(rules)];
 		const vault = this.getVaultConfigAccess();
 		if (typeof vault.setConfig !== "function") {
 			throw new KnomoError("auto_exclude_unsupported");
 		}
-		await vault.setConfig(EXCLUDE_RULES_CONFIG_KEY, uniqueRules);
+		await vault.setConfig(EXCLUDE_RULES_CONFIG_KEY, [...rules]);
 		for (const listener of excludeListeners.get(this.app) ?? []) listener();
 	}
 

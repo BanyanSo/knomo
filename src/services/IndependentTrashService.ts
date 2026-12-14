@@ -32,9 +32,23 @@ export class TrashDailyWriteError extends Error {
 	}
 }
 
+type PendingRestoreState =
+	| {
+		readonly stage: "unconfirmed";
+		readonly snapshot: TrashSnapshot;
+		readonly prepared: PreparedDailyWrite;
+		readonly observation: MemoObservation;
+	}
+	| {
+		readonly stage: "confirmed_cleanup_pending";
+		readonly snapshot: TrashSnapshot;
+		readonly observation: MemoObservation;
+		readonly catalogUpdatePending: boolean;
+	};
+
 // 队列与清理重试仅存在于当前会话，不建立持久事务历史。
 export class IndependentTrashService {
-	private readonly cleanupOnly = new Map<string, { snapshot: TrashSnapshot; prepared: PreparedDailyWrite; observation: MemoObservation; confirmed?: boolean; catalogUpdatePending?: boolean }>();
+	private readonly cleanupOnly = new Map<string, PendingRestoreState>();
 
 	constructor(private readonly app: App, readonly store: TrashSnapshotStore, private readonly options: IndependentTrashOptions,
 		private readonly gateway = new DailyMemoWriteGateway(app)) {}
@@ -76,7 +90,7 @@ export class IndependentTrashService {
 	}
 
 	isRestoreCleanupPending(snapshotId: string): boolean {
-		return this.cleanupOnly.get(snapshotId)?.confirmed === true;
+		return this.cleanupOnly.get(snapshotId)?.stage === "confirmed_cleanup_pending";
 	}
 
 	restore(selected: TrashSnapshot): Promise<TrashWriteResult> {
@@ -84,7 +98,7 @@ export class IndependentTrashService {
 		const snapshotId = snapshot.snapshotId;
 		return this.serial(async (store) => {
 			const pending = this.cleanupOnly.get(snapshotId);
-			if (pending !== undefined) return this.finishRestore(pending.snapshot, pending.prepared, pending.observation, store);
+			if (pending !== undefined) return this.finishRestore(snapshotId, store);
 			try { await store.assertUnchanged(snapshot); }
 			catch (error) { throw new Error(t("trash.restoreSnapshotError", { error: String(error) })); }
 			const original = await this.options.getOriginalDailyFile(snapshot.sourcePath, snapshot.logicalDate);
@@ -110,13 +124,13 @@ export class IndependentTrashService {
 			const observation = findAppendedObservation(prepared, snapshot.rawBlock, snapshot.section, "bottom");
 			await store.assertUnchanged(snapshot);
 			// 一旦可能写入，后续按钮只核对落盘并清理，不能再次追加。
-			this.cleanupOnly.set(snapshotId, { snapshot, prepared, observation });
+			this.cleanupOnly.set(snapshotId, { stage: "unconfirmed", snapshot, prepared, observation });
 			try { await this.commit(prepared, snapshot, store); }
 			catch (error) {
 				if (error instanceof TrashDailyWriteError && error.dailyState === "before" && prepared.mode === "vault_process") this.cleanupOnly.delete(snapshotId);
 				throw error;
 			}
-			return this.finishRestore(snapshot, prepared, observation, store);
+			return this.finishRestore(snapshotId, store);
 		});
 	}
 
@@ -136,22 +150,29 @@ export class IndependentTrashService {
 		});
 	}
 
-	private async finishRestore(snapshot: TrashSnapshot, prepared: PreparedDailyWrite, observation: MemoObservation, store: TrashOperationStore): Promise<TrashWriteResult> {
-		const pending = this.cleanupOnly.get(snapshot.snapshotId)!;
-		if (!pending.confirmed) {
-			const state = await this.readDailyState(prepared);
-			if (state !== "after") throw new TrashDailyWriteError(snapshot.snapshotId, state, "Restored content is not confirmed on disk; cleanup only.");
-			pending.catalogUpdatePending = await this.updateCatalog(prepared, snapshot.snapshotId, observation);
-			pending.confirmed = true;
+	private async finishRestore(snapshotId: string, store: TrashOperationStore): Promise<TrashWriteResult> {
+		let pending = this.cleanupOnly.get(snapshotId)!;
+		if (pending.stage === "unconfirmed") {
+			const state = await this.readDailyState(pending.prepared);
+			if (state !== "after") throw new TrashDailyWriteError(pending.snapshot.snapshotId, state, "Restored content is not confirmed on disk; cleanup only.");
+			const catalogUpdatePending = await this.updateCatalog(pending.prepared, pending.snapshot.snapshotId, pending.observation);
+			// 首次确认完成后立即替换为轻量的待清理状态，释放整篇 Daily 原文、解析结果、编辑器与写入闭包。
+			pending = {
+				stage: "confirmed_cleanup_pending",
+				snapshot: pending.snapshot,
+				observation: pending.observation,
+				catalogUpdatePending,
+			};
+			this.cleanupOnly.set(snapshotId, pending);
 		}
-		const catalogUpdatePending = pending.catalogUpdatePending ?? false;
+		const { snapshot, observation, catalogUpdatePending } = pending;
 		try {
 			this.options.assertActive?.();
 			await store.remove(snapshot, true);
-			this.cleanupOnly.delete(snapshot.snapshotId);
-			return { snapshotId: snapshot.snapshotId, state: "restored", observation, catalogUpdatePending };
+			this.cleanupOnly.delete(snapshotId);
+			return { snapshotId, state: "restored", observation, catalogUpdatePending };
 		} catch (error) {
-			return { snapshotId: snapshot.snapshotId, state: "restored_cleanup_pending", observation, catalogUpdatePending,
+			return { snapshotId, state: "restored_cleanup_pending", observation, catalogUpdatePending,
 				message: t("trash.restoredCleanupError", { error: String(error) }) };
 		}
 	}
@@ -170,9 +191,16 @@ export class IndependentTrashService {
 		if (this.options.getLogicalDateForPath(path) !== logicalDate) throw new StaleDailyWriteError(path);
 	}
 
+	private assertConfirmedTarget(prepared: PreparedDailyWrite): void {
+		this.options.assertActive?.();
+		this.gateway.assertPreparedTarget(prepared);
+	}
+
 	private async readDailyState(prepared: PreparedDailyWrite): Promise<TrashDailyWriteError["dailyState"]> {
 		try {
+			this.assertConfirmedTarget(prepared);
 			const content = await this.app.vault.read(prepared.file);
+			this.assertConfirmedTarget(prepared);
 			return content === prepared.afterContent ? "after" : content === prepared.beforeContent ? "before" : "changed";
 		} catch { return "unreadable"; }
 	}

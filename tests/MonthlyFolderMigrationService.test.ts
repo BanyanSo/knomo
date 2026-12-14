@@ -266,3 +266,240 @@ test("设置保存或原始字段读回异常时保留拾星和 Trash 两份源�
 		});
 	}
 });
+
+async function excludeMigrationFixture(options: {
+	files?: Record<string, string>;
+	initialRules?: unknown;
+	oldRule?: string;
+	oldOwned?: boolean;
+} = {}) {
+	await ensureObsidianStub();
+	const { InMemoryVault } = await import("./helpers/InMemoryVault");
+	const { SettingsService, DEFAULT_KNOMO_SETTINGS } = await import("../src/services/SettingsService");
+	const { PluginDataStore } = await import("../src/services/PluginDataStore");
+	const vault = new InMemoryVault(options.files ?? { [OLD]: collection() });
+	let hostRules: unknown = options.initialRules === undefined
+		? ["Old/"]
+		: Array.isArray(options.initialRules)
+			? [...options.initialRules]
+			: options.initialRules;
+	let hostWrites = 0;
+	let failHostWrite: ((value: unknown) => boolean) | null = null;
+	let onHostWrite: ((value: unknown) => Promise<void> | void) | null = null;
+	Object.assign(vault.app, { fileManager: { trashFile: async (file: TFile) => vault.remove(file.path) } });
+	Object.assign(vault.app.vault, {
+		getConfig: (key: string) => key === "userIgnoreFilters" ? hostRules : undefined,
+		setConfig: async (key: string, value: unknown) => {
+			if (key !== "userIgnoreFilters") return;
+			hostWrites += 1;
+			if (failHostWrite?.(value)) throw new Error("host exclude write failed");
+			hostRules = Array.isArray(value) ? [...value] : value;
+			await onHostWrite?.(hostRules);
+		},
+	});
+	let data: unknown = {
+		settings: {
+			...DEFAULT_KNOMO_SETTINGS,
+			monthlyMemoFolder: "Old",
+			excludeMonthlyMemosFromObsidian: true,
+			managedObsidianExcludeRule: options.oldRule ?? "Old/",
+			managedObsidianExcludeRuleOwned: options.oldOwned ?? true,
+		},
+	};
+	let active = true;
+	const plugin = {
+		app: vault.app,
+		loadData: async () => structuredClone(data),
+		saveData: async (next: unknown) => { data = structuredClone(next); },
+	} as unknown as Plugin;
+	const service = new SettingsService(plugin, new PluginDataStore(plugin), {
+		runExclusive: (action) => action(),
+		assertActive: () => { if (!active) throw new Error("cancelled"); },
+	});
+	await service.loadSettings();
+	return {
+		service,
+		plugin,
+		vault,
+		get hostRules() { return hostRules; },
+		set hostRules(value: unknown) { hostRules = value; },
+		get hostWrites() { return hostWrites; },
+		setFailHostWrite: (fn: ((value: unknown) => boolean) | null) => { failHostWrite = fn; },
+		setOnHostWrite: (fn: ((value: unknown) => Promise<void> | void) | null) => { onHostWrite = fn; },
+		cancel: () => { active = false; },
+		setExternalData: (folder: string) => {
+			data = {
+				settings: {
+					...DEFAULT_KNOMO_SETTINGS,
+					monthlyMemoFolder: folder,
+					excludeMonthlyMemosFromObsidian: true,
+					managedObsidianExcludeRule: `${folder}/`,
+					managedObsidianExcludeRuleOwned: true,
+				},
+			};
+		},
+		data: () => data as { settings: Record<string, unknown> },
+	};
+}
+
+test("Monthly 迁移仅在新目录持久化确认后清理可确认归属的旧规则，并保留最新宿主修改与归属组合", async () => {
+	// 1. Knomo 拥有旧规则、新规则不存在：保存确认后才移除旧规则，且不覆盖期间用户新增的规则。
+	const f = await excludeMigrationFixture({ initialRules: ["User/", "Old/"], oldRule: "Old/", oldOwned: true });
+	const save = f.plugin.saveData.bind(f.plugin);
+	f.plugin.saveData = async (next) => {
+		// 保存前旧规则仍须存在，新规则已准备好。
+		assert.deepEqual(f.hostRules, ["User/", "Old/", "New/"]);
+		await save(next);
+		// 模拟保存后、清理前用户并发添加了新规则。
+		f.hostRules = ["User/", "Old/", "New/", "UserAdded/"];
+	};
+	const result = await f.service.migrateMonthlyMemoFolder("New");
+	assert.equal(result.status, "migrated");
+	assert.equal(result.excludeCleanupError, undefined);
+	assert.deepEqual(f.hostRules, ["User/", "New/", "UserAdded/"]);
+	assert.equal(f.service.getSettings().managedObsidianExcludeRule, "New/");
+	assert.equal(f.service.getSettings().managedObsidianExcludeRuleOwned, true);
+
+	// 2. 新旧规则均由用户原有：两者均保留且不认领新规则，零宿主写入。
+	const bothUser = await excludeMigrationFixture({ initialRules: ["Old/", "New/"], oldRule: "Old/", oldOwned: false });
+	const r2 = await bothUser.service.migrateMonthlyMemoFolder("New");
+	assert.equal(r2.excludeCleanupError, undefined);
+	assert.equal(bothUser.hostWrites, 0);
+	assert.deepEqual(bothUser.hostRules, ["Old/", "New/"]);
+	assert.equal(bothUser.service.getSettings().managedObsidianExcludeRule, "New/");
+	assert.equal(bothUser.service.getSettings().managedObsidianExcludeRuleOwned, false);
+
+	// 3. 旧规则归 Knomo、新规则为用户原有：只移除旧规则，不认领新规则。
+	const oldOwnedNewUser = await excludeMigrationFixture({ initialRules: ["Old/", "New/"], oldRule: "Old/", oldOwned: true });
+	const r3 = await oldOwnedNewUser.service.migrateMonthlyMemoFolder("New");
+	assert.equal(r3.excludeCleanupError, undefined);
+	assert.deepEqual(oldOwnedNewUser.hostRules, ["New/"]);
+	assert.equal(oldOwnedNewUser.service.getSettings().managedObsidianExcludeRule, "New/");
+	assert.equal(oldOwnedNewUser.service.getSettings().managedObsidianExcludeRuleOwned, false);
+
+	// 4. 旧规则为用户原有、新规则由 Knomo 新增：保留旧规则，新规则归 Knomo。
+	const oldUserNewOwned = await excludeMigrationFixture({ initialRules: ["Old/"], oldRule: "Old/", oldOwned: false });
+	const r4 = await oldUserNewOwned.service.migrateMonthlyMemoFolder("New");
+	assert.equal(r4.excludeCleanupError, undefined);
+	assert.deepEqual(oldUserNewOwned.hostRules, ["Old/", "New/"]);
+	assert.equal(oldUserNewOwned.service.getSettings().managedObsidianExcludeRule, "New/");
+	assert.equal(oldUserNewOwned.service.getSettings().managedObsidianExcludeRuleOwned, true);
+});
+
+test("Monthly 迁移遇到新规则添加失败、设置保存失败或回读不一致时不删旧规则；重试不凭存在认领新规则", async (t) => {
+	// 1. 宿主规则异常或添加失败：零误删旧规则，目录未切换。
+	for (const mode of ["invalid-host", "write-error"] as const) {
+		await t.test(`add-fail-${mode}`, async () => {
+			const f = await excludeMigrationFixture({
+				initialRules: mode === "invalid-host" ? ["Old/", 99] : ["Old/"],
+				oldRule: "Old/",
+				oldOwned: true,
+			});
+			if (mode === "write-error") f.setFailHostWrite(() => true);
+			await assert.rejects(f.service.migrateMonthlyMemoFolder("New"));
+			assert.equal(f.service.getSettings().monthlyMemoFolder, "Old");
+			if (mode === "invalid-host") assert.equal(f.hostWrites, 0);
+			assert.deepEqual(f.hostRules, mode === "invalid-host" ? ["Old/", 99] : ["Old/"]);
+		});
+	}
+
+	// 2. 新增规则后设置保存失败或排除字段回读不一致：保留旧规则与新规则，提示核对；重载后重试不能仅凭新规则存在便认领它。
+	for (const mode of ["save-error", "readback-exclude", "readback-rule", "readback-owned"] as const) {
+		await t.test(`persist-fail-${mode}`, async () => {
+			const f = await excludeMigrationFixture({ initialRules: ["Old/"], oldRule: "Old/", oldOwned: true });
+			const origSave = f.plugin.saveData.bind(f.plugin);
+			const origLoad = f.plugin.loadData.bind(f.plugin);
+			f.plugin.saveData = async (next) => {
+				if (mode === "save-error") throw new Error("settings save failed");
+				const mutated = structuredClone(next) as { settings: Record<string, unknown> };
+				if (mode === "readback-exclude") mutated.settings.excludeMonthlyMemosFromObsidian = false;
+				if (mode === "readback-rule") mutated.settings.managedObsidianExcludeRule = "Old/";
+				if (mode === "readback-owned") mutated.settings.managedObsidianExcludeRuleOwned = false;
+				await origSave(mutated);
+			};
+			await assert.rejects(f.service.migrateMonthlyMemoFolder("New"), {
+				code: "monthly_folder_save_failed_exclude_added",
+			});
+			// 旧规则未被删除，新规则保留等待核对。
+			assert.deepEqual(f.hostRules, ["Old/", "New/"]);
+			assert.equal(f.service.getLoadStatus(), "unavailable");
+
+			if (mode === "save-error") {
+				// 恢复保存并重载后重试：新规则已存在且无可靠持久化归属，重试不得认领它。
+				f.plugin.saveData = origSave;
+				f.plugin.loadData = origLoad;
+				await f.service.loadSettings();
+				assert.equal(f.service.getSettings().monthlyMemoFolder, "Old");
+				const retry = await f.service.migrateMonthlyMemoFolder("New");
+				assert.equal(retry.status, "migrated");
+				assert.equal(retry.excludeCleanupError, undefined);
+				assert.deepEqual(f.hostRules, ["New/"]);
+				assert.equal(f.service.getSettings().managedObsidianExcludeRule, "New/");
+				assert.equal(f.service.getSettings().managedObsidianExcludeRuleOwned, false);
+			}
+		});
+	}
+});
+
+test("Monthly 迁移中旧规则清理失败单独报告不回滚；并发改配置或卸载不再清理旧规则；保留拾星和回收站局部失败语义", async (t) => {
+	// 1. 新目录生效后旧规则清理失败：不回滚目录，单独报告 residualExcludeRule。
+	await t.test("old-rule-cleanup-failed", async () => {
+		const f = await excludeMigrationFixture({ initialRules: ["Old/"], oldRule: "Old/", oldOwned: true });
+		f.setFailHostWrite((next) => Array.isArray(next) && !next.includes("Old/"));
+		const result = await f.service.migrateMonthlyMemoFolder("New");
+		assert.equal(result.status, "migrated");
+		assert.equal(f.service.getSettings().monthlyMemoFolder, "New");
+		assert.equal(result.residualExcludeRule, "Old/");
+		assert.ok(result.excludeCleanupError);
+		assert.deepEqual(f.hostRules, ["Old/", "New/"]);
+	});
+
+	// 2. 保存后、清理前并发修改配置或插件卸载：旧任务不再清理旧规则。
+	for (const mode of ["concurrent-reload", "unload"] as const) {
+		await t.test(mode, async () => {
+			const f = await excludeMigrationFixture({ initialRules: ["Old/"], oldRule: "Old/", oldOwned: true });
+			const trashFile = f.vault.app.fileManager.trashFile;
+			f.vault.app.fileManager.trashFile = async (file) => {
+				await trashFile(file);
+				if (mode === "concurrent-reload") {
+					f.setExternalData("External");
+					await f.service.loadSettings();
+				} else {
+					f.cancel();
+				}
+			};
+			const result = await f.service.migrateMonthlyMemoFolder("New");
+			assert.equal(result.status, "migrated");
+			assert.ok(result.excludeCleanupError);
+			assert.equal(result.residualExcludeRule, "Old/");
+			assert.deepEqual(f.hostRules, ["Old/", "New/"]);
+		});
+	}
+
+	// 3. 回收站复制失败 + 拾星局部失败时，合法目录仍保存并正常完成新旧排除规则交接。
+	await t.test("partial-trash-and-favorite-failures", async () => {
+		const { FavoriteStore } = await import("../src/services/FavoriteStore");
+		const favText = JSON.stringify({ kind: "knomo-favorite", version: 1, collectionId: randomUUID(), items: [] });
+		const f = await excludeMigrationFixture({
+			files: {
+				[OLD]: "broken-json",
+				"Old/knomo-favorite.json": favText,
+				"New/knomo-favorite.json": favText,
+			},
+			initialRules: ["Old/"],
+			oldRule: "Old/",
+			oldOwned: true,
+		});
+		const favorites = new FavoriteStore(f.vault.app, () => f.service.getSettings().monthlyMemoFolder, () => true);
+		f.service.setFavoriteStore(favorites);
+		const result = await f.service.migrateMonthlyMemoFolder("New");
+		assert.equal(result.status, "migrated");
+		assert.ok(result.trashError);
+		assert.equal(result.favorite?.existing, true);
+		assert.equal(result.favorite?.sourcePath, "Old/knomo-favorite.json");
+		assert.equal(result.excludeCleanupError, undefined);
+		assert.equal(f.service.getSettings().monthlyMemoFolder, "New");
+		assert.deepEqual(f.hostRules, ["New/"]);
+		assert.equal(f.vault.read(OLD), "broken-json");
+	});
+});

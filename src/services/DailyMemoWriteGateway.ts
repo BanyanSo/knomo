@@ -139,6 +139,10 @@ export class DailyMemoWriteGateway {
 		return content === prepared.afterContent && (!editor || editor.getValue() === content);
 	}
 
+	assertPreparedTarget(prepared: PreparedDailyWrite): void {
+		this.assertTarget(prepared);
+	}
+
 	private replayPreparedUpdate(prepared: PreparedDailyWrite, currentContent: string): string {
 		this.assertTarget(prepared);
 		if (currentContent !== prepared.beforeContent) {

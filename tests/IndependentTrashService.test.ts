@@ -468,10 +468,17 @@ async function fixture(body = BODY) {
 		newSnapshotId: () => `s_${++id}`, now: () => new Date("2026-09-08T12:00:00Z"),
 	};
 	let folder = "Knomo";
+	let scopeRevision = 1;
+	const abortController = new AbortController();
 	const store = new TrashSnapshotStore(vault.app, () => folder);
-	const service = new IndependentTrashService(vault.app, store, options, new DailyMemoWriteGateway(vault.app, parser));
+	const service = new IndependentTrashService(vault.app, store, options, new DailyMemoWriteGateway(vault.app, parser, {
+		cancellationSignal: abortController.signal,
+		getScopeRevision: () => scopeRevision,
+	}));
 	return { vault, store, service, options, observations, initial: await observations(), events, catalog, refreshes,
-		setFolder: (value: string) => { folder = value; } };
+		setFolder: (value: string) => { folder = value; },
+		bumpScopeRevision: () => { scopeRevision += 1; },
+		abortRuntime: () => { abortController.abort(); } };
 }
 
 
@@ -613,4 +620,295 @@ test("独立 Trash 恢复保留完整 raw block 与分钟或秒精度", async (c
    assert.equal((await f.observations())[0]!.time, time);
   });
  }
+});
+
+test("restore 首次确认读取前后若发生改名、同路径同文替换、配置切换、卸载或读失败，均拒绝确认并保留快照与防重状态", async (context) => {
+	const faults = ["rename", "replace-same-content", "scope-revision", "logical-date", "unload", "read-error"] as const;
+	const timings = ["after-commit", "during-read"] as const;
+	for (const fault of faults) {
+		for (const timing of timings) {
+			if (fault === "read-error" && timing === "after-commit") continue;
+			await context.test(`${fault}/${timing}`, async () => {
+				const f = await fixture();
+				const deleted = await f.service.delete(f.initial[0]!);
+				const selected = await f.store.read(deleted.snapshotId);
+				f.catalog.length = 0;
+				let confirmedCallbacks = 0;
+				f.options.onDailyConfirmed = () => { confirmedCallbacks += 1; };
+				let dailyProcessCalls = 0;
+				let logicalDate = "2026-09-08";
+				f.options.getLogicalDateForPath = () => logicalDate;
+				let active = true;
+				f.options.assertActive = () => { if (!active) throw new Error("runtime unloaded"); };
+
+				const triggerFault = async () => {
+					if (fault === "rename") {
+						f.vault.rename(PATH, "Moved/2026-09-08.md");
+					} else if (fault === "replace-same-content") {
+						const content = f.vault.read(PATH)!;
+						f.vault.remove(PATH);
+						await f.vault.app.vault.create(PATH, content);
+					} else if (fault === "scope-revision") {
+						f.bumpScopeRevision();
+					} else if (fault === "logical-date") {
+						logicalDate = "2026-09-09";
+					} else if (fault === "unload") {
+						active = false;
+						f.abortRuntime();
+					}
+				};
+
+				const origProcess = f.vault.app.vault.process.bind(f.vault.app.vault);
+				let committed = false;
+				f.vault.app.vault.process = async (file, update) => {
+					if (file.path === PATH) dailyProcessCalls += 1;
+					const result = await origProcess(file, update);
+					if (file.path === PATH) {
+						committed = true;
+						if (timing === "after-commit") await triggerFault();
+					}
+					return result;
+				};
+				const origRead = f.vault.app.vault.read.bind(f.vault.app.vault);
+				let readTriggered = false;
+				f.vault.app.vault.read = async (file) => {
+					if (committed && !file.path.endsWith(".json") && timing === "during-read" && !readTriggered) {
+						readTriggered = true;
+						if (fault === "read-error") throw new Error("disk read failed");
+						const content = await origRead(file);
+						await triggerFault();
+						return content;
+					}
+					return origRead(file);
+				};
+
+				await assert.rejects(() => f.service.restore(selected), (error: unknown) => {
+					assert.equal((error as { name?: string }).name, "TrashDailyWriteError");
+					assert.equal((error as { dailyState?: string }).dailyState, "unreadable");
+					return true;
+				});
+				assert.equal(dailyProcessCalls, 1);
+				assert.equal(confirmedCallbacks, 0);
+				assert.equal(f.catalog.length, 0);
+				assert.equal(f.service.isRestoreCleanupPending(selected.snapshotId), false);
+				assert.equal((await f.store.query()).items.length, 1);
+
+				// 若非彻底卸载，重试不得重新追加；瞬态读失败恢复后可完成确认与清理，目标已变化则持续拒绝。
+				if (fault === "read-error") {
+					const retried = await f.service.restore(selected);
+					assert.equal(retried.state, "restored");
+					assert.equal(dailyProcessCalls, 1);
+					assert.equal(f.catalog.length, 1);
+					assert.equal((await f.store.query()).items.length, 0);
+				} else if (fault !== "unload") {
+					await assert.rejects(() => f.service.restore(selected));
+					assert.equal(dailyProcessCalls, 1);
+				}
+			});
+		}
+	}
+});
+
+test("restore 提交抛错时区分原目标仍为写前内容与目标无法确认，后者保留防重状态不重复追加", async () => {
+	// 1. 原目标完好且仍为写前内容：dailyState 为 before，允许安全重试。
+	const safeRetry = await fixture();
+	const deleted1 = await safeRetry.service.delete(safeRetry.initial[0]!);
+	const selected1 = await safeRetry.store.read(deleted1.snapshotId);
+	const origProcess1 = safeRetry.vault.app.vault.process.bind(safeRetry.vault.app.vault);
+	let attempts1 = 0;
+	safeRetry.vault.app.vault.process = async (file, update) => {
+		if (file.path === PATH && ++attempts1 === 1) throw new Error("transient pre-write error");
+		return origProcess1(file, update);
+	};
+	await assert.rejects(() => safeRetry.service.restore(selected1), (error: unknown) => {
+		assert.equal((error as { dailyState?: string }).dailyState, "before");
+		return true;
+	});
+	assert.equal((await safeRetry.service.restore(selected1)).state, "restored");
+	assert.equal(attempts1, 2);
+
+	// 2. 提交抛错同时原目标被同路径同文替换为新对象：dailyState 必须为 unreadable，保留防重状态不再次追加。
+	const unconfirmable = await fixture();
+	const deleted2 = await unconfirmable.service.delete(unconfirmable.initial[0]!);
+	const selected2 = await unconfirmable.store.read(deleted2.snapshotId);
+	const origProcess2 = unconfirmable.vault.app.vault.process.bind(unconfirmable.vault.app.vault);
+	let attempts2 = 0;
+	unconfirmable.vault.app.vault.process = async (file, update) => {
+		if (file.path === PATH) {
+			attempts2 += 1;
+			const content = unconfirmable.vault.read(PATH)!;
+			unconfirmable.vault.remove(PATH);
+			await unconfirmable.vault.app.vault.create(PATH, content);
+			throw new Error("uncertain process error");
+		}
+		return origProcess2(file, update);
+	};
+	await assert.rejects(() => unconfirmable.service.restore(selected2), (error: unknown) => {
+		assert.equal((error as { dailyState?: string }).dailyState, "unreadable");
+		return true;
+	});
+	await assert.rejects(() => unconfirmable.service.restore(selected2), (error: unknown) => {
+		assert.equal((error as { dailyState?: string }).dailyState, "unreadable");
+		return true;
+	});
+	assert.equal(attempts2, 1);
+	assert.equal((await unconfirmable.store.query()).items.length, 1);
+});
+
+test("delete 共享确认路径在提交后改名、同路径替换、配置切换或读取失败时保留快照且不发布错误索引", async (context) => {
+	for (const fault of ["rename", "replace-same-content", "scope-revision", "read-error"] as const) {
+		await context.test(fault, async () => {
+			const f = await fixture();
+			let confirmedCallbacks = 0;
+			f.options.onDailyConfirmed = () => { confirmedCallbacks += 1; };
+			const origProcess = f.vault.app.vault.process.bind(f.vault.app.vault);
+			let dailyWrites = 0;
+			f.vault.app.vault.process = async (file, update) => {
+				if (file.path === PATH) dailyWrites += 1;
+				const result = await origProcess(file, update);
+				if (file.path === PATH) {
+					if (fault === "rename") f.vault.rename(PATH, "Moved/2026-09-08.md");
+					else if (fault === "replace-same-content") {
+						const content = f.vault.read(PATH)!;
+						f.vault.remove(PATH);
+						await f.vault.app.vault.create(PATH, content);
+					} else if (fault === "scope-revision") {
+						f.bumpScopeRevision();
+					}
+				}
+				return result;
+			};
+			const origRead = f.vault.app.vault.read.bind(f.vault.app.vault);
+			f.vault.app.vault.read = async (file) => {
+				if (dailyWrites > 0 && !file.path.endsWith(".json") && fault === "read-error") throw new Error("read uncertain");
+				return origRead(file);
+			};
+
+			await assert.rejects(() => f.service.delete(f.initial[0]!), (error: unknown) => {
+				assert.equal((error as { name?: string }).name, "TrashDailyWriteError");
+				assert.equal((error as { dailyState?: string }).dailyState, "unreadable");
+				return true;
+			});
+			assert.equal(dailyWrites, 1);
+			assert.equal(confirmedCallbacks, 0);
+			assert.equal(f.catalog.length, 0);
+			assert.equal((await f.store.query()).items.length, 1);
+		});
+	}
+});
+
+test("已确认待清理状态立即释放整篇大日记与编辑器写入上下文，同文快照、清空与目录切换仍保留会话防重", async () => {
+	// 构造合成大日记（含长正文与两条同文 Memo）验证对象保留路径。
+	const largePadding = `# Large Note\n${"large-daily-marker ".repeat(4000)}\n`;
+	const largeBody = `${largePadding}## Memos\n- 10:30 same memo\n- 10:30 same memo\n`;
+	const f = await fixture(largeBody);
+	const firstDelete = await f.service.delete(f.initial[0]!);
+	const secondDelete = await f.service.delete((await f.observations())[0]!);
+	assert.notEqual(firstDelete.snapshotId, secondDelete.snapshotId);
+	const firstSnapshot = await f.store.read(firstDelete.snapshotId);
+	const secondSnapshot = await f.store.read(secondDelete.snapshotId);
+	assert.equal(firstSnapshot.rawBlock, secondSnapshot.rawBlock);
+	f.catalog.length = 0;
+
+	let editorText = f.vault.read(PATH)!;
+	let editorTransactions = 0;
+	const file = f.vault.app.vault.getAbstractFileByPath(PATH) as TFile;
+	const editor = {
+		marker: "large-editor-instance",
+		getValue: () => editorText,
+		offsetToPos: () => ({ line: 0, ch: 0 }),
+		transaction: (change: { changes: Array<{ text: string }> }) => {
+			editorTransactions += 1;
+			editorText = change.changes[0]!.text;
+		},
+	};
+	const view = { file, editor };
+	f.vault.app.workspace.getActiveViewOfType = (() => view) as typeof f.vault.app.workspace.getActiveViewOfType;
+
+	// 1. 编辑器已更新但磁盘尚未落盘：处于 unconfirmed，仍保留写入上下文等待首次落盘确认。
+	await assert.rejects(() => f.service.restore(firstSnapshot));
+	assert.equal(editorTransactions, 1);
+	assert.equal(f.service.isRestoreCleanupPending(firstSnapshot.snapshotId), false);
+	const cleanupMap = (f.service as unknown as { cleanupOnly: Map<string, Record<string, unknown>> }).cleanupOnly;
+	const unconfirmedEntry = cleanupMap.get(firstSnapshot.snapshotId);
+	assert.ok(unconfirmedEntry);
+	assert.equal(unconfirmedEntry.stage, "unconfirmed");
+	assert.ok("prepared" in unconfirmedEntry);
+
+	// 2. 落盘后确认成功，但清理快照时写后抛错：进入 confirmed_cleanup_pending，必须立即释放 prepared/editor/大日记内容。
+	f.vault.replace(PATH, editorText);
+	const origProcess = f.vault.app.vault.process.bind(f.vault.app.vault);
+	const origRead = f.vault.app.vault.read.bind(f.vault.app.vault);
+	let dailyReadCalls = 0;
+	let dailyProcessCalls = 0;
+	f.vault.app.vault.read = async (target) => {
+		if (!target.path.endsWith(".json")) dailyReadCalls += 1;
+		return origRead(target);
+	};
+	f.vault.app.vault.process = async (target, update) => {
+		if (target.path.endsWith(".json")) {
+			await origProcess(target, update);
+			throw new Error("cleanup after-write error");
+		}
+		dailyProcessCalls += 1;
+		return origProcess(target, update);
+	};
+	f.options.updateCatalogPartition = async () => { f.catalog.push("published"); throw new Error("catalog transient"); };
+
+	const pendingResult = await f.service.restore(firstSnapshot);
+	assert.equal(pendingResult.state, "restored_cleanup_pending");
+	assert.equal(pendingResult.snapshotId, firstSnapshot.snapshotId);
+	assert.equal(pendingResult.catalogUpdatePending, true);
+	assert.equal(f.service.isRestoreCleanupPending(firstSnapshot.snapshotId), true);
+	assert.equal(f.catalog.length, 1);
+	assert.equal(editorTransactions, 1);
+
+	const confirmedEntry = cleanupMap.get(firstSnapshot.snapshotId);
+	assert.ok(confirmedEntry);
+	assert.equal(confirmedEntry.stage, "confirmed_cleanup_pending");
+	assert.equal("prepared" in confirmedEntry, false);
+	// 遍历已确认待清理条目的整个对象图，确保不间接引用编辑器、TFile、函数闭包或整篇大日记。
+	const visited = new Set<unknown>();
+	const stack: unknown[] = [confirmedEntry];
+	while (stack.length > 0) {
+		const current = stack.pop();
+		if (current === null || current === undefined) continue;
+		assert.notEqual(typeof current, "function", "confirmed cleanup state must not retain closures");
+		if (typeof current === "string") {
+			assert.equal(current.includes("large-daily-marker"), false, "confirmed cleanup state must not retain full Daily text");
+			continue;
+		}
+		if (typeof current !== "object" || visited.has(current)) continue;
+		visited.add(current);
+		assert.notEqual(current, editor, "confirmed cleanup state must not retain Editor");
+		assert.notEqual(current, file, "confirmed cleanup state must not retain TFile");
+		for (const value of Object.values(current as Record<string, unknown>)) stack.push(value);
+	}
+
+	// 3. 恢复第二条同文快照不受影响；目录切换与清空回收站后重试第一条仅清理不触碰 Daily 或重复发布 Catalog。
+	f.vault.app.vault.process = origProcess;
+	f.vault.app.workspace.getActiveViewOfType = (() => null) as typeof f.vault.app.workspace.getActiveViewOfType;
+	f.options.updateCatalogPartition = async (input) => { f.catalog.push(input); };
+	const secondRestored = await f.service.restore(secondSnapshot);
+	assert.equal(secondRestored.state, "restored");
+	assert.equal(secondRestored.snapshotId, secondSnapshot.snapshotId);
+	assert.equal(f.catalog.length, 2);
+
+	const dailyBeforeRetry = f.vault.read(PATH);
+	f.setFolder("Relocated");
+	await f.store.save(firstSnapshot);
+	await f.service.clear();
+	dailyReadCalls = 0;
+	dailyProcessCalls = 0;
+	const retriedFirst = await f.service.restore(firstSnapshot);
+	assert.equal(retriedFirst.state, "restored");
+	assert.equal(retriedFirst.snapshotId, firstSnapshot.snapshotId);
+	assert.equal(retriedFirst.catalogUpdatePending, true);
+	assert.equal(f.service.isRestoreCleanupPending(firstSnapshot.snapshotId), false);
+	assert.equal(cleanupMap.has(firstSnapshot.snapshotId), false);
+	assert.equal(dailyReadCalls, 0);
+	assert.equal(dailyProcessCalls, 0);
+	assert.equal(editorTransactions, 1);
+	assert.equal(f.catalog.length, 2);
+	assert.equal(f.vault.read(PATH), dailyBeforeRetry);
 });

@@ -14,16 +14,79 @@ test("builds monthly folder exclude rules from vault paths", () => {
 	assert.equal(buildMonthlyFolderExcludeRule("   "), null);
 });
 
-test("ensures and removes Obsidian exclude rules without duplicates", async () => {
-	const app = createAppWithExcludeRules(["Existing/"]);
+test("ensures and removes Obsidian exclude rules without altering unrelated items or extra writes", async () => {
+	const writes: unknown[] = [];
+	const app = createAppWithExcludeRules(["B/", "A/", "B/"], writes);
 	const service = new ObsidianExcludeService(app);
 
-	assert.deepEqual(await service.ensureRule("Existing/"), { addedByKnomo: false });
+	assert.deepEqual(await service.ensureRule("A/"), { addedByKnomo: false });
+	assert.equal(writes.length, 0);
+
 	assert.deepEqual(await service.ensureRule("Memos/"), { addedByKnomo: true });
-	assert.deepEqual(service.getExcludeRules(), ["Existing/", "Memos/"]);
+	assert.equal(writes.length, 1);
+	assert.deepEqual(service.getExcludeRules(), ["B/", "A/", "B/", "Memos/"]);
+
+	await service.removeRule("Missing/");
+	assert.equal(writes.length, 1);
 
 	await service.removeRule("Memos/");
-	assert.deepEqual(service.getExcludeRules(), ["Existing/"]);
+	assert.equal(writes.length, 2);
+	assert.deepEqual(service.getExcludeRules(), ["B/", "A/", "B/"]);
+});
+
+test("write operations share strict rule validation, accept null or empty arrays, and do not depend on tag matcher", async () => {
+	for (const initial of [null, []] as const) {
+		const writes: unknown[] = [];
+		let stored: unknown = initial === null ? null : [...initial];
+		const app = {
+			vault: {
+				getConfig: () => stored,
+				setConfig: (_key: string, value: unknown) => {
+					writes.push(value);
+					stored = value;
+				},
+			},
+			metadataCache: {},
+		} as unknown as App;
+		const service = new ObsidianExcludeService(app);
+
+		await service.removeRule("Memos/");
+		assert.equal(writes.length, 0);
+		assert.deepEqual(await service.ensureRule("Memos/"), { addedByKnomo: true });
+		assert.equal(writes.length, 1);
+		assert.deepEqual(stored, ["Memos/"]);
+		await service.removeRule("Memos/");
+		assert.equal(writes.length, 2);
+		assert.deepEqual(stored, []);
+	}
+
+	for (const invalid of [undefined, {}, "folder/", ["ok/", 1]]) {
+		const writes: unknown[] = [];
+		const app = {
+			vault: {
+				getConfig: () => invalid,
+				setConfig: (_key: string, value: unknown) => { writes.push(value); },
+			},
+		} as unknown as App;
+		const service = new ObsidianExcludeService(app);
+
+		assert.throws(() => service.getExcludeRules(), /could not be read/u);
+		await assert.rejects(() => service.ensureRule("Memos/"), /could not be read/u);
+		await assert.rejects(() => service.removeRule("ok/"), /could not be read/u);
+		assert.equal(writes.length, 0);
+	}
+
+	const throwingWrites: unknown[] = [];
+	const throwingService = new ObsidianExcludeService({
+		vault: {
+			getConfig: () => { throw new Error("I/O read failure"); },
+			setConfig: (_key: string, value: unknown) => { throwingWrites.push(value); },
+		},
+	} as unknown as App);
+	assert.throws(() => throwingService.getExcludeRules(), /I\/O read failure/u);
+	await assert.rejects(() => throwingService.ensureRule("Memos/"), /I\/O read failure/u);
+	await assert.rejects(() => throwingService.removeRule("Memos/"), /I\/O read failure/u);
+	assert.equal(throwingWrites.length, 0);
 });
 
 test("candidate policy distinguishes known empty host defaults from unreadable or invalid rules", () => {
@@ -88,7 +151,7 @@ test("exclusion changes notify subscribers across service instances and detach c
 	assert.equal(notifications, 2);
 });
 
-function createAppWithExcludeRules(initialRules: string[]): App {
+function createAppWithExcludeRules(initialRules: string[], writes?: unknown[]): App {
 	const config: Record<string, unknown> = {
 		userIgnoreFilters: [...initialRules],
 	};
@@ -96,6 +159,7 @@ function createAppWithExcludeRules(initialRules: string[]): App {
 		vault: {
 			getConfig: (key: string) => config[key],
 			setConfig: (key: string, value: unknown) => {
+				writes?.push(value);
 				config[key] = value;
 			},
 		},

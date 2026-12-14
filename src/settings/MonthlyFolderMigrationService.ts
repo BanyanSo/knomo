@@ -91,14 +91,26 @@ export class MonthlyFolderMigrationService {
 		} catch (error) { trashError = String(error); }
 		// 搬迁失败不阻止合法设置；配置本身已变化或运行时失效则不能提交旧设置。
 		assertSourceActive();
-		const nextSettings = await this.prepareMonthlyMemoFolderSettings({ ...settings, ...patch }, plan.newMonthlyMemoFolder);
-		assertSourceActive();
+		const candidateSettings: KnomoSettings = { ...settings, ...patch };
+		const oldExcludeRule = candidateSettings.managedObsidianExcludeRule;
+		const oldExcludeRuleOwned = candidateSettings.managedObsidianExcludeRuleOwned === true;
+		const prepared = await this.prepareMonthlyMemoFolderExcludeSettings(candidateSettings, plan.newMonthlyMemoFolder);
+		const nextSettings = prepared.settings;
 		const saveFolder = () => save({
 			...nextSettings,
 			monthlyMemoFolder: plan.newMonthlyMemoFolder,
 		});
-		const favorite = favorites ? await favorites.relocate(plan.newMonthlyMemoFolder, saveFolder) : undefined;
-		if (!favorites) await saveFolder();
+		let favorite: FavoriteRelocation | undefined;
+		try {
+			assertSourceActive();
+			favorite = favorites ? await favorites.relocate(plan.newMonthlyMemoFolder, saveFolder) : undefined;
+			if (!favorites) await saveFolder();
+		} catch (error) {
+			if (prepared.addedRule !== undefined) {
+				throw new KnomoError("monthly_folder_save_failed_exclude_added", { rule: prepared.addedRule }, error);
+			}
+			throw error;
+		}
 		const savedSettings = this.getSettings();
 		const assertTargetActive = () => {
 			this.assertActive();
@@ -116,11 +128,36 @@ export class MonthlyFolderMigrationService {
 				if (await this.plugin.app.vault.adapter.exists(sourcePath)) throw new Error("Trash old file cleanup not confirmed.");
 			} catch (error) { trashError = String(error); }
 		}
+		let excludeCleanupError: string | undefined;
+		let residualExcludeRule: string | undefined;
+		if (
+			candidateSettings.excludeMonthlyMemosFromObsidian
+			&& oldExcludeRuleOwned
+			&& oldExcludeRule !== undefined
+			&& oldExcludeRule !== nextSettings.managedObsidianExcludeRule
+		) {
+			try {
+				assertTargetActive();
+				if (
+					savedSettings.excludeMonthlyMemosFromObsidian !== nextSettings.excludeMonthlyMemosFromObsidian
+					|| savedSettings.managedObsidianExcludeRule !== nextSettings.managedObsidianExcludeRule
+					|| savedSettings.managedObsidianExcludeRuleOwned !== nextSettings.managedObsidianExcludeRuleOwned
+				) {
+					throw new Error("Exclude rule configuration changed before cleanup.");
+				}
+				await new ObsidianExcludeService(this.plugin.app).removeRule(oldExcludeRule);
+			} catch (error) {
+				excludeCleanupError = String(error);
+				residualExcludeRule = oldExcludeRule;
+			}
+		}
 		return {
 			status: "migrated",
 			message: "Monthly projection folder updated.",
 			plan,
 			trashError,
+			excludeCleanupError,
+			residualExcludeRule,
 			favorite,
 		};
 	}
@@ -143,26 +180,38 @@ export class MonthlyFolderMigrationService {
 	}
 
 	async prepareMonthlyMemoFolderSettings(settings: KnomoSettings, newFolder: string): Promise<KnomoSettings> {
-		if (!settings.excludeMonthlyMemosFromObsidian) return settings;
+		return (await this.prepareMonthlyMemoFolderExcludeSettings(settings, newFolder)).settings;
+	}
+
+	private async prepareMonthlyMemoFolderExcludeSettings(
+		settings: KnomoSettings,
+		newFolder: string,
+	): Promise<{ settings: KnomoSettings; addedRule?: string }> {
+		if (!settings.excludeMonthlyMemosFromObsidian) return { settings };
 		const nextRule = buildMonthlyFolderExcludeRule(newFolder);
 		if (nextRule === null) {
 			return {
-				...settings,
-				excludeMonthlyMemosFromObsidian: false,
-				managedObsidianExcludeRule: undefined,
-				managedObsidianExcludeRuleOwned: false,
+				settings: {
+					...settings,
+					excludeMonthlyMemosFromObsidian: false,
+					managedObsidianExcludeRule: undefined,
+					managedObsidianExcludeRuleOwned: false,
+				},
 			};
 		}
 		const excludeService = new ObsidianExcludeService(this.plugin.app);
 		const result = await excludeService.ensureRule(nextRule);
-		const oldRule = settings.managedObsidianExcludeRule;
-		if (settings.managedObsidianExcludeRuleOwned === true && oldRule !== undefined && oldRule !== nextRule) {
-			await excludeService.removeRule(oldRule);
-		}
+		const nextRuleOwned = result.addedByKnomo || (
+			settings.managedObsidianExcludeRule === nextRule
+			&& settings.managedObsidianExcludeRuleOwned === true
+		);
 		return {
-			...settings,
-			managedObsidianExcludeRule: nextRule,
-			managedObsidianExcludeRuleOwned: result.addedByKnomo,
+			settings: {
+				...settings,
+				managedObsidianExcludeRule: nextRule,
+				managedObsidianExcludeRuleOwned: nextRuleOwned,
+			},
+			addedRule: result.addedByKnomo ? nextRule : undefined,
 		};
 	}
 }
@@ -170,6 +219,8 @@ export class MonthlyFolderMigrationService {
 export interface MonthlyFolderMigrationResult {
 	favorite?: FavoriteRelocation;
 	trashError?: string;
+	excludeCleanupError?: string;
+	residualExcludeRule?: string;
 	status: "unchanged" | "migrated";
 	message: string;
 	plan?: MonthlyFolderMigrationPlan;

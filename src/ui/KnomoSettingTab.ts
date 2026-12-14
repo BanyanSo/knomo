@@ -577,6 +577,16 @@ export class KnomoSettingTab extends PluginSettingTab {
 				setting.settingEl.appendChild(button.buttonEl);
 				button.onClick(() => { void this.retryMonthlyExcludeInitialization(button); });
 			});
+		} else if (
+			!settings.excludeMonthlyMemosFromObsidian
+			&& settings.managedObsidianExcludeRuleOwned === true
+			&& settings.managedObsidianExcludeRule !== undefined
+		) {
+			this.setExcludeStatus(
+				statusEl,
+				t("settings.excludeMonthly.removeManual", { rule: settings.managedObsidianExcludeRule }),
+				true,
+			);
 		}
 	}
 
@@ -982,6 +992,10 @@ export class KnomoSettingTab extends PluginSettingTab {
 				logContinuationFailure("monthly-folder-setting", "trash-relocation", result.trashError);
 				notices.push(t("settings.monthlyFolder.trashFailed"));
 			}
+			if (result.excludeCleanupError && result.residualExcludeRule) {
+				logContinuationFailure("monthly-folder-setting", "exclude-cleanup", result.excludeCleanupError);
+				notices.push(t("settings.monthlyFolder.excludeCleanupFailed", { rule: result.residualExcludeRule }));
+			}
 			if (result.favorite?.error) {
 				notices.push(t("settings.monthlyFolder.favoriteIncomplete"));
 			}
@@ -993,8 +1007,9 @@ export class KnomoSettingTab extends PluginSettingTab {
 			return true;
 		} catch (error) {
 			const pathError = error instanceof KnomoError && (error.code === "monthly_folder_invalid_path" || error.code === "monthly_folder_protected_path");
+			const excludeAddedSaveError = error instanceof KnomoError && error.code === "monthly_folder_save_failed_exclude_added";
 			if (!pathError) logContinuationFailure("monthly-folder-setting", "apply", error);
-			new Notice(pathError ? formatServiceError(error) : t("settings.monthlyFolder.saveFailed"));
+			new Notice(pathError || excludeAddedSaveError ? formatServiceError(error) : t("settings.monthlyFolder.saveFailed"));
 			return false;
 		} finally {
 			button.setDisabled(false);
@@ -1005,6 +1020,12 @@ export class KnomoSettingTab extends PluginSettingTab {
 	private async toggleMonthlyMemosExcludeRule(enabled: boolean, toggle: ToggleComponent, statusEl: HTMLElement): Promise<void> {
 		toggle.setDisabled(true);
 		try {
+			if (this.settingsService.getLoadStatus() !== "ready") {
+				const message = t("settings.attention.settings.desc");
+				this.setExcludeStatus(statusEl, message, true);
+				new Notice(message);
+				return;
+			}
 			if (enabled) {
 				await this.enableMonthlyMemosExcludeRule(statusEl);
 			} else {
@@ -1067,51 +1088,95 @@ export class KnomoSettingTab extends PluginSettingTab {
 		const settings = this.settingsService.getSettings();
 		const rule = buildMonthlyFolderExcludeRule(settings.monthlyMemoFolder);
 		if (rule === null) {
-			await this.settingsService.updateSettings({
-				excludeMonthlyMemosFromObsidian: false,
-				managedObsidianExcludeRule: undefined,
-				managedObsidianExcludeRuleOwned: false,
-			});
+			try {
+				await this.settingsService.updateSettings({
+					excludeMonthlyMemosFromObsidian: false,
+					...(settings.managedObsidianExcludeRuleOwned === true && settings.managedObsidianExcludeRule !== undefined
+						? {}
+						: { managedObsidianExcludeRule: undefined, managedObsidianExcludeRuleOwned: false }),
+				});
+			} catch (error) {
+				const message = formatServiceError(error, t("error.saveFailed"));
+				this.setExcludeStatus(statusEl, message, true);
+				new Notice(message);
+				return;
+			}
 			this.setExcludeStatus(statusEl, t("settings.excludeMonthly.empty"), true);
 			return;
 		}
+		let result: { addedByKnomo: boolean };
 		try {
-			const result = await this.obsidianExcludeService.ensureRule(rule);
+			result = await this.obsidianExcludeService.ensureRule(rule);
+		} catch {
+			const message = t("settings.excludeMonthly.addManual", { rule });
+			this.setExcludeStatus(statusEl, message, true);
+			new Notice(message);
+			return;
+		}
+		const managedRuleOwned = result.addedByKnomo || (
+			settings.managedObsidianExcludeRule === rule
+			&& settings.managedObsidianExcludeRuleOwned === true
+		);
+		try {
 			await this.settingsService.updateSettings({
 				excludeMonthlyMemosFromObsidian: true,
 				managedObsidianExcludeRule: rule,
-				managedObsidianExcludeRuleOwned: result.addedByKnomo,
+				managedObsidianExcludeRuleOwned: managedRuleOwned,
 			});
-			this.setExcludeStatus(statusEl, result.addedByKnomo
-				? t("settings.excludeMonthly.added")
-				: t("settings.excludeMonthly.existing"));
 		} catch {
-			await this.settingsService.updateSettings({
-				excludeMonthlyMemosFromObsidian: false,
-				managedObsidianExcludeRule: undefined,
-				managedObsidianExcludeRuleOwned: false,
-			});
-			new Notice(t("settings.excludeMonthly.addManual", { rule }));
+			const message = t("settings.excludeMonthly.saveFailed", { rule });
+			this.setExcludeStatus(statusEl, message, true);
+			new Notice(message);
+			return;
 		}
+		this.setExcludeStatus(statusEl, result.addedByKnomo
+			? t("settings.excludeMonthly.added")
+			: t("settings.excludeMonthly.existing"));
 	}
 
 	private async disableMonthlyMemosExcludeRule(statusEl: HTMLElement): Promise<void> {
 		const settings = this.settingsService.getSettings();
 		const rule = settings.managedObsidianExcludeRule;
+		const ownedRule = settings.managedObsidianExcludeRuleOwned === true && rule !== undefined ? rule : undefined;
 		let removedRule = false;
-		if (settings.managedObsidianExcludeRuleOwned === true && rule !== undefined) {
+		let removeFailed = false;
+		if (ownedRule !== undefined) {
 			try {
-				await this.obsidianExcludeService.removeRule(rule);
+				await this.obsidianExcludeService.removeRule(ownedRule);
 				removedRule = true;
 			} catch {
-				new Notice(t("settings.excludeMonthly.removeManual", { rule }));
+				removeFailed = true;
 			}
 		}
-		await this.settingsService.updateSettings({
-			excludeMonthlyMemosFromObsidian: false,
-			managedObsidianExcludeRule: undefined,
-			managedObsidianExcludeRuleOwned: false,
-		});
+		const patch = removeFailed && ownedRule !== undefined
+			? {
+				excludeMonthlyMemosFromObsidian: false,
+				managedObsidianExcludeRule: ownedRule,
+				managedObsidianExcludeRuleOwned: true,
+			}
+			: {
+				excludeMonthlyMemosFromObsidian: false,
+				managedObsidianExcludeRule: undefined,
+				managedObsidianExcludeRuleOwned: false,
+			};
+		try {
+			await this.settingsService.updateSettings(patch);
+		} catch (error) {
+			const message = removeFailed && ownedRule !== undefined
+				? t("settings.excludeMonthly.removeManual", { rule: ownedRule })
+				: removedRule && ownedRule !== undefined
+					? t("settings.excludeMonthly.disableSaveFailed", { rule: ownedRule })
+					: formatServiceError(error, t("error.saveFailed"));
+			this.setExcludeStatus(statusEl, message, true);
+			new Notice(message);
+			return;
+		}
+		if (removeFailed && ownedRule !== undefined) {
+			const message = t("settings.excludeMonthly.removeManual", { rule: ownedRule });
+			this.setExcludeStatus(statusEl, message, true);
+			new Notice(message);
+			return;
+		}
 		this.setExcludeStatus(statusEl, removedRule
 			? t("settings.excludeMonthly.removed")
 			: t("settings.excludeMonthly.keepExisting"));

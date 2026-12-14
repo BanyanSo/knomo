@@ -51,7 +51,14 @@ export class SettingsService {
 			() => this.settings,
 			async (settings) => {
 				const result = await this.persistSettings(settings);
-				try { await this.verifyCurrentSettings({ monthlyMemoFolder: result.monthlyMemoFolder }); }
+				try {
+					await this.verifyCurrentSettings({
+						monthlyMemoFolder: result.monthlyMemoFolder,
+						excludeMonthlyMemosFromObsidian: result.excludeMonthlyMemosFromObsidian,
+						managedObsidianExcludeRule: result.managedObsidianExcludeRule,
+						managedObsidianExcludeRuleOwned: result.managedObsidianExcludeRuleOwned,
+					});
+				}
 				catch (error) { this.loadStatus = "unavailable"; this.notifyChanged(); throw error; }
 				return result;
 			},
@@ -132,10 +139,15 @@ export class SettingsService {
 	}
 
 	async initializeMonthlyExcludeDefault(): Promise<KnomoSettings> {
+		if (this.loadStatus !== "ready") {
+			this.monthlyExcludeInitializationFailed = true;
+			return this.getSettings();
+		}
 		if (
 			this.monthlyExcludeSettingPersisted
 			&& !this.settings.excludeMonthlyMemosFromObsidian
 		) {
+			this.monthlyExcludeInitializationFailed = false;
 			return this.getSettings();
 		}
 		const currentSettings = this.getSettings();
@@ -147,6 +159,7 @@ export class SettingsService {
 				managedObsidianExcludeRuleOwned: false,
 			});
 			this.monthlyExcludeSettingPersisted = true;
+			this.monthlyExcludeInitializationFailed = false;
 			return settings;
 		}
 
@@ -167,6 +180,7 @@ export class SettingsService {
 			&& currentSettings.managedObsidianExcludeRule === rule
 			&& currentSettings.managedObsidianExcludeRuleOwned === managedRuleOwned
 		) {
+			this.monthlyExcludeInitializationFailed = false;
 			return currentSettings;
 		}
 		const settings = await this.updateSettings({
@@ -192,6 +206,7 @@ export class SettingsService {
 			const result = await this.migrateMonthlyMemoFolder(settings.monthlyMemoFolder, settings);
 			if (result.favorite?.error) throw new Error("Monthly folder saved; Favorites relocation incomplete: " + result.favorite.error);
 			if (result.trashError) throw new Error(`Monthly folder saved; Trash relocation incomplete: ${result.trashError}`);
+			if (result.excludeCleanupError) throw new Error(`Monthly folder saved; previous exclude rule cleanup incomplete: ${result.excludeCleanupError}`);
 			return this.getSettings();
 		}
 		return this.runSettingsWriteExclusive(() => this.persistSettings(settings));
@@ -202,6 +217,7 @@ export class SettingsService {
 			const result = await this.migrateMonthlyMemoFolder(patch.monthlyMemoFolder, patch);
 			if (result.favorite?.error) throw new Error("Monthly folder saved; Favorites relocation incomplete: " + result.favorite.error);
 			if (result.trashError) throw new Error(`Monthly folder saved; Trash relocation incomplete: ${result.trashError}`);
+			if (result.excludeCleanupError) throw new Error(`Monthly folder saved; previous exclude rule cleanup incomplete: ${result.excludeCleanupError}`);
 			return this.getSettings();
 		}
 		if (Object.keys(patch).every((key) => PREFERENCE_KEYS.includes(key))) {

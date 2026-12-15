@@ -4248,7 +4248,6 @@ body .knomo-mobile-create-fab.knomo-origin-hidden {
 .knomo-tag-suggest-popover {
 	box-sizing: border-box;
 	position: fixed;
-	z-index: var(--knomo-suggest-z-index, 10020);
 	transform: translate(var(--knomo-suggest-translate-x, 0), var(--knomo-suggest-translate-y, 0));
 	width: var(--knomo-suggest-width, auto);
 	min-width: var(--knomo-suggest-width, 0);
@@ -4283,12 +4282,12 @@ body .knomo-mobile-create-fab.knomo-origin-hidden {
 
 .knomo-tag-suggest-positioning {
 	visibility: hidden;
+	pointer-events: none;
 }
 
 .knomo-link-suggest-popover {
 	box-sizing: border-box;
 	position: fixed;
-	z-index: var(--knomo-suggest-z-index, 10020);
 	left: var(--knomo-suggest-left, auto);
 	top: var(--knomo-suggest-top, auto);
 	right: auto;
@@ -4305,6 +4304,7 @@ body .knomo-mobile-create-fab.knomo-origin-hidden {
 
 .knomo-link-suggest-positioning {
 	visibility: hidden;
+	pointer-events: none;
 }
 
 .knomo-suggest-measure-host.knomo-tag-suggest-popover,
@@ -4317,10 +4317,11 @@ body .knomo-mobile-create-fab.knomo-origin-hidden {
 	transform: none;
 }
 
-/* 两端候选框复用原生外壳与内层滚动列表；只保留触摸和定位所需的约束。 */
+/* 两端候选框复用原生外壳与内层滚动列表；移动端层级位于 Composer 手柄之上、独立模态框之下。 */
 .knomo-native-suggest {
 	display: flex;
 	overflow: hidden;
+	z-index: var(--knomo-suggest-z-index, 10020);
 }
 
 .knomo-native-suggest > .knomo-suggest-list {

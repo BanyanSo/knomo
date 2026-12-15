@@ -42,7 +42,6 @@ interface WikiLinkQueryContext {
 }
 
 const WIKI_LINK_SUGGESTION_LIMIT = 10;
-const WIKI_LINK_POPOVER_Z_INDEX = "10020";
 const VIEWPORT_MARGIN = 12;
 
 export class KnomoWikiLinkSuggest {
@@ -544,7 +543,6 @@ export class KnomoWikiLinkSuggest {
 				role: "listbox",
 			},
 		});
-		popover.setCssProps({ "--knomo-suggest-z-index": WIKI_LINK_POPOVER_Z_INDEX });
 		this.popoverEl = popover;
 		const list = this.listEl = popover.createDiv({ cls: "suggestion knomo-suggest-list" });
 		list.addEventListener("scroll", () => {

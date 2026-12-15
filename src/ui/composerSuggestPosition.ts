@@ -129,16 +129,20 @@ function measureScrollbarWidth(doc: Document): number {
 	return Math.max(0, scrollbarWidth);
 }
 
-// 候选可放在面板上方，也可放在编辑器内部，不能跨过高度控件或工具栏。
+// 移动端候选框由光标决定位置：优先贴光标上方，仅在可见区或键盘空间不足时翻到下方、缩短或隐藏，不为高度手柄挪位。
 export function mobileSuggestionPosition(input: HTMLElement, anchor: DOMRect, contentHeight: number, viewportTop: number, row: HTMLElement) {
-	const layer = input.closest(".knomo-mobile-composer-layer");
 	const scroll = input.closest(".cm-scroller")?.getBoundingClientRect();
-	// 手柄的触控区向上超出可见栏，候选列表要避开完整触控区。
-	const controls = layer?.querySelector(".knomo-height-handle")?.getBoundingClientRect();
 	if (input.closest(".is-height-dragging") || (scroll && (anchor.bottom < scroll.top || anchor.top > scroll.bottom))) return null;
-	const limit = viewportTop + 52;
-	// 长标题和路径允许在列表内滚动，按一行文字和实际内边距判断可操作高度。
 	const win = input.ownerDocument.defaultView!;
+	const viewport = win.visualViewport;
+	const viewportBottom = viewport
+		? viewport.offsetTop + viewport.height
+		: win.innerHeight || input.ownerDocument.documentElement.clientHeight;
+	if (viewportBottom > viewportTop && (anchor.bottom < viewportTop || anchor.top > viewportBottom)) return null;
+	const topLimit = viewportTop + 52;
+	const viewportLower = viewportBottom > viewportTop ? viewportBottom - 8 : Infinity;
+	const bottomLimit = scroll ? Math.min(scroll.bottom, viewportLower) : viewportLower;
+	// 长标题和路径允许在列表内滚动，按一行文字和实际内边距判断可操作高度。
 	const style = win.getComputedStyle(row);
 	const list = row.parentElement!;
 	const vertical = (el: HTMLElement) => {
@@ -149,17 +153,15 @@ export function mobileSuggestionPosition(input: HTMLElement, anchor: DOMRect, co
 	const line = parseCssPixels(style.lineHeight) || parseCssPixels(style.fontSize) * 1.2;
 	const required = Math.max(44, parseCssPixels(style.minHeight), line + vertical(row));
 	const min = Math.ceil(Math.min(row.offsetHeight || required, required) + vertical(list) + vertical(list.parentElement!));
-	let bottom = anchor.top - 8;
-	let top = limit;
-	if (controls?.height && controls.bottom > limit) {
-		if (bottom - controls.bottom >= min) top = controls.bottom;
-		else bottom = Math.min(bottom, controls.top - 4);
+	const aboveBottom = anchor.top - 8;
+	const above = Math.min(240, Math.floor(aboveBottom - topLimit));
+	const belowTop = anchor.bottom + 8;
+	const below = Number.isFinite(bottomLimit) ? Math.min(240, Math.floor(bottomLimit - belowTop)) : 0;
+	const requiredHeight = Math.min(240, contentHeight > 0 ? contentHeight : 240);
+	if (above >= min && (above >= requiredHeight || above >= below)) {
+		return { top: aboveBottom - Math.min(above, contentHeight || above), maxHeight: above };
 	}
-	const above = Math.min(240, Math.floor(bottom - top));
-	if (above >= min) return { top: bottom - Math.min(above, contentHeight || above), maxHeight: above };
-	const below = anchor.bottom + 8;
-	const maxHeight = Math.min(240, Math.floor((scroll?.bottom ?? 0) - below));
-	return maxHeight >= min ? { top: below, maxHeight } : null;
+	return below >= min ? { top: belowTop, maxHeight: below } : null;
 }
 
 export function hasRoomForMobileSuggestionRow(list: HTMLElement, selectedIndex: number): boolean {

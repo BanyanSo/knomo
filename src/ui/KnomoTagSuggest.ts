@@ -14,6 +14,7 @@ import {
 	getTextareaCharacterRect,
 	hasRoomForDesktopSuggestionRow,
 	hasRoomForMobileSuggestionRow,
+	isSuggestionRowVisible,
 	mobileSuggestionPosition,
 	measureSuggestionContentHeight,
 	measureSuggestionContentWidth,
@@ -332,12 +333,22 @@ export class KnomoTagSuggest {
 		}
 		if (!this.getConfirmableRange(context)) return false;
 		event.preventDefault(); event.stopImmediatePropagation();
-		if (confirming) this.confirmSuggestion(this.suggestions[this.selectedIndex].key, event.key === "Tab");
-		else {
+		if (confirming) {
+			if (this.canConfirmSelectedRow()) {
+				this.confirmSuggestion(this.suggestions[this.selectedIndex].key, event.key === "Tab");
+			}
+		} else {
 			this.selectedByUser = true;
 			this.setSelectedIndex(nextIndex!, true);
 		}
 		return true;
+	}
+	private canConfirmSelectedRow(): boolean {
+		if (!this.listEl || this.selectedIndex < 0 || this.selectedIndex >= this.suggestions.length) {
+			return false;
+		}
+		const selectedRow = this.listEl.children[this.selectedIndex] as HTMLElement | undefined;
+		return isSuggestionRowVisible(this.listEl, selectedRow);
 	}
 	private setSelectedIndex(index: number, scroll: boolean): void {
 		const list = this.listEl;

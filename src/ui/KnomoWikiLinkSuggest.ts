@@ -17,6 +17,7 @@ import {
 	getTextareaCharacterRect,
 	hasRoomForDesktopSuggestionRow,
 	hasRoomForMobileSuggestionRow,
+	isSuggestionRowVisible,
 	mobileSuggestionPosition,
 	measureSuggestionContentHeight,
 	measureSuggestionContentWidth,
@@ -51,6 +52,8 @@ export class KnomoWikiLinkSuggest {
 	private listEl: HTMLElement | null = null;
 	private suggestions: WikiLinkSuggestion[] = [];
 	private selectedIndex = 0;
+	private selectedByUser = false;
+	private mousePosition: { x: number; y: number } | null = null;
 	private keyboardScrollTop: number | null = null;
 	private composing = false;
 	private repositionFrameId: number | null = null;
@@ -111,6 +114,8 @@ export class KnomoWikiLinkSuggest {
 		this.renderGeneration++;
 		this.suggestions = [];
 		this.selectedIndex = 0;
+		this.selectedByUser = false;
+		this.mousePosition = null;
 		this.keyboardScrollTop = null;
 		this.syncAria(false);
 	}
@@ -211,6 +216,7 @@ export class KnomoWikiLinkSuggest {
 			event.preventDefault();
 			event.stopPropagation();
 			event.stopImmediatePropagation();
+			this.selectedByUser = true;
 			this.setSelectedIndex(nextIndex, true);
 			return true;
 		}
@@ -218,7 +224,9 @@ export class KnomoWikiLinkSuggest {
 			event.preventDefault();
 			event.stopPropagation();
 			event.stopImmediatePropagation();
-			this.selectSuggestion(this.selectedIndex, event.key === "Tab");
+			if (this.canConfirmSelectedRow()) {
+				this.selectSuggestion(this.selectedIndex, event.key === "Tab");
+			}
 			return true;
 		}
 		return false;
@@ -275,6 +283,7 @@ export class KnomoWikiLinkSuggest {
 			&& suggestions.every((suggestion, index) => suggestion.path === this.suggestions[index].path)) {
 			this.suggestions = suggestions;
 			if (!sameOccurrence && this.listEl) {
+				this.selectedByUser = false;
 				this.setSelectedIndex(0, false);
 				this.listEl.scrollTop = 0;
 				this.keyboardScrollTop = null;
@@ -282,17 +291,39 @@ export class KnomoWikiLinkSuggest {
 			this.queueReposition();
 			return;
 		}
+		const hadRenderedSameOccurrence = sameOccurrence && query === this.renderedQuery && this.suggestions.length > 0;
+		const previousSelectedPath = hadRenderedSameOccurrence && this.selectedIndex >= 0
+			? this.suggestions[this.selectedIndex]?.path
+			: undefined;
+		const preservedScrollTop = sameOccurrence ? this.listEl?.scrollTop ?? 0 : 0;
+		const followKeyboard = sameOccurrence && this.listEl !== null
+			&& this.keyboardScrollTop !== null && this.keyboardScrollTop === preservedScrollTop;
+
 		this.suggestions = suggestions;
 		this.renderedQuery = query;
-		this.selectedIndex = 0;
 		if (this.suggestions.length === 0) {
 			this.close();
 			return;
 		}
-		this.renderSuggestions();
+		if (hadRenderedSameOccurrence) {
+			// 同一查询在原位刷新时保留原目标；原目标消失后置为未选中，阻止未经重新确认误插他项。
+			const retained = previousSelectedPath === undefined
+				? -1
+				: suggestions.findIndex((suggestion) => suggestion.path === previousSelectedPath);
+			if (retained !== -1) {
+				this.selectedIndex = retained;
+			} else {
+				this.selectedIndex = -1;
+				this.selectedByUser = false;
+			}
+		} else {
+			this.selectedIndex = 0;
+			this.selectedByUser = false;
+		}
+		this.renderSuggestions(preservedScrollTop, followKeyboard);
 	}
 
-	private renderSuggestions(): void {
+	private renderSuggestions(scrollTop = 0, followKeyboard = false): void {
 		const list = this.listEl;
 		if (list === null) {
 			return;
@@ -319,12 +350,18 @@ export class KnomoWikiLinkSuggest {
 				content.createDiv({ cls: "suggestion-note knomo-link-suggest-path", text: suggestion.path });
 			}
 			item.addEventListener("pointermove", event => {
-				if (event.pointerType === "mouse") this.setSelectedIndex(index, false);
+				if (event.pointerType !== "mouse") return;
+				const previous = this.mousePosition;
+				this.mousePosition = { x: event.clientX, y: event.clientY };
+				if (previous?.x === event.clientX && previous.y === event.clientY) return;
+				this.selectedByUser = true;
+				this.keyboardScrollTop = null;
+				this.setSelectedIndex(index, false);
 			});
 		}
 		this.setPopoverVisible(false);
-		list.scrollTop = 0;
-		this.keyboardScrollTop = null;
+		list.scrollTop = scrollTop;
+		this.keyboardScrollTop = followKeyboard ? list.scrollTop : null;
 		this.queueReposition();
 	}
 
@@ -376,6 +413,14 @@ export class KnomoWikiLinkSuggest {
 			return null;
 		}
 		return range;
+	}
+
+	private canConfirmSelectedRow(): boolean {
+		if (!this.listEl || this.selectedIndex < 0 || this.selectedIndex >= this.suggestions.length) {
+			return false;
+		}
+		const selectedRow = this.listEl.children[this.selectedIndex] as HTMLElement | undefined;
+		return isSuggestionRowVisible(this.listEl, selectedRow);
 	}
 
 	private selectSuggestion(index: number, completing = false): void {
@@ -555,13 +600,17 @@ export class KnomoWikiLinkSuggest {
 
 	private syncAria(visible: boolean): void {
 		if (visible && this.popoverEl?.isConnected && this.listEl) {
-			const selected = this.listEl.children[this.selectedIndex] as HTMLElement | undefined;
+			this.inputEl.setAttr("aria-controls", this.options.listboxId);
+			this.inputEl.setAttr("aria-expanded", "true");
+			const selected = this.selectedIndex >= 0
+				? this.listEl.children[this.selectedIndex] as HTMLElement | undefined
+				: undefined;
 			if (selected?.isConnected) {
-				this.inputEl.setAttr("aria-controls", this.options.listboxId);
-				this.inputEl.setAttr("aria-expanded", "true");
 				this.inputEl.setAttr("aria-activedescendant", selected.id || this.getOptionId(this.selectedIndex));
-				return;
+			} else {
+				this.inputEl.removeAttribute("aria-activedescendant");
 			}
+			return;
 		}
 		if (this.inputEl.getAttribute("aria-controls") === this.options.listboxId) {
 			this.inputEl.removeAttribute("aria-controls");
@@ -636,7 +685,7 @@ export class KnomoWikiLinkSuggest {
 		popover.setCssProps(popoverCssProps);
 		if (mobileLayer !== null) {
 			const contentHeight = measureSuggestionContentHeight(this.inputEl, popover, ".knomo-link-suggest-item");
-			const row = (list?.children[this.selectedIndex] ?? list?.firstElementChild) as HTMLElement | null;
+			const row = ((this.selectedIndex >= 0 ? list?.children[this.selectedIndex] : undefined) ?? list?.firstElementChild) as HTMLElement | null;
 			const position = row && mobileSuggestionPosition(this.inputEl, anchor, contentHeight, viewportTop, row);
 			if (!position || !list) { this.setPopoverVisible(false); return; }
 			const { top, maxHeight } = position;
@@ -647,7 +696,7 @@ export class KnomoWikiLinkSuggest {
 			});
 			const visible = hasRoomForMobileSuggestionRow(list, this.selectedIndex);
 			this.setPopoverVisible(visible);
-			if (visible && followKeyboard) this.setSelectedIndex(this.selectedIndex, true);
+			if (visible && followKeyboard && this.selectedIndex >= 0) this.setSelectedIndex(this.selectedIndex, true);
 			return;
 		}
 		const scroll = this.inputEl.closest(".cm-scroller")?.getBoundingClientRect();
@@ -664,7 +713,7 @@ export class KnomoWikiLinkSuggest {
 		});
 		const visible = list !== null && hasRoomForDesktopSuggestionRow(popover, list, this.selectedIndex, position.maxHeight, width);
 		this.setPopoverVisible(visible);
-		if (visible && followKeyboard) this.setSelectedIndex(this.selectedIndex, true);
+		if (visible && followKeyboard && this.selectedIndex >= 0) this.setSelectedIndex(this.selectedIndex, true);
 	}
 
 	private clearReposition(): void {

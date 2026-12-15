@@ -422,7 +422,10 @@ test("rejects deleted, moved, or unrefreshed replaced file objects and refreshes
 	assert.equal(deletedHarness.suggest.handleKeydown(createKeyboardEvent("Enter")), true);
 	assert.equal(deletedHarness.input.value, "[[]]", "已消失的目标不能插入，也不能替选其他行");
 	assert.equal(deletedHarness.fileToLinktextCalls.length, 0);
-	assert.equal(deletedHarness.suggest.getSelectedIndex(), 0);
+	assert.equal(deletedHarness.suggest.getSelectedIndex(), -1);
+	deletedHarness.win.flushAnimationFrames();
+	assert.equal(deletedHarness.suggest.handleKeydown(createKeyboardEvent("Enter")), true);
+	assert.equal(deletedHarness.input.value, "[[]]", "原目标消失后未经重新选择不得确认替代项");
 	deletedHarness.suggest.destroy();
 
 	// 2. 文件对象原地重命名更新了 path，仅查 file.path 会误以为仍在

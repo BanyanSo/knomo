@@ -381,11 +381,20 @@ test("真实浏览器触摸选择保留光标和输入层，候选仍可原生�
 						}
 						await page.evaluate(() => (window as any).suggestFixture.setAnchor("normal"));
 						await page.locator(".knomo-native-suggest").waitFor({ state: "visible" });
-						// 手动触摸滚动后，保留用户滚动位置，重新键盘导航再恢复可见。
+						// 手动触摸滚动后使末项完全离开可见区域：直接按 Enter/Tab 不插入且保留手动滚动位置，重新键盘导航再恢复可见。
 						const beforeManual = await settledScrollTop();
-						await scrollList(100);
+						await scrollList(180);
+						await scrollList(180);
 						const manualTop = await settledScrollTop();
 						assert.ok(manualTop < beforeManual);
+						assert.equal(await rowIsVisible(), false, `${kind}: last item should be scrolled out of view`);
+						const beforeBlocked = (await snapshot()).value;
+						for (const key of ["Enter", "Tab"]) {
+							await page.keyboard.press(key);
+							assert.equal((await snapshot()).value, beforeBlocked, `${kind}:${key} must not confirm off-screen row`);
+							assert.equal(await settledScrollTop(), manualTop, `${kind}:${key} must preserve manual scroll`);
+							assert.equal(await page.locator(".knomo-native-suggest").isVisible(), true, `${kind}:${key} must keep popover open`);
+						}
 						await page.keyboard.press("End");
 						assert.equal(await rowIsVisible(), true);
 						await page.keyboard.press("Enter");
@@ -506,6 +515,9 @@ test("真实浏览器触摸选择保留光标和输入层，候选仍可原生�
 						listboxId: "desktop-links", getSourcePath: () => "Daily/today.md", onInputChanged() {},
 						closeTagSuggest: () => tagSuggest.close(), registerVaultEvent() {},
 					});
+					input.addEventListener("keydown", (event: KeyboardEvent) => {
+						linkSuggest.handleKeydown(event);
+					}, true);
 					(window as any).desktopSuggest = {
 						open(kind: "tag" | "link") {
 							tagSuggest.close(); linkSuggest.close();
@@ -556,9 +568,31 @@ test("真实浏览器触摸选择保留光标和输入层，候选仍可原生�
 					for (const key of ["Enter", "Tab"]) {
 						assert.equal(await desktop.evaluate(([k, key]: [any, string]) => (window as any).desktopSuggest.confirmKey(k, key), [kind, key]), false);
 					}
-					// 恢复视口后首次 Enter 确认一次
+					// 恢复视口后：先验证选中末项并手动滚出可见区域时阻止直接 Enter/Tab 确认且保留滚动位置，再重新导航确认。
 					await desktop.setViewportSize({ width: 800, height: 600 });
 					await popup.waitFor({ state: "visible" });
+					const initialValue = (await desktop.evaluate(() => (window as any).desktopSuggest.state())).value;
+					await desktop.keyboard.press("End");
+					const listLocator = popup.locator(":scope > .knomo-suggest-list");
+					const activeDesktopRow = popup.locator('[aria-selected="true"]');
+					const expectedDesktopLast = await activeDesktopRow.textContent();
+					assert.ok(expectedDesktopLast);
+					await listLocator.evaluate((list: HTMLElement) => {
+						list.scrollTop = 0;
+						list.dispatchEvent(new Event("scroll"));
+					});
+					const offScreen = await activeDesktopRow.evaluate((row: HTMLElement) => {
+						const rowRect = row.getBoundingClientRect();
+						const listRect = row.parentElement!.getBoundingClientRect();
+						return rowRect.bottom <= listRect.top + 1 || rowRect.top >= listRect.bottom - 1;
+					});
+					assert.equal(offScreen, true, `${kind}: desktop selected last item should be off-screen`);
+					for (const key of ["Enter", "Tab"]) {
+						await desktop.evaluate(([k, key]: [any, string]) => (window as any).desktopSuggest.confirmKey(k, key), [kind, key]);
+						assert.equal((await desktop.evaluate(() => (window as any).desktopSuggest.state())).value, initialValue, `${kind}:${key}`);
+						assert.equal(await listLocator.evaluate((list: HTMLElement) => list.scrollTop), 0, `${kind}:${key}`);
+					}
+					await desktop.keyboard.press("Home");
 					assert.equal(await desktop.evaluate((k: any) => (window as any).desktopSuggest.confirmKey(k, "Enter"), kind), true);
 					const after = await desktop.evaluate(() => (window as any).desktopSuggest.state());
 					assert.equal(after.value, kind === "tag" ? "prefix #alpha " : "prefix [[alpha]]");

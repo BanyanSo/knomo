@@ -2,24 +2,26 @@
 export function getSuggestionNavigationIndex(event: KeyboardEvent, selectedIndex: number, list: HTMLElement): number | null {
 	const count = list.children.length;
 	if (count === 0 || event.altKey || event.metaKey || event.shiftKey) return null;
+	const hasSelection = selectedIndex >= 0 && selectedIndex < count;
 	if (event.ctrlKey) {
-		if (event.key.toLowerCase() === "n") return (selectedIndex + 1) % count;
-		if (event.key.toLowerCase() === "p") return (selectedIndex + count - 1) % count;
+		if (event.key.toLowerCase() === "n") return hasSelection ? (selectedIndex + 1) % count : 0;
+		if (event.key.toLowerCase() === "p") return hasSelection ? (selectedIndex + count - 1) % count : count - 1;
 		return null;
 	}
-	if (event.key === "ArrowDown") return (selectedIndex + 1) % count;
-	if (event.key === "ArrowUp") return (selectedIndex + count - 1) % count;
+	if (event.key === "ArrowDown") return hasSelection ? (selectedIndex + 1) % count : 0;
+	if (event.key === "ArrowUp") return hasSelection ? (selectedIndex + count - 1) % count : count - 1;
 	if (event.key === "Home") return 0;
 	if (event.key === "End") return count - 1;
 	if (event.key !== "PageUp" && event.key !== "PageDown") return null;
-	const row = list.children[selectedIndex] as HTMLElement;
+	const anchorIndex = hasSelection ? selectedIndex : 0;
+	const row = list.children[anchorIndex] as HTMLElement;
 	const rowHeight = Math.max(1, row.clientHeight || row.offsetHeight);
 	const visible = Math.max(1, Math.floor(list.clientHeight / rowHeight));
 	const padding = Number.parseFloat(list.ownerDocument.defaultView?.getComputedStyle(list).paddingTop ?? "0") || 0;
 	const first = Math.floor((list.scrollTop - padding) / rowHeight);
-	if (event.key === "PageUp") return Math.max(0, first - (selectedIndex <= first ? visible : 0));
+	if (event.key === "PageUp") return hasSelection ? Math.max(0, first - (selectedIndex <= first ? visible : 0)) : Math.max(0, first);
 	const last = first + visible - 1;
-	return Math.min(count - 1, last + (selectedIndex >= last ? visible : 0));
+	return hasSelection ? Math.min(count - 1, last + (selectedIndex >= last ? visible : 0)) : Math.min(count - 1, Math.max(0, last));
 }
 
 export function scrollSuggestionIntoView(list: HTMLElement, item: HTMLElement): void {

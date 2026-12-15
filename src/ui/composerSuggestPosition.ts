@@ -211,3 +211,22 @@ export function hasRoomForDesktopSuggestionRow(
 	}
 	return true;
 }
+
+export function isSuggestionRowVisible(list: HTMLElement, row: HTMLElement | undefined): boolean {
+	if (!row || !row.isConnected || !list.isConnected) return false;
+	const listRect = list.getBoundingClientRect();
+	const rowRect = row.getBoundingClientRect();
+	if (listRect.height > 0 && rowRect.height > 0) {
+		// 选中行与列表可见区无有效重叠（完全滚出可见区域）时禁止直接键盘确认。
+		return rowRect.bottom > listRect.top + 1 && rowRect.top < listRect.bottom - 1;
+	}
+	// 无布局测试环境回退到 offset/scroll 度量；尺寸全为 0 时无法判定裁切，保持允许。
+	const rowHeight = row.offsetHeight;
+	const viewHeight = list.clientHeight;
+	if (rowHeight <= 0 || viewHeight <= 0) return true;
+	const rowTop = row.offsetTop;
+	const rowBottom = rowTop + rowHeight;
+	const viewTop = list.scrollTop;
+	const viewBottom = viewTop + viewHeight;
+	return rowBottom > viewTop + 1 && rowTop < viewBottom - 1;
+}

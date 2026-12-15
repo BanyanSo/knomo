@@ -503,3 +503,71 @@ test("Monthly 迁移中旧规则清理失败单独报告不回滚；并发改配
 		assert.equal(f.vault.read(OLD), "broken-json");
 	});
 });
+
+test("monthly folder migration and exclude toggle serialize without leaving unmanaged host rules", async () => {
+	// 1. 迁移搬迁 Trash 期间关闭自动排除：关闭操作排队等待迁移结束，重读最新目录 New 并移除 New/，不遗留失控规则。
+	const duringMigration = await excludeMigrationFixture({
+		initialRules: ["User/", "Old/"],
+		oldRule: "Old/",
+		oldOwned: true,
+	});
+	const origCreate = duringMigration.vault.app.vault.create.bind(duringMigration.vault.app.vault);
+	let togglePromise: Promise<Awaited<ReturnType<typeof duringMigration.service.setMonthlyMemosExcludeEnabled>>> | null = null;
+	let toggleStartedBeforeMigrationFinished = false;
+	duringMigration.vault.app.vault.create = async (path, text) => {
+		const result = await origCreate(path, text);
+		if (path === NEW && togglePromise === null) {
+			togglePromise = duringMigration.service.setMonthlyMemosExcludeEnabled(false).then((res) => {
+				if (duringMigration.service.getSettings().monthlyMemoFolder !== "New") {
+					toggleStartedBeforeMigrationFinished = true;
+				}
+				return res;
+			});
+			await Promise.resolve();
+			// 关闭操作尚未绕过队列提前修改宿主规则。
+			assert.deepEqual(duringMigration.hostRules, ["User/", "Old/"]);
+		}
+		return result;
+	};
+	const migrationResult = await duringMigration.service.migrateMonthlyMemoFolder("New");
+	assert.equal(migrationResult.status, "migrated");
+	assert.ok(togglePromise);
+	const toggleResult = await togglePromise;
+	assert.equal(toggleStartedBeforeMigrationFinished, false);
+	assert.deepEqual(toggleResult, { status: "removed", rule: "New/" });
+	assert.deepEqual(duringMigration.hostRules, ["User/"]);
+	assert.equal(duringMigration.service.getSettings().monthlyMemoFolder, "New");
+	assert.equal(duringMigration.service.getSettings().excludeMonthlyMemosFromObsidian, false);
+	assert.equal(duringMigration.service.getSettings().managedObsidianExcludeRule, undefined);
+	assert.equal(duringMigration.service.getSettings().managedObsidianExcludeRuleOwned, false);
+
+	// 2. 关闭自动排除正在写宿主规则时发起目录迁移：迁移排队后检测到源配置已变化而拒绝，不添加 New/；重新发起后按关闭状态迁移。
+	const duringToggle = await excludeMigrationFixture({
+		initialRules: ["User/", "Old/"],
+		oldRule: "Old/",
+		oldOwned: true,
+	});
+	let releaseHostWrite!: () => void;
+	const hostWriteStarted = new Promise<void>((resolve) => {
+		duringToggle.setOnHostWrite(async () => {
+			resolve();
+			await new Promise<void>((done) => { releaseHostWrite = done; });
+		});
+	});
+	const disableTask = duringToggle.service.setMonthlyMemosExcludeEnabled(false);
+	await hostWriteStarted;
+	const staleMigrationTask = duringToggle.service.migrateMonthlyMemoFolder("New");
+	releaseHostWrite();
+	duringToggle.setOnHostWrite(null);
+	assert.deepEqual(await disableTask, { status: "removed", rule: "Old/" });
+	await assert.rejects(staleMigrationTask, /changed/u);
+	assert.deepEqual(duringToggle.hostRules, ["User/"]);
+	assert.equal(duringToggle.service.getSettings().monthlyMemoFolder, "Old");
+	assert.equal(duringToggle.service.getSettings().excludeMonthlyMemosFromObsidian, false);
+
+	const retryMigration = await duringToggle.service.migrateMonthlyMemoFolder("New");
+	assert.equal(retryMigration.status, "migrated");
+	assert.deepEqual(duringToggle.hostRules, ["User/"]);
+	assert.equal(duringToggle.service.getSettings().monthlyMemoFolder, "New");
+	assert.equal(duringToggle.service.getSettings().excludeMonthlyMemosFromObsidian, false);
+});

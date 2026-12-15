@@ -366,3 +366,152 @@ test("设置页排除开关分离宿主写入与设置保存，保留可证明�
 		assert.equal(unavailableDisable.statusText, t("settings.attention.settings.desc"));
 	} finally { notices.length = start; }
 });
+
+test("settings tab disables conflicting monthly folder and exclude controls while either operation runs", async (context) => {
+	await ensureObsidianStub();
+	const { KnomoSettingTab } = await import("../src/ui/KnomoSettingTab");
+	const confirmation = await import("../src/ui/KnomoConfirmModal");
+	const { SettingsService, DEFAULT_KNOMO_SETTINGS } = await import("../src/services/SettingsService");
+	const { PluginDataStore } = await import("../src/services/PluginDataStore");
+	const { ObsidianExcludeService } = await import("../src/services/ObsidianExcludeService");
+	const { InMemoryVault } = await import("./helpers/InMemoryVault");
+	const { Notice } = await import("obsidian");
+	context.mock.method(confirmation, "showKnomoConfirmModal",
+		async (..._args: Parameters<typeof confirmation.showKnomoConfirmModal>) => true);
+	const notices: string[] = Reflect.get(Notice, "messages");
+	const start = notices.length;
+
+	const vault = new InMemoryVault();
+	let hostRules: string[] = ["Old/"];
+	let hostWrites = 0;
+	let releaseHostWrite: (() => void) | null = null;
+	let onHostWriteEntered: (() => void) | null = null;
+	Object.assign(vault.app.vault, {
+		getConfig: (key: string) => key === "userIgnoreFilters" ? hostRules : undefined,
+		setConfig: async (key: string, value: unknown) => {
+			if (key !== "userIgnoreFilters") return;
+			hostWrites += 1;
+			if (onHostWriteEntered) {
+				const notify = onHostWriteEntered;
+				onHostWriteEntered = null;
+				notify();
+				await new Promise<void>((resolve) => { releaseHostWrite = resolve; });
+			}
+			hostRules = [...(value as string[])];
+		},
+	});
+	let savedData: unknown = {
+		settings: {
+			...DEFAULT_KNOMO_SETTINGS,
+			monthlyMemoFolder: "Old",
+			excludeMonthlyMemosFromObsidian: true,
+			managedObsidianExcludeRule: "Old/",
+			managedObsidianExcludeRuleOwned: true,
+		},
+	};
+	let releaseMigrationSave: (() => void) | null = null;
+	let onMigrationSaveEntered: (() => void) | null = null;
+	const plugin = {
+		app: vault.app,
+		loadData: async () => structuredClone(savedData),
+		saveData: async (next: unknown) => {
+			if (onMigrationSaveEntered) {
+				const notify = onMigrationSaveEntered;
+				onMigrationSaveEntered = null;
+				notify();
+				await new Promise<void>((resolve) => { releaseMigrationSave = resolve; });
+			}
+			savedData = structuredClone(next);
+		},
+	};
+	const settingsService = new SettingsService(plugin as never, new PluginDataStore(plugin as never));
+	await settingsService.loadSettings();
+	const tab = Object.create(KnomoSettingTab.prototype) as InstanceType<typeof KnomoSettingTab>;
+	Object.assign(tab, {
+		app: vault.app,
+		settingsService,
+		obsidianExcludeService: new ObsidianExcludeService(vault.app as never),
+		monthlyFolderEditing: true,
+		monthlyFolderDraft: "New",
+		refreshCurrentConfiguration: async () => undefined,
+		refreshSettingTab: () => undefined,
+	});
+
+	let toggleDisabled = false;
+	let toggleValue = true;
+	const toggle = {
+		setDisabled: (disabled: boolean) => { toggleDisabled = disabled; },
+		setValue: (value: boolean) => { toggleValue = value; },
+		onChange: () => undefined,
+	};
+	const statusEl = { setText: () => undefined, toggleClass: () => undefined };
+	const folderInput = { dataset: {}, disabled: false, readOnly: false };
+	let applyDisabled = false;
+	let applyText = "";
+	let cancelDisabled = false;
+	const applyButton = {
+		setButtonText: (text: string) => { applyText = text; },
+		setDisabled: (disabled: boolean) => { applyDisabled = disabled; },
+		onClick: () => undefined,
+	};
+	const cancelButton = {
+		setButtonText: () => undefined,
+		setDisabled: (disabled: boolean) => { cancelDisabled = disabled; },
+		onClick: () => undefined,
+	};
+	Object.assign(tab, {
+		monthlyExcludeToggle: toggle,
+		monthlyFolderInput: folderInput,
+		monthlyFolderApplyButton: applyButton,
+		monthlyFolderCancelButton: cancelButton,
+	});
+
+	try {
+		// 1. 目录迁移期间禁用排除开关与目录编辑控件，且强制调用排除开关会被互斥拒绝并恢复值。
+		const saveEntered = new Promise<void>((resolve) => { onMigrationSaveEntered = resolve; });
+		const migrationPromise = (tab as unknown as { saveMonthlyFolder(v: string, b: unknown): Promise<boolean> })
+			.saveMonthlyFolder("New", applyButton);
+		await saveEntered;
+		assert.equal(toggleDisabled, true);
+		assert.equal(applyDisabled, true);
+		assert.equal(cancelDisabled, true);
+		assert.equal(folderInput.disabled, true);
+		assert.ok(applyText.length > 0);
+		const writesDuringMigration = hostWrites;
+		await (tab as unknown as { toggleMonthlyMemosExcludeRule(enabled: boolean, t: unknown, s: unknown): Promise<void> })
+			.toggleMonthlyMemosExcludeRule(false, toggle, statusEl);
+		assert.equal(hostWrites, writesDuringMigration);
+		assert.equal(toggleValue, true);
+		releaseMigrationSave!();
+		assert.equal(await migrationPromise, true);
+		assert.equal(toggleDisabled, false);
+		assert.equal(applyDisabled, false);
+		assert.equal(cancelDisabled, false);
+		assert.equal(folderInput.disabled, false);
+		assert.deepEqual(hostRules, ["New/"]);
+
+		// 2. 自动排除开关执行期间禁用目录控件，且发起目录迁移立即返回 false。
+		const hostEntered = new Promise<void>((resolve) => { onHostWriteEntered = resolve; });
+		const togglePromise = (tab as unknown as { toggleMonthlyMemosExcludeRule(enabled: boolean, t: unknown, s: unknown): Promise<void> })
+			.toggleMonthlyMemosExcludeRule(false, toggle, statusEl);
+		await hostEntered;
+		assert.equal(toggleDisabled, true);
+		assert.equal(applyDisabled, true);
+		assert.equal(cancelDisabled, true);
+		assert.equal(folderInput.disabled, true);
+		assert.equal(
+			await (tab as unknown as { saveMonthlyFolder(v: string, b: unknown): Promise<boolean> }).saveMonthlyFolder("Third", applyButton),
+			false,
+		);
+		releaseHostWrite!();
+		await togglePromise;
+		assert.equal(toggleDisabled, false);
+		assert.equal(applyDisabled, false);
+		assert.equal(cancelDisabled, false);
+		assert.equal(folderInput.disabled, false);
+		assert.equal(toggleValue, false);
+		assert.deepEqual(hostRules, []);
+		assert.equal(settingsService.getSettings().monthlyMemoFolder, "New");
+		assert.equal(settingsService.getSettings().excludeMonthlyMemosFromObsidian, false);
+	} finally { notices.length = start; }
+});

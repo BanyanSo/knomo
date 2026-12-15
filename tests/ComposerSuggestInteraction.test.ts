@@ -774,3 +774,104 @@ test("aria: only the visible suggest owns ARIA across ArrowLeft/Right, # <-> [[ 
 		}
 	} finally { f.close(); }
 });
+
+for (const mobile of [false, true]) {
+	const context = `${mobile ? "mobile" : "desktop"}/link`;
+	test(`${context}: refresh retains keyboard selection and blocks unconfirmed fallback when target disappears`, async () => {
+		const f = await fixture("link", mobile);
+		const make = (basename: string) => ({ basename, path: `Notes/${basename}.md`, extension: "md" }) as TFile;
+		const openQuery = async (files: TFile[], waitLayout = true) => {
+			f.setFiles(files);
+			f.emitVaultEvent("create");
+			f.input.composer.reset("[[a]]");
+			f.input.setSelectionRange(3, 3);
+			f.input.composer.view.focus();
+			(f.suggest as KnomoWikiLinkSuggest).openForCurrentRange();
+			if (waitLayout) await f.waitForSuggestionLayout();
+		};
+		try {
+			// 1. 首次打开在待定位帧前快速按 Enter 仍正常确认第一项。
+			const alpha = make("Alpha"), beta = make("Beta"), gamma = make("Gamma");
+			await openQuery([alpha, beta, gamma], false);
+			assert.equal(f.key("Enter"), true);
+			assert.equal(f.input.value, "[[Alpha]]");
+
+			// 2. 选中 Beta 后 Gamma 被删除导致列表重建：待定位帧完成前按 Enter 仍确认 Beta，不会误插 Alpha。
+			await openQuery([alpha, beta, gamma]);
+			assert.equal(f.key("ArrowDown"), true);
+			assert.equal((f.suggest as KnomoWikiLinkSuggest).getSelectedIndex(), 1);
+			f.setFiles([alpha, beta]);
+			f.emitVaultEvent("delete");
+			assert.equal(f.key("Enter"), true);
+			assert.equal(f.input.value, "[[Beta]]");
+
+			// 3. 选中 Beta 后 Alpha 被删除导致 Beta 移到首项：仍确认 Beta。
+			await openQuery([alpha, beta, gamma]);
+			assert.equal(f.key("ArrowDown"), true);
+			f.setFiles([beta, gamma]);
+			f.emitVaultEvent("delete");
+			assert.equal(f.key("Enter"), true);
+			assert.equal(f.input.value, "[[Beta]]");
+
+			// 4. 选中 Beta 后 Beta 消失：列表保留打开但无高亮项，待定位帧前及定位后直接按 Enter/Tab 均阻止插入 Alpha；
+			//    重新键盘导航后可确认新选中项。
+			await openQuery([alpha, beta, gamma]);
+			assert.equal(f.key("ArrowDown"), true);
+			f.setFiles([alpha, gamma]);
+			f.emitVaultEvent("delete");
+			assert.equal((f.suggest as KnomoWikiLinkSuggest).getSelectedIndex(), -1);
+			for (const confirmKey of ["Enter", "Tab"] as const) {
+				assert.equal(f.key(confirmKey), true, confirmKey);
+				assert.equal(f.input.value, "[[a]]", confirmKey);
+			}
+			await f.waitForSuggestionLayout();
+			assert.equal(f.win.document.querySelectorAll('.knomo-link-suggest-popover [aria-selected="true"]').length, 0);
+			assert.equal(f.input.getAttribute("aria-expanded"), "true");
+			assert.equal(f.input.getAttribute("aria-activedescendant"), null);
+			assert.equal(f.key("Enter"), true);
+			assert.equal(f.input.value, "[[a]]");
+			assert.equal(f.key("ArrowDown"), true);
+			assert.equal((f.suggest as KnomoWikiLinkSuggest).getSelectedIndex(), 0);
+			assert.ok(f.input.getAttribute("aria-activedescendant"));
+			assert.equal(f.key("Enter"), true);
+			assert.equal(f.input.value, "[[Alpha]]");
+
+			// 5. 原目标消失后按 ArrowUp 选中末项，或鼠标点击可见项均可正常确认。
+			await openQuery([alpha, beta, gamma]);
+			assert.equal(f.key("ArrowDown"), true);
+			f.setFiles([alpha, gamma]);
+			f.emitVaultEvent("delete");
+			await f.waitForSuggestionLayout();
+			assert.equal(f.key("ArrowUp"), true);
+			assert.equal((f.suggest as KnomoWikiLinkSuggest).getSelectedIndex(), 1);
+			assert.equal(f.key("Enter"), true);
+			assert.equal(f.input.value, "[[Gamma]]");
+		} finally { f.close(); }
+	});
+}
+
+for (const mobile of [false, true]) for (const kind of ["tag", "link"] as const) {
+	const context = `${mobile ? "mobile" : "desktop"}/${kind}`;
+	test(`${context}: blocks Enter and Tab when selected row is manually scrolled out of view and preserves scroll`, async () => {
+		const f = await fixture(kind, mobile);
+		try {
+			const { list } = await f.open();
+			assert.equal(f.key("End"), true);
+			assert.ok(list.scrollTop > 0);
+			// 手动向上滚动使末项完全离开可见区域。
+			list.scrollTop = 0;
+			list.dispatchEvent(new f.win.Event("scroll"));
+			for (const confirmKey of ["Enter", "Tab"] as const) {
+				assert.equal(f.key(confirmKey), true, confirmKey);
+				assert.equal(f.input.value, f.initial, confirmKey);
+				assert.equal(list.scrollTop, 0, confirmKey);
+				assert.ok(f.win.document.querySelector(".knomo-native-suggest"), confirmKey);
+			}
+			// 重新键盘导航把选中项滚回视野后可正常确认。
+			assert.equal(f.key("End"), true);
+			assert.ok(list.scrollTop > 0);
+			assert.equal(f.key("Enter"), true);
+			assert.equal(f.input.value, kind === "tag" ? "prefix #theta " : "prefix [[Theta]]");
+		} finally { f.close(); }
+	});
+}

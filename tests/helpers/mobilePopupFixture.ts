@@ -17,7 +17,7 @@ export const mobilePopupText = {
 };
 
 // JSDOM 没有布局，候选交互用例显式提供锚点和可见行的尺寸。
-export function mockMobileSuggestionLayout(input: ComposerInput): void {
+export function mockDesktopSuggestionLayout(input: ComposerInput): void {
 	const win = input.ownerDocument.defaultView!;
 	input.composer.coordsAtPos = () => new win.DOMRect(20, 400, 0, 24);
 	input.composer.view.scrollDOM.getBoundingClientRect = () => new win.DOMRect(14, 392, 340, 150);
@@ -29,6 +29,12 @@ export function mockMobileSuggestionLayout(input: ComposerInput): void {
 	if (!win.Node.prototype.instanceOf) Object.assign(win.Node.prototype, {
 		instanceOf(this: Node, type: new () => Node) { return this instanceof type; },
 	});
+}
+
+export function mockMobileSuggestionLayout(input: ComposerInput): void {
+	mockDesktopSuggestionLayout(input);
+	const win = input.ownerDocument.defaultView!;
+	const prototype = win.HTMLElement.prototype;
 	const offsetHeight = Object.getOwnPropertyDescriptor(prototype, "offsetHeight")!.get!;
 	const clientHeight = Object.getOwnPropertyDescriptor(win.Element.prototype, "clientHeight")!.get!;
 	Object.defineProperties(prototype, {
@@ -122,6 +128,7 @@ export async function createMobilePopupFixture(action: MobilePopupAction = "save
 	const layer = win.document.body.createDiv({ cls: "knomo-plugin is-layout-mobile knomo-mobile-composer-layer" });
 	const popup = new KnomoPopupState(() => win as unknown as Window);
 	const calls: string[] = [];
+	const vaultHandlers = new Map<string, Array<(...args: unknown[]) => void>>();
 	const view = Object.assign(Object.create(KnomoView.prototype) as FixtureView, {
 		containerEl: { doc: win.document }, popupState: popup, currentLayout: "mobile", composerOpen: true, isSaving: false,
 		viewStateController: new KnomoViewStateController(), timeBuoyPickerState: null,
@@ -132,7 +139,18 @@ export async function createMobilePopupFixture(action: MobilePopupAction = "save
 		quoteMarkdownText: action === "clear-reference" ? mobilePopupText.reference : null,
 		draftContent: action === "cancel-edit" ? mobilePopupText.editDraft : mobilePopupText.createDraft,
 		draftImageLinks: [], suspendedCreate: { content: mobilePopupText.createDraft, imageLinks: [], anchor: 2, head: 4, scrollTop: 0, referenceText: null, markdownText: null },
-		app: { vault: { on: () => ({}), getMarkdownFiles: () => [] } },
+		app: { vault: {
+			on: (name: string, handler: (...args: unknown[]) => void) => {
+				const list = vaultHandlers.get(name) ?? [];
+				list.push(handler);
+				vaultHandlers.set(name, list);
+				return {};
+			},
+			getMarkdownFiles: () => [],
+			getAbstractFileByPath(this: { getMarkdownFiles: () => Array<{ path: string }> }, path: string) {
+				return this.getMarkdownFiles().find(file => file.path === path) ?? null;
+			},
+		} },
 		settingsService: { getSettings: () => ({ timeBuoyEnabled: false }) },
 		mobileComposerController: { getPhase: () => "open", isLayered: () => true, closeKeepingDraft: () => { view.composerOpen = false; } },
 		getDailyNotesStatus: () => ({ enabled: true }),
@@ -180,6 +198,9 @@ export async function createMobilePopupFixture(action: MobilePopupAction = "save
 	const dailyButton = card.querySelector<HTMLButtonElement>("[data-memo-time-open='daily']")!;
 	return {
 		win, root, layer, view, popup, calls, button, dailyButton, scopeMenu, card,
+		emitVaultEvent(name: string, ...args: unknown[]) {
+			for (const handler of [...(vaultHandlers.get(name) ?? [])]) handler(...args);
+		},
 		mountDesktopMenu: () => renderMemoCardMenu(card.querySelector<HTMLElement>(".knomo-card-head")!, memo(), { randomCard: false }),
 		snapshot: () => ({ calls: [...calls], text: view.inputEl.value, editing: view.editingMemo?.id ?? null, reference: view.quoteReferenceText, composerOpen: view.composerOpen }),
 		openPopup(kind: MobilePopupKind) {

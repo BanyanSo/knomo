@@ -3,6 +3,7 @@ import type { MemoRelationNode, MemoRelationSnapshot } from "../types/memoRelati
 import type { MemoCatalogService } from "./MemoCatalogService";
 import type { CatalogChangeCursor } from "./CatalogFileChanges";
 import { observationHandleKey } from "./DailyMemoPresentationChange";
+import { logContinuationFailure } from "../utils/continuationDiagnostics";
 
 export interface MemoRelationOptions {
 	resolvePath?: (path: string, sourcePath: string) => { path: string | null; pending?: boolean };
@@ -118,7 +119,7 @@ export class MemoRelationService {
 				|| this.inputBlocked !== this.readBlocked()) this.invalidate();
 		} catch (error) {
 			if (this.disposed) return;
-			console.error("Knomo relation state refresh failed", error);
+			logContinuationFailure("relations", "state-refresh", error);
 			this.invalidate();
 		}
 	}
@@ -186,7 +187,7 @@ export class MemoRelationService {
 		signal?.throwIfAborted();
 		if (result.errors.length && !result.recovering) {
 			const key = JSON.stringify([result.errors, [...this.recoveryKeys]]);
-			if (key !== this.diagnosticKey) { this.diagnosticKey = key; console.warn("Knomo relation read failed", result.errors); }
+			if (key !== this.diagnosticKey) { this.diagnosticKey = key; logContinuationFailure("relations", "read", result.errors); }
 		}
 		return result;
 	}
@@ -238,7 +239,7 @@ export class MemoRelationService {
 				// 不等待低优先级队列内再次入队的扫描，避免统计等调用与扫描互相等待。
 				const recovery = Promise.resolve().then(() => {
 					if (!this.disposed && this.readers) return this.options.requestScan!();
-				}).catch(error => { if (!this.disposed) console.error("Knomo relation scan recovery failed", error); }).finally(() => {
+				}).catch(error => { if (!this.disposed) logContinuationFailure("relations", "scan-recovery", error); }).finally(() => {
 					if (this.scanRecovery === recovery) this.scanRecovery = null;
 					if (!this.disposed) this.invalidate();
 				});

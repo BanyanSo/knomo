@@ -12,10 +12,11 @@ export function getTextareaCharacterRect(inputEl: HTMLElement, index: number): D
 export function getDesktopSuggestionPosition(anchor: Pick<DOMRect, "top" | "bottom">, contentHeight: number,
 	viewportTop: number, viewportBottom: number): { top: number; maxHeight: number } {
 	const requiredHeight = Math.min(240, contentHeight > 0 ? contentHeight : 240);
-	const below = Math.max(0, viewportBottom - 12 - anchor.bottom);
-	const above = Math.max(0, anchor.top - viewportTop - 12);
+	const viewportAvailable = Math.max(0, viewportBottom - viewportTop - 24);
+	const below = Math.min(viewportAvailable, Math.max(0, viewportBottom - 12 - anchor.bottom));
+	const above = Math.min(viewportAvailable, Math.max(0, anchor.top - viewportTop - 12));
 	const placeBelow = below >= requiredHeight || below >= above;
-	const maxHeight = Math.min(240, placeBelow ? below : above);
+	const maxHeight = Math.min(240, viewportAvailable, placeBelow ? below : above);
 	const height = Math.min(requiredHeight, maxHeight);
 	const top = placeBelow ? anchor.bottom : anchor.top - height;
 	return { top: clamp(top, viewportTop + 12, Math.max(viewportTop + 12, viewportBottom - 12 - height)), maxHeight };
@@ -162,8 +163,8 @@ export function mobileSuggestionPosition(input: HTMLElement, anchor: DOMRect, co
 }
 
 export function hasRoomForMobileSuggestionRow(list: HTMLElement, selectedIndex: number): boolean {
-	const first = list.firstElementChild as HTMLElement | null;
-	const row = (list.children[selectedIndex] ?? first) as HTMLElement | null;
+	const first = list.children[0] as HTMLElement | undefined;
+	const row = (list.children[selectedIndex] ?? first) as HTMLElement | undefined;
 	if (!first || !row) return false;
 	const rowHeight = row.offsetHeight;
 	const available = list.clientHeight - first.offsetTop;
@@ -174,6 +175,39 @@ export function hasRoomForMobileSuggestionRow(list: HTMLElement, selectedIndex: 
 	const inset = parseCssPixels(style.paddingTop) + parseCssPixels(style.paddingBottom)
 		+ parseCssPixels(style.borderTopWidth) + parseCssPixels(style.borderBottomWidth);
 	// 超长候选可换行并滚动；可用空间只需容纳当前选中项的一行文字及其触摸区域。
-	const oneLine = Math.min(rowHeight, Math.ceil(Math.max(parseCssPixels(style.minHeight), line + inset)));
+	const measuredLine = Math.ceil(Math.max(parseCssPixels(style.minHeight), line + inset));
+	const oneLine = measuredLine > 0 ? Math.min(rowHeight, measuredLine) : rowHeight;
 	return oneLine <= available;
+}
+
+export function hasRoomForDesktopSuggestionRow(
+	container: HTMLElement,
+	list: HTMLElement,
+	selectedIndex: number,
+	maxHeight: number,
+	width: number,
+): boolean {
+	const first = list.children[0] as HTMLElement | undefined;
+	const row = (list.children[selectedIndex] ?? first) as HTMLElement | undefined;
+	if (!first || !row || width <= 0 || maxHeight <= 0) return false;
+	const win = list.ownerDocument.defaultView;
+	const vertical = (el: HTMLElement) => {
+		if (!win) return 0;
+		const css = win.getComputedStyle(el);
+		return parseCssPixels(css.paddingTop) + parseCssPixels(css.paddingBottom)
+			+ parseCssPixels(css.borderTopWidth) + parseCssPixels(css.borderBottomWidth);
+	};
+	const rowStyle = win?.getComputedStyle(row);
+	const line = rowStyle ? (parseCssPixels(rowStyle.lineHeight) || parseCssPixels(rowStyle.fontSize) * 1.2) : 0;
+	const measuredRow = rowStyle ? Math.ceil(Math.max(parseCssPixels(rowStyle.minHeight), line + vertical(row))) : 0;
+	const rowHeight = row.offsetHeight;
+	const minRow = rowHeight > 0
+		? (measuredRow > 0 ? Math.min(rowHeight, measuredRow) : rowHeight)
+		: (measuredRow > 0 ? measuredRow : 16);
+	const minContainer = minRow + vertical(list) + vertical(container);
+	if (maxHeight < minContainer) return false;
+	if (rowHeight > 0) {
+		return hasRoomForMobileSuggestionRow(list, selectedIndex);
+	}
+	return true;
 }

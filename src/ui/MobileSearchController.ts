@@ -1012,7 +1012,7 @@ export class MobileSearchController {
 			this.displayedCount = result.count;
 			this.renderResults("content-change", true, true);
 		} catch (error) {
-			if (!controller.signal.aborted) console.warn("Knomo mobile search count failed", error);
+			if (!controller.signal.aborted) logContinuationFailure("mobile-search", "count", error);
 		} finally {
 			if (this.countController === controller) {
 				const current = isCurrent();

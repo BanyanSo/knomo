@@ -61,7 +61,7 @@ export function registerComposerToolGesture(tools: HTMLElement, run: (action: st
 		pointer = null;
 		if (!current.touch) {
 			suppressMouseClick = mouseDragScroll && current.moved;
-			if (current.button && current.valid && !current.moved && buttonAt(event.target) === current.button) {
+			if (current.button?.isConnected && current.valid && !current.moved && buttonAt(event.target) === current.button) {
 				mouseRelease = { button: current.button, valid: current.valid };
 			}
 			releaseCapture(current.id);
@@ -70,7 +70,7 @@ export function registerComposerToolGesture(tools: HTMLElement, run: (action: st
 		suppressClickUntil = Date.now() + 600;
 		if (!current.moved && (!touchOptions || Math.hypot(event.clientX - current.x, event.clientY - current.y) <= 8
 			&& touchOptions.scrollElement.scrollTop === current.scrollTop && touchOptions.scrollElement.scrollLeft === current.scrollLeft
-			&& current.valid?.()) && current.button && buttonAt(event.target) === current.button) {
+			&& current.valid?.()) && current.button?.isConnected && buttonAt(event.target) === current.button) {
 			event.preventDefault();
 			run(current.button.dataset.action!, event);
 		} else touchOptions?.onInterruptedTouch?.(event);

@@ -1,6 +1,7 @@
 import { TFile, TFolder } from "obsidian";
 import type { App } from "obsidian";
 import type { TrashQueryResult, TrashSnapshot, TrashStoreState, TrashStoreSummary } from "../types/trash";
+import { logContinuationFailure } from "../utils/continuationDiagnostics";
 
 // 所有实例共享当前 Vault 的本地操作队列；不形成磁盘协议。
 interface TrashCoordinator {
@@ -305,7 +306,7 @@ export class TrashSnapshotStore {
 	private notify(): void {
 		for (const listener of this.coordinator.listeners) {
 			// 展示失败不能改变已确认的磁盘操作结果。
-			try { listener(); } catch (error) { console.error("Trash state listener failed", error); }
+			try { listener(); } catch (error) { logContinuationFailure("trash", "state-listener", error); }
 		}
 	}
 	private publish(path: string, state: TrashStoreState): void {

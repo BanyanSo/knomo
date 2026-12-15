@@ -80,7 +80,7 @@ test("真实浏览器触摸选择保留光标和输入层，候选仍可原生�
 				let publishTags = () => {};
 				const coordsAtPos = input.composer.coordsAtPos.bind(input.composer);
 				const files = names.map(basename => ({ basename, path: basename + ".md", extension: "md" }));
-				const app = { vault: { on() {}, getMarkdownFiles: () => files }, metadataCache: { fileToLinktext: (file: any) => file.basename, getFirstLinkpathDest: (name: string) => files.find(file => file.basename === name) } };
+				const app = { vault: { on() {}, getMarkdownFiles: () => files, getAbstractFileByPath: (path: string) => files.find(file => file.path === path) ?? null }, metadataCache: { fileToLinktext: (file: any) => file.basename, getFirstLinkpathDest: (name: string) => files.find(file => file.basename === name) } };
 				(window as any).suggestFixture = {
 					controller, input, state,
 					open(kind: string) {
@@ -460,6 +460,115 @@ test("真实浏览器触摸选择保留光标和输入层，候选仍可原生�
 			assert.ok((await snapshot()).nativeEnds > 0);
 			await cdp.detach();
 		}
+		await t.test("desktop tag and link hide without room or anchor and keep ARIA in sync", async () => {
+			const desktop = await browser.newPage({ viewport: { width: 800, height: 600 } });
+			desktop.on("pageerror", (error: Error) => errors.push(error.message));
+			try {
+				await desktop.setContent(`<style>${css}
+					body{margin:0;font:16px Arial;--background-primary:#fff;--background-secondary:#eee;--text-normal:#222;--text-muted:#666;--background-modifier-border:#ccc;--interactive-accent:#6479e5;--input-height:32px;--font-ui-small:14px;--font-ui-medium:16px;--size-4-2:8px;--size-4-3:12px;--size-4-4:16px}
+					#root{padding:120px 24px}.suggestion-container{padding:4px;background:var(--background-primary);border-radius:8px}.suggestion{overflow-y:auto;max-height:inherit}.suggestion-item{padding:8px;line-height:20px}
+				</style><body class="theme-light"><div id="root" class="knomo-plugin is-layout-desktop-wide"></div></body>`);
+				await desktop.addScriptTag({ content: bundle.outputFiles[0].text });
+				await desktop.evaluate((names: string[]) => {
+					Object.assign(Node.prototype, { instanceOf(this: Node, constructor: typeof Node) { return this instanceof constructor; } });
+					Object.assign(HTMLElement.prototype, {
+						createEl(this: HTMLElement, tag: string, options: any = {}) {
+							const element = document.createElement(tag); element.className = options.cls ?? "";
+							if (options.text) element.textContent = options.text;
+							for (const [key, value] of Object.entries(options.attr ?? {})) element.setAttribute(key, String(value));
+							return this.appendChild(element);
+						},
+						createDiv(this: any, options: any) { return this.createEl("div", options); },
+						createSpan(this: any, options: any) { return this.createEl("span", options); },
+						setAttr(this: HTMLElement, key: string, value: string) { this.setAttribute(key, value); },
+						setAttrs(this: HTMLElement, values: Record<string, string>) { for (const [key, value] of Object.entries(values)) this.setAttribute(key, value); },
+						setCssProps(this: HTMLElement, values: Record<string, string>) { for (const [key, value] of Object.entries(values)) this.style.setProperty(key, value); },
+						setText(this: HTMLElement, text: string) { this.textContent = text; }, empty(this: HTMLElement) { this.replaceChildren(); },
+						addClass(this: HTMLElement, cls: string) { this.classList.add(cls); }, removeClass(this: HTMLElement, cls: string) { this.classList.remove(cls); },
+						toggleClass(this: HTMLElement, cls: string, value: boolean) { this.classList.toggle(cls, value); },
+						hasClass(this: HTMLElement, cls: string) { return this.classList.contains(cls); }, detach(this: HTMLElement) { this.remove(); },
+					});
+					const api = (window as any).SuggestTouch;
+					const root = document.getElementById("root")!;
+					const parts = api.renderKnomoComposer(root, { dailyEnabled: true, draftContent: "", createHiddenText: (parent: HTMLElement, name: string, text: string) => {
+						const label = parent.appendChild(document.createElement("span")); label.id = name; label.textContent = text; return name;
+					}, createIconButton: (parent: any, _icon: string, label: string, cls: string, action: string) => parent.createEl("button", { cls, attr: { "aria-label": label, "data-action": action } }) });
+					const input = parts.inputEl;
+					const coordsAtPos = input.composer.coordsAtPos.bind(input.composer);
+					const files = names.map(basename => ({ basename, path: basename + ".md", extension: "md" }));
+					const app = { vault: { on() {}, getMarkdownFiles: () => files, getAbstractFileByPath: (path: string) => files.find(file => file.path === path) ?? null }, metadataCache: { fileToLinktext: (file: any) => file.basename, getFirstLinkpathDest: (name: string) => files.find(file => file.basename === name) } };
+					const tagSuggest = new api.KnomoTagSuggest(app, input, () => {}, {
+						watchSuggestions: () => () => {},
+						getSnapshot: () => ({ status: "ready", revision: 1, suggestions: names }),
+					});
+					tagSuggest.registerLifecycle();
+					const linkSuggest = new api.KnomoWikiLinkSuggest(app, input, {
+						listboxId: "desktop-links", getSourcePath: () => "Daily/today.md", onInputChanged() {},
+						closeTagSuggest: () => tagSuggest.close(), registerVaultEvent() {},
+					});
+					(window as any).desktopSuggest = {
+						open(kind: "tag" | "link") {
+							tagSuggest.close(); linkSuggest.close();
+							input.composer.reset(kind === "tag" ? "prefix #" : "prefix [[]]");
+							const cursor = kind === "tag" ? 8 : 9;
+							input.setSelectionRange(cursor, cursor);
+							input.composer.view.focus();
+							if (kind === "tag") tagSuggest.open(); else linkSuggest.openForCurrentRange();
+						},
+						setAnchor(mode: "normal" | "missing") {
+							input.composer.coordsAtPos = mode === "normal" ? coordsAtPos : () => null;
+							window.dispatchEvent(new Event("resize"));
+						},
+						confirmKey(kind: "tag" | "link", key: string) {
+							const suggest = kind === "tag" ? tagSuggest : linkSuggest;
+							return suggest.handleKeydown(new KeyboardEvent("keydown", { key, cancelable: true }));
+						},
+						state() {
+							const controls = input.getAttribute("aria-controls");
+							const active = input.getAttribute("aria-activedescendant");
+							return {
+								value: input.value,
+								controls,
+								expanded: input.getAttribute("aria-expanded"),
+								activeConnected: Boolean(active && document.getElementById(active)?.isConnected),
+							};
+						},
+					};
+				}, names);
+				for (const kind of ["tag", "link"] as const) {
+					await desktop.setViewportSize({ width: 800, height: 600 });
+					await desktop.evaluate((kind: "tag" | "link") => (window as any).desktopSuggest.open(kind), kind);
+					const popup = desktop.locator(kind === "tag" ? ".knomo-tag-suggest-popover" : ".knomo-link-suggest-popover");
+					await popup.waitFor({ state: "visible" });
+					assert.equal((await desktop.evaluate(() => (window as any).desktopSuggest.state())).expanded, "true");
+					// 丢失坐标隐藏，不消费 Enter / Tab
+					await desktop.evaluate(() => (window as any).desktopSuggest.setAnchor("missing"));
+					await popup.waitFor({ state: "hidden" });
+					for (const key of ["Enter", "Tab"]) {
+						assert.equal(await desktop.evaluate(([k, key]: [any, string]) => (window as any).desktopSuggest.confirmKey(k, key), [kind, key]), false);
+					}
+					assert.equal((await desktop.evaluate(() => (window as any).desktopSuggest.state())).controls, null);
+					// 恢复坐标后再次缩小视口到容不下一行
+					await desktop.evaluate(() => (window as any).desktopSuggest.setAnchor("normal"));
+					await popup.waitFor({ state: "visible" });
+					await desktop.setViewportSize({ width: 800, height: 50 });
+					await popup.waitFor({ state: "hidden" });
+					for (const key of ["Enter", "Tab"]) {
+						assert.equal(await desktop.evaluate(([k, key]: [any, string]) => (window as any).desktopSuggest.confirmKey(k, key), [kind, key]), false);
+					}
+					// 恢复视口后首次 Enter 确认一次
+					await desktop.setViewportSize({ width: 800, height: 600 });
+					await popup.waitFor({ state: "visible" });
+					assert.equal(await desktop.evaluate((k: any) => (window as any).desktopSuggest.confirmKey(k, "Enter"), kind), true);
+					const after = await desktop.evaluate(() => (window as any).desktopSuggest.state());
+					assert.equal(after.value, kind === "tag" ? "prefix #alpha " : "prefix [[alpha]]");
+					assert.equal(after.controls, null);
+					assert.equal(after.expanded, "false");
+				}
+			} finally {
+				await desktop.close();
+			}
+		});
 		assert.deepEqual(errors, []);
 	} finally { await browser.close(); }
 });

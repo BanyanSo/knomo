@@ -3204,7 +3204,7 @@ export class KnomoView extends ItemView {
 		});
 		this.getRenderScope().registerDomEvent(composer.inputEl.composer.view.scrollDOM, "scroll", () => {
 			this.scheduleLocalDraft();
-			if (this.currentLayout === "mobile") this.wikiLinkSuggest?.repositionMobile();
+			this.wikiLinkSuggest?.repositionMobile();
 		});
 		const images = this.createComposerImageController(composer.inputEl);
 		this.composerImages = images;
@@ -4046,7 +4046,7 @@ export class KnomoView extends ItemView {
 			this.syncSearchControls();
 			this.renderCardFlowIfChanged(previousCardFlowKey);
 		} catch (error) {
-			if (!controller.signal.aborted) console.warn("Knomo search count failed", error);
+			if (!controller.signal.aborted) logContinuationFailure("search", "count", error, options.queryRun);
 		} finally {
 			if (this.catalogDesktopCountController === controller) {
 				const ownsPresentation = !accepted && !controller.signal.aborted && !this.trashViewClosed
@@ -5111,7 +5111,7 @@ export class KnomoView extends ItemView {
 		if (!this.allTagsEl || !this.isSidebarPresentationVisible()) return;
 		if (!Platform.isMobile && this.vaultTagIndex.getSnapshot().status === "idle") {
 			void this.vaultTagIndex.ensureReady().catch((error: unknown) => {
-				if (!this.trashViewClosed) console.error("[Knomo] Sidebar tag index could not be loaded", error);
+				if (!this.trashViewClosed) logContinuationFailure("view", "sidebar-tag-index", error);
 			});
 		}
 		const snapshot = this.vaultTagIndex.getSnapshot();
@@ -8512,7 +8512,7 @@ export class KnomoView extends ItemView {
 			this.tagIndexWarmupCancel = null;
 			if (!this.canWarmTagIndex()) return;
 			void this.vaultTagIndex.ensureReady().catch((error: unknown) => {
-				if (!this.trashViewClosed) console.error("[Knomo] Tag index warmup failed", error);
+				if (!this.trashViewClosed) logContinuationFailure("view", "tag-index-warmup", error);
 			});
 		};
 		// 首屏先获得绘制机会；输入/视口变化会撤销等待，旧回调也不能启动构建。
@@ -9980,7 +9980,7 @@ export class KnomoView extends ItemView {
 			await this.vaultTagIndex.ensureReady();
 			this.renderPublishedSidebarTags();
 		} catch (error) {
-			if (!this.trashViewClosed) console.error("[Knomo] Sidebar tag index could not be loaded", error);
+			if (!this.trashViewClosed) logContinuationFailure("view", "sidebar-tag-index", error);
 		}
 	}
 

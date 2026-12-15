@@ -18,6 +18,7 @@ import { CooperativeYieldController } from "./CooperativeTask";
 import type { CooperativeTaskRuntime } from "./CooperativeTask";
 import { getMemoContentStatsFromContent } from "../utils/memoContentStats";
 import { incrementTagMemoCount, normalizeTagDisplay, normalizeTagKey } from "../utils/tags";
+import { logContinuationFailure } from "../utils/continuationDiagnostics";
 import { collectRelationBlockAnchors, extractMemoRelationTargets } from "../utils/memoRelations";
 
 export interface CatalogPartitionInput {
@@ -43,7 +44,7 @@ export class MemoCatalogService {
 	}
 	private changed(path?: string, file?: CatalogFileRecord): void {
 		for (const listener of this.changeListeners) {
-			try { listener(path, file); } catch (error) { console.error("Knomo Catalog change listener failed", error); }
+			try { listener(path, file); } catch (error) { logContinuationFailure("catalog", "change-listener", error); }
 		}
 	}
 	constructor(private readonly store: MemoCatalogStore) {}

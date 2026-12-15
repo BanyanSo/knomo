@@ -7,10 +7,12 @@ import type { App, SearchResult } from "obsidian";
 import type { VaultTagIndex } from "../services/VaultTagIndex";
 import { getTagQueryAtCursor, replaceTagQueryWithSuggestion, type TagQueryRange } from "../utils/composerInput";
 import { normalizeTagKey } from "../utils/tags";
+import { logContinuationFailure } from "../utils/continuationDiagnostics";
 import {
 	clamp,
 	getDesktopSuggestionPosition,
 	getTextareaCharacterRect,
+	hasRoomForDesktopSuggestionRow,
 	hasRoomForMobileSuggestionRow,
 	mobileSuggestionPosition,
 	measureSuggestionContentHeight,
@@ -95,10 +97,7 @@ export class KnomoTagSuggest {
 		this.suggestions = [];
 		this.keyboardScrollTop = null;
 		this.popoverInteractive = false;
-		if (this.inputEl.getAttribute("aria-controls") === this.popoverId) {
-			this.inputEl.setAttribute("aria-expanded", "false");
-			this.inputEl.removeAttribute("aria-activedescendant");
-		}
+		this.syncAria(false);
 	}
 	openForCurrentTrigger(): void {
 		this.dismissed = null;
@@ -123,7 +122,7 @@ export class KnomoTagSuggest {
 			this.pendingRequest = null;
 			// 意外构建失败保留可用列表与恢复订阅，避免 refresh 连续重试。
 			this.failedRevision = this.vaultTagIndex.getSnapshot().revision;
-			console.error("[Knomo] Tag suggestions could not be loaded", error);
+			logContinuationFailure("tag-suggest", "ensure-ready", error, generation);
 		});
 	}
 	refresh(): void {
@@ -168,6 +167,7 @@ export class KnomoTagSuggest {
 				&& suggestions.every((suggestion, index) => suggestion.tag === this.suggestions[index].tag))) {
 			this.suggestions = suggestions;
 			this.setSelectedIndex(Math.max(0, retained), false);
+			if (this.popoverInteractive) this.syncAria(true);
 			if (!followKeyboard) this.keyboardScrollTop = null;
 			if (!sameQuery) this.listEl.scrollTop = 0;
 			this.queuePopoverReposition();
@@ -178,15 +178,13 @@ export class KnomoTagSuggest {
 		this.suggestions = suggestions;
 		this.selectedIndex = Math.max(0, retained);
 		const mobile = this.inputEl.closest(".knomo-mobile-composer-layer") !== null;
-		this.popoverInteractive = !mobile;
+		this.popoverInteractive = false;
 		const container = this.inputEl.ownerDocument.body.createDiv({
 			cls: `suggestion-container knomo-tag-suggest-popover knomo-tag-suggest-positioning knomo-native-suggest${mobile ? " knomo-tag-suggest-mobile knomo-suggest-mobile" : ""}`,
 		});
 		this.popoverEl = container;
 		this.releaseGlassSurface = this.registerGlassSurface?.(container) ?? null;
 		container.id = this.popoverId;
-		this.inputEl.setAttribute("aria-controls", this.popoverId);
-		this.inputEl.setAttribute("aria-expanded", String(this.popoverInteractive));
 		container.setAttribute("role", "listbox");
 		const list = this.listEl = container.createDiv({ cls: "suggestion knomo-suggest-list" });
 		// 与工具栏共用触摸手势：松手点选、滑动/取消不选，阻止兼容鼠标事件夺走焦点。
@@ -242,7 +240,6 @@ export class KnomoTagSuggest {
 		});
 		list.scrollTop = scrollTop;
 		if (followKeyboard) this.keyboardScrollTop = list.scrollTop;
-		if (this.popoverInteractive) this.inputEl.setAttribute("aria-activedescendant", rows[this.selectedIndex].id);
 		this.queuePopoverReposition();
 	}
 
@@ -327,11 +324,11 @@ export class KnomoTagSuggest {
 		// 快照更新可能重建列表，先刷新，再检查新列表能否确认。
 		if (confirming && this.calculated?.tags !== this.vaultTagIndex.getSnapshot().suggestions) this.refresh();
 		if (!this.listEl) return false;
-		if (this.popoverEl?.classList.contains("knomo-tag-suggest-mobile")
-			&& (this.popoverRepositionFrameId !== null || !this.popoverInteractive)) {
+		if (this.popoverRepositionFrameId !== null || !this.popoverInteractive) {
 			this.clearPopoverReposition();
 			this.repositionPopover();
-			if (!confirming) nextIndex = getSuggestionNavigationIndex(event, this.selectedIndex, list);
+			if (!this.listEl) return false;
+			if (!confirming) nextIndex = getSuggestionNavigationIndex(event, this.selectedIndex, this.listEl);
 		}
 		if (!this.getConfirmableRange(context)) return false;
 		event.preventDefault(); event.stopImmediatePropagation();
@@ -354,7 +351,9 @@ export class KnomoTagSuggest {
 			item.classList.add("is-selected");
 			item.setAttribute("aria-selected", "true");
 			this.selectedIndex = index;
-			if (this.popoverInteractive) this.inputEl.setAttribute("aria-activedescendant", item.id);
+			if (this.popoverInteractive && this.inputEl.getAttribute("aria-controls") === this.popoverId && item.isConnected) {
+				this.inputEl.setAttribute("aria-activedescendant", item.id);
+			}
 		}
 		if (scroll) {
 			scrollSuggestionIntoView(list, item);
@@ -400,12 +399,27 @@ export class KnomoTagSuggest {
 		else this.close();
 	}
 
-	private setMobilePopoverVisible(container: HTMLElement, list: HTMLElement, visible: boolean): void {
+	private syncAria(visible: boolean): void {
+		if (visible && this.popoverEl?.isConnected && this.listEl) {
+			const selected = this.listEl.children[this.selectedIndex] as HTMLElement | undefined;
+			if (selected?.isConnected) {
+				this.inputEl.setAttribute("aria-controls", this.popoverId);
+				this.inputEl.setAttribute("aria-expanded", "true");
+				this.inputEl.setAttribute("aria-activedescendant", selected.id);
+				return;
+			}
+		}
+		if (this.inputEl.getAttribute("aria-controls") === this.popoverId) {
+			this.inputEl.removeAttribute("aria-controls");
+			this.inputEl.setAttribute("aria-expanded", "false");
+			this.inputEl.removeAttribute("aria-activedescendant");
+		}
+	}
+
+	private setPopoverVisible(container: HTMLElement, _list: HTMLElement, visible: boolean): void {
 		this.popoverInteractive = visible;
 		container.classList.toggle("knomo-tag-suggest-positioning", !visible);
-		this.inputEl.setAttribute("aria-expanded", String(visible));
-		if (visible) this.inputEl.setAttribute("aria-activedescendant", list.children[this.selectedIndex].id);
-		else this.inputEl.removeAttribute("aria-activedescendant");
+		this.syncAria(visible);
 	}
 
 	private getFuzzySuggestions(tags: readonly string[], query: string): TagSuggestion[] {
@@ -451,9 +465,13 @@ export class KnomoTagSuggest {
 		if (!container || !list) return;
 		const mobile = container.classList.contains("knomo-tag-suggest-mobile");
 		const range = this.getCurrentQuery();
-		const anchor = range && getTextareaCharacterRect(this.inputEl, range.to);
+		if (!range) {
+			this.close();
+			return;
+		}
+		const anchor = getTextareaCharacterRect(this.inputEl, range.to);
 		if (!anchor) {
-			if (mobile) this.setMobilePopoverVisible(container, list, false);
+			this.setPopoverVisible(container, list, false);
 			return;
 		}
 		const followKeyboard = this.keyboardScrollTop !== null && this.keyboardScrollTop === list.scrollTop;
@@ -475,15 +493,20 @@ export class KnomoTagSuggest {
 			const contentHeight = measureSuggestionContentHeight(this.inputEl, container, ".suggestion-item");
 			const selectedRow = (list.children[this.selectedIndex] ?? list.firstElementChild) as HTMLElement;
 			const position = mobileSuggestionPosition(this.inputEl, anchor, contentHeight, viewportTop, selectedRow);
-			if (!position) { this.setMobilePopoverVisible(container, list, false); return; }
+			if (!position) { this.setPopoverVisible(container, list, false); return; }
 			const { top, maxHeight } = position;
 			const minLeft = viewportLeft + viewportMargin;
 			const maxLeft = Math.max(minLeft, viewportRight - viewportMargin - width);
 			const left = clamp(anchor.left, minLeft, maxLeft);
 			this.setPopoverOffsetPosition(container, left, top, width, maxHeight);
 			const visible = hasRoomForMobileSuggestionRow(list, this.selectedIndex);
-			this.setMobilePopoverVisible(container, list, visible);
+			this.setPopoverVisible(container, list, visible);
 			if (visible && followKeyboard) this.setSelectedIndex(this.selectedIndex, true);
+			return;
+		}
+		const scroll = this.inputEl.closest(".cm-scroller")?.getBoundingClientRect();
+		if (scroll && scroll.height > 0 && (anchor.bottom < scroll.top || anchor.top > scroll.bottom)) {
+			this.setPopoverVisible(container, list, false);
 			return;
 		}
 		const win = this.inputEl.ownerDocument.defaultView;
@@ -510,8 +533,9 @@ export class KnomoTagSuggest {
 		const position = getDesktopSuggestionPosition(anchor,
 			measureSuggestionContentHeight(this.inputEl, container, ".suggestion-item"), viewportTop, viewportBottom);
 		this.setPopoverOffsetPosition(container, left, position.top, width, position.maxHeight);
-		container.classList.remove("knomo-tag-suggest-positioning");
-		if (followKeyboard) this.setSelectedIndex(this.selectedIndex, true);
+		const visible = hasRoomForDesktopSuggestionRow(container, list, this.selectedIndex, position.maxHeight, width);
+		this.setPopoverVisible(container, list, visible);
+		if (visible && followKeyboard) this.setSelectedIndex(this.selectedIndex, true);
 	}
 
 	private setPopoverOffsetPosition(container: HTMLElement, left: number, top: number, width: number, maxHeight: number): void {

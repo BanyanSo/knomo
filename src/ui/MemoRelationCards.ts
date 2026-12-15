@@ -10,6 +10,7 @@ import { MemoRelationsChangedError, relationChangeAffects } from "../services/Me
 import { CatalogDiscoveryInvalidatedError } from "../services/CatalogReadService";
 import { syncMemoCardRelationsAction } from "./KnomoCard";
 import { focusForNavigation, isKeyboardActivation } from "./NavigationFocus";
+import { logContinuationFailure } from "../utils/continuationDiagnostics";
 
 interface CardBinding { memo: MemoViewItem; nearby: boolean; signature?: string }
 const viewHandles = new WeakMap<HTMLElement, ObservationHandle>();
@@ -146,7 +147,7 @@ export class MemoRelationCards {
 				}
 			} else if (bodyKey && this.bodyRecoveryKey !== bodyKey) {
 				this.bodyRecoveryKey = bodyKey; this.schedule();
-			} else if (this.diagnosticKey !== bodyKey) { this.diagnosticKey = bodyKey; console.error("Knomo relation preview read failed", error); }
+			} else if (this.diagnosticKey !== bodyKey) { this.diagnosticKey = bodyKey; logContinuationFailure("relations", "preview-read", error); }
 		}
 	}
 }

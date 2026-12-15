@@ -14,6 +14,7 @@ import type {
 	MemoObservation,
 } from "../types/catalog";
 import { catalogObservationKey } from "../types/catalog";
+import { logContinuationFailure } from "../utils/continuationDiagnostics";
 import type {
 	CatalogFeatureCursor,
 	CatalogFeatureFilter,
@@ -552,7 +553,7 @@ export class CatalogReadService {
 		} catch (error) {
 			if (error instanceof MemoRelationsChangedError || !isCurrent()) return null;
 			relations = null;
-			console.error("Knomo referenced statistics read failed", error);
+			logContinuationFailure("record-stats", "referenced-read", error);
 			referenced = { daily: new Map(), complete: false, failed: true };
 		}
 		await this.requireCompleteCoverage("Record statistics");

@@ -2,6 +2,7 @@ import { Component, getAllTags, TAbstractFile, TFile, TFolder } from "obsidian";
 import type { App, CachedMetadata } from "obsidian";
 import { buildTagDisplayMapCooperatively, normalizeTagDisplay, normalizeTagKey } from "../utils/tags";
 import type { TagDisplaySource } from "../utils/tags";
+import { logContinuationFailure } from "../utils/continuationDiagnostics";
 import { CooperativeYieldController, stableSortCooperatively, type CooperativeTaskRuntime } from "./CooperativeTask";
 import { ObsidianExcludeService, type TagCandidatePolicy } from "./ObsidianExcludeService";
 
@@ -87,7 +88,7 @@ export class VaultTagIndex extends Component {
 		const message = error instanceof Error ? error.message : String(error);
 		if (this.diagnostics.has(kind)) return;
 		this.diagnostics.set(kind, message);
-		console.error(`[Knomo] Tag index ${kind} unavailable; retaining usable tags`, error);
+		logContinuationFailure("tag-index", kind, error);
 	}
 
 	watchSuggestions(listener: () => void, doc: Document): () => void {
@@ -191,7 +192,7 @@ export class VaultTagIndex extends Component {
 				this.yieldOverride = undefined;
 				this.snapshot = { ...this.snapshot, status: "idle" };
 				for (const waiter of this.waiters.splice(0)) waiter.reject(error);
-				console.error("[Knomo] Vault tag index build failed", error);
+				logContinuationFailure("tag-index", "build", error, this.generation);
 			});
 			this.buildPromise = operation;
 		}, 0);

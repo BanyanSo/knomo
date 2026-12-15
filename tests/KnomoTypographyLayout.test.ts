@@ -651,7 +651,7 @@ test("body-mounted Tag and Wiki candidates share typography with real measuremen
 					const basename = "会议记录_" + "中文English".repeat(12);
 					const files = Array.from({ length: 10 }, (_, i) => ({ basename, path: `目录_${i}/${"很长的目录/".repeat(10)}${basename}.md` }));
 					const app = {
-						vault: { on: () => ({}), getMarkdownFiles: () => files },
+						vault: { on: () => ({}), getMarkdownFiles: () => files, getAbstractFileByPath: (path: string) => files.find(file => file.path === path) ?? null },
 						metadataCache: { fileToLinktext: (file: { path: string }) => file.path.slice(0, -3), getFirstLinkpathDest: (path: string) => files.find(file => file.path === path + ".md") },
 					};
 					win.wikiSuggest = new win.KnomoTypographyFixture.KnomoWikiLinkSuggest(app as unknown as import("obsidian").App, win.editor.input, {

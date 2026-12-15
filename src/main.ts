@@ -888,7 +888,7 @@ export default class KnomoPlugin extends Plugin {
 		}, OPEN_VIEWS_REFRESH_DEBOUNCE_MS);
 		this.register(() => resolved.clear());
 		this.registerEvent(this.app.metadataCache.on("resolved", () => {
-			void resolved.queue().catch(error => console.error("Knomo attachment resolution refresh failed", error));
+			void resolved.queue().catch(error => logContinuationFailure("attachment", "resolution-refresh", error));
 		}));
 		const folderChanged = (folder: TFolder, oldPath?: string) => {
 			const paths: string[] = [];
@@ -957,7 +957,7 @@ export default class KnomoPlugin extends Plugin {
 			this.catalogReadService?.relations.invalidateResolution(path === undefined ? undefined : [path]);
 			if (path === undefined) pendingPaths = null;
 			else pendingPaths?.add(path);
-			void scheduler.queue().catch((error: unknown) => console.error("Knomo reference refresh failed", error));
+			void scheduler.queue().catch((error: unknown) => logContinuationFailure("reference", "refresh", error));
 		};
 		this.registerEvent(this.app.metadataCache.on("changed", file => refresh(file?.path)));
 		this.registerEvent(this.app.metadataCache.on("resolved", () => this.catalogReadService?.relations.retryPendingResolution()));

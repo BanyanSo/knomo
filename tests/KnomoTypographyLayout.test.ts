@@ -734,7 +734,7 @@ test("body-mounted Tag and Wiki candidates share typography with real measuremen
 						return {
 							sameState: win.editor.view.state === state, captureValid: capture.valid(),
 							anchorChanged: anchor.left !== anchorBefore.left || anchor.bottom !== anchorBefore.bottom,
-							anchored: mobile ? rect.bottom <= anchor.top - 7 && rect.top >= 51 : Math.abs(rect.top - anchor.bottom) <= 1,
+							anchored: mobile ? rect.bottom <= anchor.top - 7 && rect.top >= 51 : Math.abs(rect.top - (anchor.bottom + 8)) <= 1,
 							within: rect.left >= 11 && rect.right <= innerWidth - 11,
 							font: getComputedStyle(popup.querySelector(kind === "tag" ? ".suggestion-item" : ".knomo-link-suggest-title")!).fontSize,
 						};
@@ -776,7 +776,7 @@ test("body-mounted Tag and Wiki candidates share typography with real measuremen
 						await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 						const popup = document.querySelector<HTMLElement>(kind === "tag" ? ".knomo-tag-suggest-popover" : ".knomo-link-suggest-popover")!;
 						const rect = popup.getBoundingClientRect(), anchor = win.editor.coordsAtPos(cursor)!;
-						const result = { above: rect.bottom <= anchor.top + 1, within: rect.top >= 11 && rect.bottom <= innerHeight - 11,
+						const result = { above: rect.bottom <= anchor.top - 7, within: rect.top >= 11 && rect.bottom <= innerHeight - 11,
 							unchanged: win.editor.input.value === source && win.editor.input.selectionStart === cursor };
 						win.tagSuggest.close(); win.wikiSuggest?.close();
 						probe.style.removeProperty("position"); probe.style.removeProperty("top");

@@ -286,7 +286,7 @@ test("positions WikiLink popover at the current Composer input cursor", () => {
 	assert.notEqual(popover, null);
 	const style = (popover as unknown as FakeElement).style.values;
 	assert.equal(style.get("--knomo-suggest-left"), "52px");
-	assert.equal(style.get("--knomo-suggest-top"), "318px");
+	assert.equal(style.get("--knomo-suggest-top"), "326px");
 });
 
 test("文件事件后相同列表保留选择并更新文件对象", () => {

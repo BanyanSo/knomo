@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { JSDOM } from "jsdom";
-import { measureSuggestionContentWidth, mobileSuggestionPosition } from "../src/ui/composerSuggestPosition";
+import { getDesktopSuggestionPosition, measureSuggestionContentWidth, mobileSuggestionPosition } from "../src/ui/composerSuggestPosition";
 
 for (const selector of ["suggestion-item", "knomo-link-suggest-item"]) {
 	for (const nested of [false, true]) for (const fail of [false, true]) test(`${selector}: measure after all nodes are attached and always clean up (native=${nested}, failure=${fail})`, () => {
@@ -106,4 +106,26 @@ test("mobileSuggestionPosition: follows cursor over height handle, flips below w
 	} finally {
 		dom.window.close();
 	}
+});
+
+test("getDesktopSuggestionPosition: leaves vertical gap below cursor, flips above with gap near bottom edge, and clamps tight height without overlapping", () => {
+	// 1. 下方空间充足：保持 8px 间距，不紧贴或压到光标行。
+	assert.deepEqual(
+		getDesktopSuggestionPosition({ top: 100, bottom: 121 }, 160, 0, 800),
+		{ top: 129, maxHeight: 240 },
+	);
+
+	// 2. 下方空间紧凑但仍宽于上方：按扣除间距后的剩余空间缩高，不向上反推压住光标行。
+	assert.deepEqual(
+		getDesktopSuggestionPosition({ top: 80, bottom: 100 }, 200, 0, 250),
+		{ top: 108, maxHeight: 130 },
+	);
+
+	// 3. 靠近视口底部：向上翻转且底边与光标顶部同样留 8px 间距。
+	const flipped = getDesktopSuggestionPosition({ top: 530, bottom: 551 }, 200, 0, 600);
+	assert.deepEqual(flipped, { top: 322, maxHeight: 240 });
+	assert.equal(flipped.top + 200, 522);
+
+	// 4. 极窄视口上下均无空间时返回 0 高度交由调用方隐藏。
+	assert.equal(getDesktopSuggestionPosition({ top: 10, bottom: 30 }, 160, 0, 20).maxHeight, 0);
 });

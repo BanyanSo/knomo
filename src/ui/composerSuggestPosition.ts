@@ -8,17 +8,21 @@ export function getTextareaCharacterRect(inputEl: HTMLElement, index: number): D
 	return (inputEl as ComposerInput).composer.coordsAtPos(index);
 }
 
-// 桌面优先在光标下方展开；空间不足时选上方，长列表在浮层内滚动。
+const DESKTOP_SUGGESTION_GAP = 8;
+
+// 桌面优先在光标下方展开并保留间距，避免压到当前行；空间不足时选上方，长列表在浮层内滚动。
 export function getDesktopSuggestionPosition(anchor: Pick<DOMRect, "top" | "bottom">, contentHeight: number,
 	viewportTop: number, viewportBottom: number): { top: number; maxHeight: number } {
 	const requiredHeight = Math.min(240, contentHeight > 0 ? contentHeight : 240);
 	const viewportAvailable = Math.max(0, viewportBottom - viewportTop - 24);
-	const below = Math.min(viewportAvailable, Math.max(0, viewportBottom - 12 - anchor.bottom));
-	const above = Math.min(viewportAvailable, Math.max(0, anchor.top - viewportTop - 12));
+	const belowTop = anchor.bottom + DESKTOP_SUGGESTION_GAP;
+	const aboveBottom = anchor.top - DESKTOP_SUGGESTION_GAP;
+	const below = Math.min(viewportAvailable, Math.max(0, viewportBottom - 12 - belowTop));
+	const above = Math.min(viewportAvailable, Math.max(0, aboveBottom - viewportTop - 12));
 	const placeBelow = below >= requiredHeight || below >= above;
 	const maxHeight = Math.min(240, viewportAvailable, placeBelow ? below : above);
 	const height = Math.min(requiredHeight, maxHeight);
-	const top = placeBelow ? anchor.bottom : anchor.top - height;
+	const top = placeBelow ? belowTop : aboveBottom - height;
 	return { top: clamp(top, viewportTop + 12, Math.max(viewportTop + 12, viewportBottom - 12 - height)), maxHeight };
 }
 

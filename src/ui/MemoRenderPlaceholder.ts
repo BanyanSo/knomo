@@ -65,16 +65,38 @@ function preserveReadonlyMemoPreview(card: HTMLElement, content: HTMLElement | n
 
 // 只保存本次重绘期间的静态显示，不复用旧 occurrence 句柄或交互监听。
 export function createMemoRenderPlaceholders(entries: readonly { memo: MemoViewItem; card: HTMLElement }[],
-	changes?: ReadonlyMap<string, MemoViewItem | null>, preserveFold = true) {
+	changes?: ReadonlyMap<string, MemoViewItem | null>, preserveFold = true, targetMemos?: readonly MemoViewItem[]) {
 	const selectors = [".knomo-card-content", ".knomo-source-reference-content"] as const;
 	type Sections = (HTMLElement | null)[];
 	const byRenderKey = new Map<string, { body: string; sections: Sections }>();
 	const snapshots = new Map<string, Sections | null>();
 	const key = (memo: MemoViewItem) => JSON.stringify([memo.dailyRef.path, memo.contentSnapshot]);
 	const referrers = new Map<string, HTMLElement>();
-	// 行位置只用于本次重绘的静态占位，不授予 occurrence 身份或操作权限。
+	const referrersByAnchor = new Map<string, HTMLElement>();
+	const favoriteBadges = new Map<string, HTMLElement>();
+	const favoriteBadgesByAnchor = new Map<string, HTMLElement>();
+	// 行位置与文件内锚点只用于本次重绘的静态占位，不授予 occurrence 身份或操作权限。
 	const referrerKey = (memo: MemoViewItem) => JSON.stringify([key(memo), memo.dailyRef.lineNumberHint,
 		memo.catalog?.observationHandle.rawBlockHash]);
+	const anchorKey = (memo: MemoViewItem): string | null => {
+		const blockId = memo.catalog?.observation?.existingBlockId;
+		return blockId ? JSON.stringify([memo.dailyRef.path, blockId]) : null;
+	};
+	const sourceAnchorCounts = new Map<string, number>();
+	for (const { memo } of entries) {
+		const anchor = anchorKey(changes?.get(memo.id) ?? memo);
+		if (anchor) sourceAnchorCounts.set(anchor, (sourceAnchorCounts.get(anchor) ?? 0) + 1);
+	}
+	const targetAnchorCounts = new Map<string, number>();
+	if (targetMemos) for (const memo of targetMemos) {
+		const anchor = anchorKey(memo);
+		if (anchor) targetAnchorCounts.set(anchor, (targetAnchorCounts.get(anchor) ?? 0) + 1);
+	}
+	const getUniqueAnchor = (map: ReadonlyMap<string, HTMLElement>, memo: MemoViewItem): HTMLElement | undefined => {
+		const anchor = anchorKey(memo);
+		if (!anchor || (targetMemos && (targetAnchorCounts.get(anchor) ?? 0) !== 1)) return undefined;
+		return map.get(anchor);
+	};
 	for (const { memo, card } of entries) {
 		const sections = selectors.map(selector => {
 			const section = card.querySelector<HTMLElement>(selector);
@@ -93,14 +115,27 @@ export function createMemoRenderPlaceholders(entries: readonly { memo: MemoViewI
 		if (current && key(current) === body) byRenderKey.set(getMemoRenderKey(current), { body, sections });
 		// 同文的只读预览可能各有不同的高度，存在歧义时保留新卡自己的占位。
 		snapshots.set(body, snapshots.has(body) ? null : sections);
+		const target = changes?.get(memo.id) ?? memo;
+		const exactKey = referrerKey(target);
+		const anchor = anchorKey(target);
+		const uniqueSourceAnchor = anchor !== null && sourceAnchorCounts.get(anchor) === 1;
 		const region = card.querySelector<HTMLElement>(".knomo-memo-referrers");
-		if (region) referrers.set(referrerKey(changes?.get(memo.id) ?? memo), region);
+		if (region) {
+			referrers.set(exactKey, region);
+			if (uniqueSourceAnchor) referrersByAnchor.set(anchor, region);
+		}
+		const favorite = card.querySelector<HTMLElement>(":scope > .knomo-card-status-icons > .knomo-card-favorite");
+		if (favorite) {
+			favoriteBadges.set(exactKey, favorite);
+			if (uniqueSourceAnchor) favoriteBadgesByAnchor.set(anchor, favorite);
+		}
 	}
 	return (memo: MemoViewItem, card: HTMLElement): void => {
 		const exact = byRenderKey.get(getMemoRenderKey(memo));
 		const body = key(memo);
 		const previousSections = exact?.body === body ? exact.sections : snapshots.get(body);
-		const previousReferrers = referrers.get(referrerKey(memo));
+		const exactKey = referrerKey(memo);
+		const previousReferrers = referrers.get(exactKey) ?? getUniqueAnchor(referrersByAnchor, memo);
 		if (previousReferrers && !card.querySelector(".knomo-memo-referrers") && !card.closest(".knomo-relations-page")) {
 			const snapshot = previousReferrers.cloneNode(true) as HTMLElement;
 			snapshot.setAttribute("data-knomo-render-placeholder", "");
@@ -113,6 +148,18 @@ export function createMemoRenderPlaceholders(entries: readonly { memo: MemoViewI
 			}
 			for (const button of Array.from(snapshot.querySelectorAll("button"))) button.disabled = true;
 			card.appendChild(snapshot);
+		}
+		const previousFavorite = card.hasAttribute("data-knomo-favorite-checking")
+			? favoriteBadges.get(exactKey) ?? getUniqueAnchor(favoriteBadgesByAnchor, memo) : undefined;
+		if (previousFavorite && !card.querySelector(":scope > .knomo-card-status-icons > .knomo-card-favorite")) {
+			const existingIcons = card.querySelector<HTMLElement>(":scope > .knomo-card-status-icons");
+			const icons = existingIcons ?? (typeof card.createSpan === "function"
+				? card.createSpan({ cls: "knomo-card-status-icons" })
+				: card.appendChild(Object.assign(card.ownerDocument.createElement("span"), { className: "knomo-card-status-icons" })));
+			const snapshot = previousFavorite.cloneNode(true) as HTMLElement;
+			snapshot.setAttribute("data-knomo-render-placeholder", "");
+			snapshot.setAttribute("inert", "");
+			icons.prepend(snapshot);
 		}
 		if (!previousSections) return;
 		for (const [index, selector] of selectors.entries()) {
@@ -131,8 +178,8 @@ export function createMemoRenderPlaceholders(entries: readonly { memo: MemoViewI
 			snapshot.setAttribute("data-knomo-render-placeholder", "");
 			snapshot.setAttribute("inert", "");
 			// 新 Markdown 完成渲染前，正文和来源快照只供显示；同文卡片也各自使用独立克隆。
-			snapshot.querySelectorAll("[data-knomo-memo-id], [data-knomo-task-index], [data-knomo-source-revision], [data-action]").forEach(element => {
-				for (const attr of ["data-knomo-memo-id", "data-knomo-task-index", "data-knomo-source-revision", "data-action"]) element.removeAttribute(attr);
+			snapshot.querySelectorAll("[data-knomo-memo-id], [data-knomo-task-index], [data-knomo-source-revision], [data-knomo-source-path], [data-action]").forEach(element => {
+				for (const attr of ["data-knomo-memo-id", "data-knomo-task-index", "data-knomo-source-revision", "data-knomo-source-path", "data-action"]) element.removeAttribute(attr);
 			});
 			snapshot.querySelectorAll<HTMLInputElement>("input").forEach(input => { input.disabled = true; });
 			content.replaceChildren(snapshot);

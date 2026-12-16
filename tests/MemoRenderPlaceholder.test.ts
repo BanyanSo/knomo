@@ -221,3 +221,102 @@ test("视觉裁剪卡片在只读交接与重建占位期间保留渐隐裁剪�
 	}
 	dom.window.close();
 });
+
+test("anchor-based static placeholders survive line shifts and body edits while rejecting ambiguity", () => {
+	const dom = new JSDOM("<body></body>");
+	const doc = dom.window.document;
+	const makeMemo = (id: string, content: string, line: number, blockId: string | null, rawBlockHash = `hash-${id}`) => ({
+		id,
+		contentSnapshot: content,
+		dailyRef: { path: "Daily.md", lineNumberHint: line },
+		catalog: {
+			observationHandle: { sourcePath: "Daily.md", sourceRevision: id, startLine: line, endLine: line, rawBlockHash },
+			observation: { existingBlockId: blockId },
+		},
+	} as unknown as MemoViewItem);
+	const makeOldCard = (refText: string, starred = true) => {
+		const card = doc.createElement("article");
+		card.innerHTML = (starred ? '<span class="knomo-card-status-icons"><span class="knomo-card-favorite" role="img" aria-label="Starred"><svg></svg></span></span>' : "")
+			+ `<section class="knomo-memo-referrers knomo-card-meta" data-preview-signature="old" data-visual-signature="v1"><button class="knomo-referrer-preview" data-relation-target="old" data-relation-action="preview">${refText}</button></section>`;
+		return card;
+	};
+
+	// 上方插入行导致行号偏移，或本卡正文编辑但保留唯一 ^blockId 时，均承接静态只读占位。
+	const oldMemo = makeMemo("old", "original", 1, "a1");
+	const shiftedMemo = makeMemo("shifted", "original", 4, "a1");
+	const editedMemo = makeMemo("edited", "updated body", 4, "a1", "hash-edited");
+	const removedAnchorMemo = makeMemo("no-anchor", "updated body", 4, null, "hash-none");
+	for (const nextMemo of [shiftedMemo, editedMemo]) {
+		const seed = createMemoRenderPlaceholders([{ memo: oldMemo, card: makeOldCard("ref A") }], undefined, true, [nextMemo]);
+		const checkingCard = doc.createElement("article");
+		checkingCard.setAttribute("data-knomo-favorite-checking", "");
+		seed(nextMemo, checkingCard);
+		assert.equal(checkingCard.querySelector(".knomo-referrer-preview")?.textContent, "ref A");
+		assert.ok(checkingCard.querySelector(".knomo-memo-referrers[data-knomo-render-placeholder][inert][data-stale]"));
+		assert.equal(checkingCard.querySelector<HTMLButtonElement>(".knomo-referrer-preview")!.disabled, true);
+		assert.equal(checkingCard.querySelector("[data-relation-target], [data-relation-action]"), null);
+		assert.ok(checkingCard.querySelector(":scope > .knomo-card-status-icons > .knomo-card-favorite[data-knomo-render-placeholder][inert]"));
+
+		// 非 checking 态不承接旧星标。
+		const settledCard = doc.createElement("article");
+		seed(nextMemo, settledCard);
+		assert.equal(settledCard.querySelector(".knomo-card-favorite"), null);
+	}
+
+	// 删除 ^blockId 后不误挂旧被引用或旧星标。
+	const seedRemoved = createMemoRenderPlaceholders([{ memo: oldMemo, card: makeOldCard("ref A") }], undefined, true, [removedAnchorMemo]);
+	const targetRemoved = doc.createElement("article");
+	targetRemoved.setAttribute("data-knomo-favorite-checking", "");
+	seedRemoved(removedAnchorMemo, targetRemoved);
+	assert.equal(targetRemoved.querySelector(".knomo-memo-referrers"), null);
+	assert.equal(targetRemoved.querySelector(".knomo-card-favorite"), null);
+
+	// 源侧或目标侧出现重复 ^blockId 歧义时 fail-closed，拒绝按锚点降级承接。
+	const dupA = makeMemo("dup-a", "updated", 2, "dup", "h1");
+	const dupB = makeMemo("dup-b", "updated 2", 5, "dup", "h2");
+	const seedTargetDup = createMemoRenderPlaceholders([{ memo: makeMemo("old-dup", "before", 1, "dup", "h0"), card: makeOldCard("ref dup") }], undefined, true, [dupA, dupB]);
+	const targetDupCard = doc.createElement("article");
+	targetDupCard.setAttribute("data-knomo-favorite-checking", "");
+	seedTargetDup(dupA, targetDupCard);
+	assert.equal(targetDupCard.querySelector(".knomo-memo-referrers"), null);
+	assert.equal(targetDupCard.querySelector(".knomo-card-favorite"), null);
+
+	const seedSourceDup = createMemoRenderPlaceholders([
+		{ memo: makeMemo("s1", "before 1", 1, "dup", "hs1"), card: makeOldCard("ref 1") },
+		{ memo: makeMemo("s2", "before 2", 2, "dup", "hs2"), card: makeOldCard("ref 2") },
+	], undefined, true, [dupA]);
+	const sourceDupCard = doc.createElement("article");
+	sourceDupCard.setAttribute("data-knomo-favorite-checking", "");
+	seedSourceDup(dupA, sourceDupCard);
+	assert.equal(sourceDupCard.querySelector(".knomo-memo-referrers"), null);
+	assert.equal(sourceDupCard.querySelector(".knomo-card-favorite"), null);
+	dom.window.close();
+});
+
+test("internal link helper ignores links inside inert, readonly transition, and render placeholder subtrees", async () => {
+	const { getMarkdownInternalLinkInfo } = await import("../src/ui/MarkdownInternalLink");
+	const dom = new JSDOM("<body></body>");
+	const doc = dom.window.document;
+	// 最小 DOM 原型补丁，兼容 Obsidian Element.instanceOf / getAttr。
+	Object.assign(dom.window.Element.prototype, {
+		instanceOf(this: Element, ctor: new (...args: unknown[]) => unknown) { return this instanceof ctor; },
+		getAttr(this: Element, name: string) { return this.getAttribute(name); },
+	});
+	const originalElement = globalThis.Element;
+	const originalAnchor = globalThis.HTMLAnchorElement;
+	Object.assign(globalThis, { Element: dom.window.Element, HTMLAnchorElement: dom.window.HTMLAnchorElement });
+	try {
+		const live = doc.createElement("div");
+		live.innerHTML = '<a class="internal-link" data-href="Note" data-knomo-source-path="Daily.md">Note</a>';
+		assert.equal(getMarkdownInternalLinkInfo(live.querySelector("a"))?.linktext, "Note");
+		for (const attr of ["inert", "data-knomo-readonly-transition", "data-knomo-render-placeholder"]) {
+			const blocked = doc.createElement("div");
+			blocked.setAttribute(attr, "");
+			blocked.innerHTML = '<a class="internal-link" data-href="Note" data-knomo-source-path="Daily.md">Note</a>';
+			assert.equal(getMarkdownInternalLinkInfo(blocked.querySelector("a")), null, attr);
+		}
+	} finally {
+		Object.assign(globalThis, { Element: originalElement, HTMLAnchorElement: originalAnchor });
+		dom.window.close();
+	}
+});

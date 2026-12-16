@@ -508,7 +508,7 @@ test("preserves time styles on read-only standard, recent, and favorite cards", 
 				.theme-light { --text-faint:#666; --text-accent:#5942a4; }
 				.theme-dark { --text-faint:#aaa; --text-accent:#c9afff; }
 				${css}</style><body class="${theme}"><main class="knomo-plugin ${layout}">
-				${times.map(time => `<article class="knomo-card"><div class="knomo-card-head">${time}<button class="fixture-control">更多</button></div></article>`).join("")}
+				${times.map(time => `<article class="knomo-card"><div class="knomo-card-head">${time}<button class="knomo-card-menu">更多</button></div></article>`).join("")}
 				<div id="disabled-outside-snapshot">${timeButton("09:00")}</div>
 				</main></body>`);
 			await page.locator("#disabled-outside-snapshot button").evaluate(el => el.setAttribute("disabled", ""));
@@ -522,11 +522,11 @@ test("preserves time styles on read-only standard, recent, and favorite cards", 
 				card.setAttribute("data-knomo-readonly-transition", "");
 				card.setAttribute("inert", "");
 				for (const button of card.querySelectorAll("button")) button.disabled = true;
-				return { before, pending: read(), otherOpacity: getComputedStyle(card.querySelector(".fixture-control")!).opacity };
+				return { before, pending: read(), menuOpacity: getComputedStyle(card.querySelector(".knomo-card-menu")!).opacity };
 			}));
 			for (const [index, result] of results.entries()) {
 				assert.deepEqual(result.pending, result.before, `${theme}/${layout}/${index}`);
-				assert.equal(result.otherOpacity, "0.7");
+				assert.equal(result.menuOpacity, "0.55");
 			}
 			assert.equal(await page.locator("#disabled-outside-snapshot button").evaluate(el => getComputedStyle(el).opacity), "0.7");
 		}

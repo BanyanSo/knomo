@@ -1955,21 +1955,29 @@ export class KnomoView extends ItemView {
 		const key = top?.getAttr("data-memo-render-key");
 		const previous = key ? this.renderedCardMemos.get(key) : undefined;
 		if (top && (!previous || !this.isCurrentBeacon(previous))) {
-			// 输入期间仍沿用整页延迟刷新；先隐藏失效正文并撤权，保留原高度与键盘布局。
-			top.setAttr("data-beacon-placeholder", "");
-			top.setAttr("aria-hidden", "true");
-			top.setAttr("inert", "");
 			this.syncBeaconMotion(undefined);
 			const snapshot = this.beaconService?.getSnapshot();
-			if (previous && snapshot && snapshot.selection === this.beaconPresentation?.selection
-				&& (snapshot.state === "locating" || snapshot.state === "ready") && !this.beaconPlaceholder) {
-				this.beaconPlaceholder = { memo: previous, card: this.keepReadonlyCard(top), selection: snapshot.selection,
-					scope: this.getCardFlowViewStateKey() };
-			} else if (top.querySelector("[data-knomo-fold-control]")) {
-				// 移动端可能延迟重绘，撤权时先冻结原卡高度，避免隐形全文撑开列表。
-				this.keepReadonlyCard(top);
+			const sameSelectionWaiting = previous !== undefined && snapshot !== undefined
+				&& snapshot.selection === this.beaconPresentation?.selection
+				&& (snapshot.state === "locating" || snapshot.state === "ready");
+			if (sameSelectionWaiting) {
+				// 同一灯标因同源文件改动重定位时，沿用只读可见快照，避免双栏编辑导致置顶卡整卡白屏闪烁。
+				const readonlyCard = this.keepReadonlyCard(top);
+				if (!this.beaconPlaceholder) {
+					this.beaconPlaceholder = { memo: previous, card: readonlyCard, selection: snapshot.selection,
+						scope: this.getCardFlowViewStateKey() };
+				}
 			} else {
-				this.cardFolding?.releaseCard(top);
+				// 切换、移出或确认失效且可能延迟重绘时，隐藏失效正文并撤权，保留原高度与键盘布局。
+				top.setAttr("data-beacon-placeholder", "");
+				top.setAttr("aria-hidden", "true");
+				top.setAttr("inert", "");
+				if (top.querySelector("[data-knomo-fold-control]")) {
+					// 移动端可能延迟重绘，撤权时先冻结原卡高度，避免隐形全文撑开列表。
+					this.keepReadonlyCard(top);
+				} else {
+					this.cardFolding?.releaseCard(top);
+				}
 			}
 		}
 		this.renderCardFlow();
@@ -1986,7 +1994,7 @@ export class KnomoView extends ItemView {
 		const placeholder = this.beaconPlaceholder;
 		if (placeholder && result.snapshot.state === "locating" && placeholder.selection === snapshot.selection
 			&& placeholder.scope === this.getCardFlowViewStateKey()) {
-			// 沿用原卡高度的撤权快照；旧正文已隐藏，不进入查询或操作集合。
+			// 同源重定位期间保留只读可见快照，不进入查询或操作集合。
 			result.memos = [placeholder.memo, ...result.memos.filter(memo => memo.id !== placeholder.memo.id)];
 		} else this.beaconPlaceholder = undefined;
 		if (presentation.type === "empty" && result.memos.length === 0 && !this.getBeaconRecovery()) return presentation;
@@ -5509,9 +5517,10 @@ export class KnomoView extends ItemView {
 			};
 			const retainedCards = new Set(nextItems.slice(0, count).filter(canRetain).map(item => existing.get(getMemoRenderKey(item.memo))!));
 			const handoff = new ReadyCardImageHandoff([...existing.values()].filter(card => !retainedCards.has(card)), cardFlow);
+			const nextMemos = nextItems.map(item => item.memo);
 			const readingChanges = this.cardFlowMemoChanges ?? this.dailyReadingBodies?.match(
-				mounted.map(item => item.memo), nextItems.map(item => item.memo));
-			const seedPlaceholder = createMemoRenderPlaceholders(mounted, readingChanges);
+				mounted.map(item => item.memo), nextMemos);
+			const seedPlaceholder = this.createCardFlowRenderPlaceholders(mounted, nextMemos, readingChanges);
 			this.removeTimeBuoyLoadMore();
 			const cards: HTMLElement[] = [];
 			for (const [index, item] of nextItems.slice(0, count).entries()) {
@@ -5756,11 +5765,12 @@ export class KnomoView extends ItemView {
 		const generation = this.renderGeneration + 1;
 		this.renderGeneration = generation;
 		this.syncCardFoldingList(presentation);
-		const seedPlaceholder = createMemoRenderPlaceholders(this.getDirectCardElements(this.cardFlowEl).flatMap(card => {
+		const mounted = this.getDirectCardElements(this.cardFlowEl).flatMap(card => {
 			const key = card.getAttr("data-memo-render-key") ?? card.getAttr("data-memo-id");
 			const memo = key ? this.renderedCardMemos.get(key) : undefined;
 			return memo ? [{ memo, card }] : [];
-		}), this.cardFlowMemoChanges, this.cardFolding?.isEnabled() && this.getDisplayedCardFoldScope() !== null);
+		});
+		const seedPlaceholder = this.createCardFlowRenderPlaceholders(mounted, presentation.memos);
 		this.cardImageCache.capture(this.cardFlowEl, Platform.isMobile ? this.cardFlowEl : null, scrollTop);
 		this.cardFolding?.resetCards();
 		this.memoMarkdownRenderer.clear();
@@ -6332,8 +6342,7 @@ export class KnomoView extends ItemView {
 		this.syncCardFoldingList(presentation);
 		const pendingVisibleCount = this.cardFlowCoordinator.getPendingVisibleCount(this.renderGeneration);
 		const readingChanges = this.cardFlowMemoChanges ?? this.dailyReadingBodies?.match(mounted.map(item => item.memo), presentation.memos);
-		const seedPlaceholder = createMemoRenderPlaceholders(mounted, readingChanges,
-			this.cardFolding?.isEnabled() && this.getDisplayedCardFoldScope() !== null);
+		const seedPlaceholder = this.createCardFlowRenderPlaceholders(mounted, presentation.memos, readingChanges);
 		const visibleCount = Math.min(
 			presentation.memos.length,
 			Math.max(this.getInitialCardBatchSize(), existingCards.size, pendingVisibleCount ?? 0),
@@ -6431,6 +6440,15 @@ export class KnomoView extends ItemView {
 		focus.restore(after, this.cardFlowMemoChanges); focus.dispose();
 		this.restorePendingCardFlowScrollTop(this.renderGeneration);
 		this.scheduleDailyReadingCapture();
+	}
+
+	private createCardFlowRenderPlaceholders(
+		mounted: readonly { memo: MemoRecord; card: HTMLElement }[],
+		targetMemos: readonly MemoRecord[],
+		readingChanges = this.cardFlowMemoChanges ?? this.dailyReadingBodies?.match(mounted.map(item => item.memo), targetMemos),
+	) {
+		return createMemoRenderPlaceholders(mounted, readingChanges,
+			this.cardFolding?.isEnabled() === true && this.getDisplayedCardFoldScope() !== null, targetMemos);
 	}
 
 	private keepReadonlyCard(card: HTMLElement): HTMLElement {

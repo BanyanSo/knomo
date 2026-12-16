@@ -318,7 +318,7 @@ export class MemoRelationsPage {
 		const focusVisible = !active?.hasAttribute("data-knomo-pointer-focus");
 		const selector = active?.classList.contains("knomo-card-time") ? ".knomo-card-time" : ".knomo-card-menu";
 		const handoff = new ReadyCardImageHandoff(card ? [card] : [], this.el ?? this.subject);
-		const seedPlaceholder = createMemoRenderPlaceholders(before && card ? [{ memo: before, card }] : []);
+		const seedPlaceholder = createMemoRenderPlaceholders(before && card ? [{ memo: before, card }] : [], undefined, false, [memo]);
 		const replacement = this.options.renderCard(this.subject, memo, 0, handoff);
 		seedPlaceholder(memo, replacement);
 		if (card) { this.options.releaseCard(card); card.remove(); }

@@ -209,9 +209,15 @@ export async function beaconGeometry(options: { mobile: boolean; dark: boolean; 
 	view.renderCardFlow = () => {};
 	snapshot = { state: "locating", selection: 1 }; view.handleBeaconChanged();
 	const waitingTop = flow.querySelector<HTMLElement>("[data-beacon-top]")!;
-	const deferred = { hidden: getComputedStyle(waitingTop.querySelector<HTMLElement>(".knomo-card-body")!).visibility === "hidden",
+	const deferred = { visible: getComputedStyle(waitingTop.querySelector<HTMLElement>(".knomo-card-body")!).visibility === "visible"
+		&& !waitingTop.hasAttribute("aria-hidden") && waitingTop.hasAttribute("data-knomo-readonly-transition"),
 		inert: waitingTop.hasAttribute("inert"), heightChange: waitingTop.getBoundingClientRect().height - oldHeight, focused: document.activeElement === input,
 		animating: waitingTop.querySelector(".knomo-card-beacon-sweep")?.getAnimations().length };
+	snapshot = { state: "unset", selection: 2 }; view.handleBeaconChanged();
+	const switchedTop = flow.querySelector<HTMLElement>("[data-beacon-top]")!;
+	const deferredSwitch = { hidden: getComputedStyle(switchedTop.querySelector<HTMLElement>(".knomo-card-body")!).visibility === "hidden"
+		&& switchedTop.getAttribute("aria-hidden") === "true" && switchedTop.hasAttribute("data-beacon-placeholder"),
+		inert: switchedTop.hasAttribute("inert"), heightChange: switchedTop.getBoundingClientRect().height - oldHeight };
 	snapshot = { state: "ready", selection: 1, memo: selected }; render(); input.remove();
 	snapshot = { state: "unset", selection: 2 }; render(); await frames(); const removed = sample();
 	const releasedCard = Array.from(flow.querySelectorAll("article[data-memo-id]"))
@@ -230,7 +236,7 @@ export async function beaconGeometry(options: { mobile: boolean; dark: boolean; 
 		new: Array.from(flow.querySelectorAll(".knomo-card-content")).filter(item => item.textContent === changed.contentSnapshot).length };
 	// 恢复纯视觉状态用于截图；不增加功能标题或扩大普通分页窗口。
 	snapshot = { state: "ready", selection: 4, memo: selected }; render(); flow.scrollTop = 0; await frames();
-	return { before, pinned, visual, labelOnly, dateFlip, disabled, retained, removed, released, delayed, deferred, ordinaryCount: memos.length };
+	return { before, pinned, visual, labelOnly, dateFlip, disabled, retained, removed, released, delayed, deferred, deferredSwitch, ordinaryCount: memos.length };
 }
 
 export async function beaconSourceRefresh(options: { mobile: boolean; loaded: boolean }) {
@@ -278,7 +284,9 @@ export async function beaconSourceRefresh(options: { mobile: boolean; loaded: bo
 		service.sourceChanged(path); render(); await frames();
 		const waitingTop = flow.querySelector<HTMLElement>("[data-beacon-top]")!;
 		const waiting = { count: flow.querySelectorAll("[data-beacon-top]").length,
-			hidden: getComputedStyle(waitingTop).visibility === "hidden" && waitingTop.getAttribute("aria-hidden") === "true",
+			visible: getComputedStyle(waitingTop).visibility === "visible" && !waitingTop.hasAttribute("aria-hidden")
+				&& waitingTop.hasAttribute("data-knomo-readonly-transition"),
+			placeholder: flow.querySelectorAll("[data-beacon-placeholder]").length,
 			status: flow.querySelector(".knomo-beacon-status")?.textContent,
 			inert: waitingTop.hasAttribute("inert"), heightChange: waitingTop.getBoundingClientRect().height - height,
 			focused: document.activeElement === input, state: service.getSnapshot().state };

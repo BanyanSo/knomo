@@ -1134,7 +1134,7 @@ export class MobileSearchController {
 			const current = changes.has(item.memo.id) ? changes.get(item.memo.id) : item.memo;
 			if (current && visibleIds.has(current.id)) retained.set(current.id, item);
 		}
-		const seed = createMemoRenderPlaceholders(this.renderedCards);
+		const seed = createMemoRenderPlaceholders(this.renderedCards, changes, true, visible);
 		const reading = new MemoReadingPosition(root, this.renderedCards);
 		const focus = new MemoFocusRestore(root, this.renderedCards);
 		const next: Array<{ memo: MemoRecord; card: HTMLElement }> = [];
@@ -1276,7 +1276,7 @@ export class MobileSearchController {
 		const groups = new BeyondTodayDecorations(timeContext?.calendar ?? null);
 		if (startIndex > 0) groups.nextDate(times[startIndex - 1]?.date);
 		if (reconcile) {
-			const seed = createMemoRenderPlaceholders(previousCards, readingChanges);
+			const seed = createMemoRenderPlaceholders(previousCards, readingChanges, true, visibleMemos);
 			this.cancelRender();
 			this.renderedCards = previousCards;
 			this.seedPlaceholder = seed;
@@ -1286,7 +1286,8 @@ export class MobileSearchController {
 			if (sort) resultsEl.findAll(".knomo-beyond-today-group").forEach(group => group.remove());
 		} else if (!canAppend) {
 			const seedPlaceholder = sameView
-				? this.seedPlaceholder ?? createMemoRenderPlaceholders(this.renderedCards)
+				? this.seedPlaceholder ?? createMemoRenderPlaceholders(this.renderedCards,
+					this.options.matchReadingWindow?.(this.renderedCards.map(item => item.memo), visibleMemos), true, visibleMemos)
 				: null;
 			this.cancelRender();
 			this.pendingScrollTop = scrollTop;

@@ -164,6 +164,7 @@ export const zhCN = {
 	"nav.recordStats": "记录统计",
 	"nav.timeBuoy": "时光浮标",
 	"nav.trash": "回收站",
+	"nav.settings": "设置",
 	"filter.noTag": "无标签",
 	"filter.withLink": "有链接",
 	"filter.withImage": "有图片",

@@ -21,6 +21,7 @@ import { isNativeSidebarDocument, observeNativeMobileChrome } from "./MobileNati
 import { collapseOverlayDrawerForLeaf, getSideSplitForLeaf } from "./KnomoSidePanelController";
 import {
 	renderKnomoSidebarBody,
+	renderKnomoSidebarBrand,
 	renderSidebarStats,
 	renderSidebarTags,
 	syncSidebarNavButtons,
@@ -52,6 +53,7 @@ export interface KnomoNavigatorViewDeps {
 	executeNavigation: (command: KnomoNavigatorCommand) => Promise<boolean | void>;
 	onManualRefresh: () => Promise<CatalogRefreshResult>;
 	refreshTrashIfActive: () => Promise<boolean>;
+	onOpenSettings?: () => void;
 }
 
 let nextNavigatorA11yId = 0;
@@ -260,11 +262,14 @@ export class KnomoNavigatorView extends ItemView {
 		this.rootEl = root;
 		this.syncSurfaceClasses();
 
+		const header = root.createDiv({ cls: "knomo-sidebar-header" });
+		renderKnomoSidebarBrand(header);
+
 		const elements = renderKnomoSidebarBody(root, {
 			timeBuoyEnabled,
 			createHiddenText: (container, id, text) => {
 				const fullId = `${this.a11yIdPrefix}-${id}`;
-				container.createSpan({ cls: "knomo-sr-only", text, attr: { id: fullId } });
+				container.createSpan({ cls: "knomo-visually-hidden", text, attr: { id: fullId } });
 				return fullId;
 			},
 		});
@@ -615,6 +620,13 @@ export class KnomoNavigatorView extends ItemView {
 					this.syncSelectionState();
 				}
 			}
+			return;
+		}
+
+		const actionEl = target.closest<HTMLElement>("[data-action]");
+		if (actionEl !== null && actionEl.getAttr("data-action") === "open-settings") {
+			this.collapseDrawerIfOverlay();
+			this.deps.onOpenSettings?.();
 		}
 	}
 

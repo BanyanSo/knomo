@@ -986,12 +986,16 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-view-host {
 }
 
 .knomo-plugin .knomo-trash-section {
+	display: flex;
+	flex-direction: column;
+	gap: 0;
 	margin-top: 28px;
 	padding-top: 12px;
 	border-top: var(--border-width) solid var(--knomo-soft-border);
 }
 
-.knomo-plugin .knomo-trash-nav-button {
+.knomo-plugin .knomo-trash-nav-button,
+.knomo-plugin .knomo-settings-nav-button {
 	color: var(--text-faint);
 }
 
@@ -3951,14 +3955,13 @@ body.is-mobile.has-native-chrome .knomo-mobile-create-fab.is-native-mobile.is-na
 }
 
 .knomo-plugin.knomo-navigator-view {
-	display: flex;
-	flex-direction: column;
+	display: block;
 	flex: 1 1 auto;
 	width: 100%;
 	min-width: 0;
 	min-height: 0;
 	height: 100%;
-	padding: 12px 12px max(24px, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
+	padding: 8px 12px max(24px, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
 	background-color: transparent;
 	overflow-x: hidden;
 	overflow-y: auto;
@@ -3980,13 +3983,12 @@ body.is-sidebar-web-view .knomo-plugin.knomo-navigator-view {
 		max(14px, var(--safe-area-inset-left, env(safe-area-inset-left, 0px)));
 }
 
-.knomo-plugin.knomo-navigator-view .knomo-tag-nav {
-	min-height: 44px;
-}
-
-.knomo-plugin.knomo-navigator-view .knomo-tag-toggle {
-	height: 44px;
-	min-height: 44px;
+.knomo-plugin.knomo-navigator-view.is-mobile-panel .knomo-tag-nav,
+body.is-sidebar-web-view .knomo-plugin.knomo-navigator-view .knomo-tag-nav,
+.knomo-plugin.knomo-navigator-view.is-mobile-panel .knomo-tag-toggle,
+body.is-sidebar-web-view .knomo-plugin.knomo-navigator-view .knomo-tag-toggle {
+	min-height: var(--knomo-touch-target);
+	height: auto;
 }
 
 /* 右侧宿主面板：Knomo 筛选（仅关键词搜索、当前筛选、时间范围、内容筛选四区） */

@@ -313,6 +313,7 @@ test("A3: 独立左栏无主视图运行，展开父标签不跳转，未就绪�
 		const trashListeners = new Set<() => void>();
 		const trashState = { status: "error" as "idle" | "loading" | "ready" | "error", count: null as number | null, error: "trash read failed" as string | null };
 		const executed: unknown[] = [];
+		let openSettingsCalls = 0;
 
 		const view = new KnomoNavigatorView(leaf as never, {
 			settingsService: {
@@ -342,9 +343,19 @@ test("A3: 独立左栏无主视图运行，展开父标签不跳转，未就绪�
 			executeNavigation: async (command) => { executed.push(command); },
 			onManualRefresh: async () => ({ scannedFiles: 0, created: 0, updated: 0, deleted: 0, skipped: 0, failed: 0, errors: [] }),
 			refreshTrashIfActive: async () => false,
+			onOpenSettings: () => { openSettingsCalls += 1; },
 		});
 
 		await view.onOpen();
+		// 恢复原侧栏品牌标题与副标题，并正确隐藏统计/范围无障碍文本
+		assert.equal(host.querySelector(".knomo-brand-title")?.textContent, "Knomo");
+		assert.ok((host.querySelector(".knomo-brand-subtitle")?.textContent?.length ?? 0) > 0);
+		assert.equal(host.querySelector(".knomo-sr-only"), null);
+		assert.equal(host.querySelectorAll(".knomo-visually-hidden").length, 2);
+		assert.deepEqual(
+			Array.from(host.querySelectorAll(".knomo-trash-section .knomo-nav-button"), (el) => el.getAttribute("data-nav") ?? el.getAttribute("data-action")),
+			["trash", "open-settings"],
+		);
 		// 未就绪阶段：显示占位“—”而非假零；Trash 失败显示“!”但入口仍存在
 		assert.deepEqual(
 			Array.from(host.querySelectorAll(".knomo-stat-value"), (el) => el.textContent),
@@ -395,6 +406,16 @@ test("A3: 独立左栏无主视图运行，展开父标签不跳转，未就绪�
 		await new Promise((resolve) => setTimeout(resolve, 0));
 		assert.deepEqual(executed, [{ type: "tag", tag: "Work/Alpha", tagKey: "work/alpha" }]);
 		assert.equal(drawer.collapsed, true);
+
+		// 点击设置入口：收起覆盖式抽屉并打开 Knomo 设置面板，不触发导航切换
+		drawer.collapsed = false;
+		const settingsBtn = host.querySelector<HTMLButtonElement>('[data-action="open-settings"]');
+		assert.ok(settingsBtn);
+		settingsBtn.click();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		assert.equal(openSettingsCalls, 1);
+		assert.equal(drawer.collapsed, true);
+		assert.equal(executed.length, 1);
 
 		// 抽屉收起（隐藏）时，catalog 刷新不主动全库读取；随后边缘滑出抽屉触发 ResizeObserver 自动唤醒刷新
 		const callsBeforeHiddenRefresh = indexCalls;

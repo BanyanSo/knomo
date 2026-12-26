@@ -105,7 +105,7 @@ test("原生手机基础布局与左栏在多尺寸、横竖屏与亮暗主题�
 			}
 		}
 
-		// 验证左栏 KnomoNavigatorView 在独立侧栏 WebView 中的滚动、44px 命中与废纸篓底部安全避让
+		// 验证左栏 KnomoNavigatorView 在独立侧栏 WebView 中的品牌区、无障碍隐藏文案、全部标签间隔、44px 命中与回收站/设置底部安全避让
 		await page.setViewportSize({ width: 320, height: 640 });
 		await page.setContent(`<style>
 			${css}
@@ -129,22 +129,32 @@ test("原生手机基础布局与左栏在多尺寸、横竖屏与亮暗主题�
 			<div class="workspace-leaf-content" data-type="knomo-navigator-view">
 				<div class="view-content knomo-navigator-host" style="flex:1;min-height:0">
 					<div class="knomo-plugin knomo-navigator-view is-sidebar-web-view is-mobile-panel" id="nav-root">
+						<div class="knomo-sidebar-header">
+							<div class="knomo-brand">
+								<div class="knomo-brand-title" id="brand-title">Knomo</div>
+								<div class="knomo-brand-subtitle" id="brand-subtitle">当下念想，潺潺光阴</div>
+							</div>
+						</div>
+						<span class="knomo-visually-hidden" id="stats-label">统计</span>
 						<div class="knomo-sidebar-stats">
 							<div class="knomo-stat"><div class="knomo-stat-value">42</div><div class="knomo-stat-label">笔记</div></div>
 							<div class="knomo-stat"><div class="knomo-stat-value">12</div><div class="knomo-stat-label">标签</div></div>
 							<div class="knomo-stat"><div class="knomo-stat-value">8</div><div class="knomo-stat-label">图片</div></div>
 						</div>
-						<nav class="knomo-nav">
+						<span class="knomo-visually-hidden" id="nav-label">范围</span>
+						<nav class="knomo-nav" id="nav-menu">
 							<button type="button" class="knomo-nav-button is-active" data-nav="all">全部笔记</button>
 							<button type="button" class="knomo-nav-button" data-nav="things">勾事记</button>
 						</nav>
 						<div class="knomo-tag-section">
-							<div class="knomo-tag-list">
+							<div class="knomo-section-label" id="all-tags-label">全部标签</div>
+							<div class="knomo-tag-list" id="all-tags-list">
 								${Array.from({ length: 18 }, (_, i) => `<div class="knomo-tag-node"><div class="knomo-tag-row"><button type="button" class="knomo-tag-nav" data-tag="tag-${i}">tag-${i}</button><button type="button" class="knomo-tag-toggle" data-tag-toggle="tag-${i}"><span>${i + 1}</span></button></div></div>`).join("")}
 							</div>
 						</div>
 						<div class="knomo-trash-section">
 							<button type="button" class="knomo-nav-button knomo-trash-nav-button" id="trash-btn" data-nav="trash">回收站</button>
+							<button type="button" class="knomo-nav-button knomo-settings-nav-button" id="settings-btn" data-action="open-settings">设置</button>
 						</div>
 					</div>
 				</div>
@@ -153,22 +163,104 @@ test("原生手机基础布局与左栏在多尺寸、横竖屏与亮暗主题�
 
 		const navMetrics = await page.evaluate(() => {
 			const root = document.getElementById("nav-root")!;
+			const brandTitleRect = document.getElementById("brand-title")!.getBoundingClientRect();
+			const brandSubtitleRect = document.getElementById("brand-subtitle")!.getBoundingClientRect();
+			const statsLabelRect = document.getElementById("stats-label")!.getBoundingClientRect();
+			const navLabelRect = document.getElementById("nav-label")!.getBoundingClientRect();
+			const navMenuRect = document.getElementById("nav-menu")!.getBoundingClientRect();
+			const allTagsLabelRect = document.getElementById("all-tags-label")!.getBoundingClientRect();
+			const allTagsListRect = document.getElementById("all-tags-list")!.getBoundingClientRect();
 			const tagBtn = root.querySelector<HTMLElement>(".knomo-tag-nav")!.getBoundingClientRect();
 			const toggleBtn = root.querySelector<HTMLElement>(".knomo-tag-toggle")!.getBoundingClientRect();
 			root.scrollTop = root.scrollHeight;
 			const trashRect = document.getElementById("trash-btn")!.getBoundingClientRect();
+			const settingsRect = document.getElementById("settings-btn")!.getBoundingClientRect();
 			return {
 				position: getComputedStyle(root).position,
 				scrollable: root.scrollHeight > root.clientHeight,
+				brandVisible: brandTitleRect.height > 10 && brandSubtitleRect.height > 10,
+				hiddenLabelsCollapsed: statsLabelRect.width <= 1 && statsLabelRect.height <= 1 && navLabelRect.width <= 1 && navLabelRect.height <= 1,
+				allTagsGapTop: Math.round(allTagsLabelRect.top - navMenuRect.bottom),
+				allTagsGapBottom: Math.round(allTagsListRect.top - allTagsLabelRect.bottom),
 				tagHeight: Math.round(tagBtn.height),
 				toggleHeight: Math.round(toggleBtn.height),
-				trashBottomGap: Math.round(window.innerHeight - trashRect.bottom),
+				settingsBelowTrash: settingsRect.top >= trashRect.bottom,
+				settingsHeight: Math.round(settingsRect.height),
+				settingsBottomGap: Math.round(window.innerHeight - settingsRect.bottom),
 			};
 		});
 		assert.notEqual(navMetrics.position, "fixed", "宿主左栏不得套用原内部抽屉 fixed 定位");
 		assert.equal(navMetrics.scrollable, true, "长标签树应可在左栏内滚动");
+		assert.equal(navMetrics.brandVisible, true, "左栏应显示 Knomo 品牌标题与副标题");
+		assert.equal(navMetrics.hiddenLabelsCollapsed, true, "统计与范围无障碍文本不得在左栏可见占位");
+		assert.equal(navMetrics.allTagsGapTop, 12, "全部标签与上方导航的间距应与原侧边栏一致（12px）");
+		assert.equal(navMetrics.allTagsGapBottom, 8, "全部标签与下方标签列表的间距应与原侧边栏一致（8px）");
 		assert.ok(navMetrics.tagHeight >= 44 && navMetrics.toggleHeight >= 44, "左栏标签与展开按钮命中高度须 ≥ 44px");
-		assert.ok(navMetrics.trashBottomGap >= 34 + 56, `废纸篓滚到底部后须避开底部切换器，实际=${navMetrics.trashBottomGap}`);
+		assert.equal(navMetrics.settingsBelowTrash, true, "设置入口应位于回收站下方");
+		assert.ok(navMetrics.settingsHeight >= 44, "设置入口命中高度须 ≥ 44px");
+		assert.ok(navMetrics.settingsBottomGap >= 34 + 56, `设置入口滚到底部后须避开底部切换器，实际=${navMetrics.settingsBottomGap}`);
+
+		// 验证桌面左侧宿主面板与原侧边栏在全部标签间距和标签行高上保持一致
+		await page.setViewportSize({ width: 320, height: 640 });
+		await page.setContent(`<style>
+			${css}
+			body {
+				margin: 0;
+				height: 100vh;
+				--background-primary: #fff;
+				--background-secondary: #f5f5f5;
+				--text-normal: #222;
+				--text-muted: #666;
+				--text-faint: #888;
+				--size-4-2: 8px;
+				--radius-s: 6px;
+				--border-width: 1px;
+			}
+			.compare { display: flex; gap: 16px; height: 100vh; }
+			.compare > div { width: 248px; height: 100vh; }
+		</style>
+		<body class="theme-light">
+			<div class="compare">
+				<div class="knomo-plugin is-layout-desktop-wide">
+					<aside class="knomo-sidebar" id="legacy-sidebar">
+						<nav class="knomo-nav"><button type="button" class="knomo-nav-button">全部笔记</button></nav>
+						<div class="knomo-tag-section">
+							<div class="knomo-section-label">全部标签</div>
+							<div class="knomo-tag-list"><div class="knomo-tag-node"><div class="knomo-tag-row"><button type="button" class="knomo-tag-nav">work</button><span class="knomo-tag-count">2</span></div></div></div>
+						</div>
+					</aside>
+				</div>
+				<div class="workspace-leaf-content" data-type="knomo-navigator-view">
+					<div class="view-content knomo-navigator-host" style="height:100%">
+						<div class="knomo-plugin knomo-navigator-view" id="desktop-nav">
+							<nav class="knomo-nav"><button type="button" class="knomo-nav-button">全部笔记</button></nav>
+							<div class="knomo-tag-section">
+								<div class="knomo-section-label">全部标签</div>
+								<div class="knomo-tag-list"><div class="knomo-tag-node"><div class="knomo-tag-row"><button type="button" class="knomo-tag-nav">work</button><span class="knomo-tag-count">2</span></div></div></div>
+							</div>
+						</div>
+					</div>
+				</div>
+			</div>
+		</body>`);
+		const desktopParity = await page.evaluate(() => {
+			const measure = (root: HTMLElement) => {
+				const nav = root.querySelector<HTMLElement>(".knomo-nav")!.getBoundingClientRect();
+				const label = root.querySelector<HTMLElement>(".knomo-section-label")!.getBoundingClientRect();
+				const list = root.querySelector<HTMLElement>(".knomo-tag-list")!.getBoundingClientRect();
+				const tag = root.querySelector<HTMLElement>(".knomo-tag-nav")!.getBoundingClientRect();
+				return {
+					topGap: Math.round(label.top - nav.bottom),
+					bottomGap: Math.round(list.top - label.bottom),
+					tagHeight: Math.round(tag.height),
+				};
+			};
+			return {
+				legacy: measure(document.getElementById("legacy-sidebar")!),
+				navigator: measure(document.getElementById("desktop-nav")!),
+			};
+		});
+		assert.deepEqual(desktopParity.navigator, desktopParity.legacy, "桌面宿主左栏的「全部标签」上下间距与标签行高应与原侧边栏一致");
 
 		// 验证原生手机下 Composer 键盘收起避让宿主底栏、键盘展开时不叠加多余底边距
 		await page.setViewportSize({ width: 393, height: 852 });

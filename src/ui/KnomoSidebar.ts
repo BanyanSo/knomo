@@ -51,6 +51,13 @@ export interface SidebarDragState {
 	startWidth: number;
 }
 
+export function renderKnomoSidebarBrand(container: HTMLElement): HTMLElement {
+	const brand = container.createDiv({ cls: "knomo-brand" });
+	brand.createDiv({ cls: "knomo-brand-title", text: "Knomo" });
+	brand.createDiv({ cls: "knomo-brand-subtitle", text: t("sidebar.subtitle") });
+	return brand;
+}
+
 export function renderKnomoSidebarBody(sidebar: HTMLElement, options: KnomoSidebarBodyOptions): KnomoSidebarBodyElements {
 	const statsLabelId = options.createHiddenText(sidebar, "stats-label", t("sidebar.stats"));
 	const statsEl = sidebar.createDiv({ cls: "knomo-sidebar-stats", attr: { "aria-labelledby": statsLabelId, tabindex: "-1" } });
@@ -73,6 +80,16 @@ export function renderKnomoSidebarBody(sidebar: HTMLElement, options: KnomoSideb
 	trashButton.addClass("knomo-trash-nav-button");
 	const trashCountEl = trashButton.createSpan({ cls: "knomo-trash-count" });
 
+	const settingsButton = trashSection.createEl("button", {
+		cls: "knomo-nav-button knomo-settings-nav-button",
+		attr: {
+			type: "button",
+			"data-action": "open-settings",
+		},
+	});
+	setIcon(settingsButton.createSpan({ cls: "knomo-button-icon" }), "settings");
+	settingsButton.createSpan({ cls: "knomo-button-label", text: t("nav.settings") });
+
 	return {
 		statsEl,
 		allTagsEl,
@@ -82,9 +99,7 @@ export function renderKnomoSidebarBody(sidebar: HTMLElement, options: KnomoSideb
 
 export function renderKnomoSidebar(sidebar: HTMLElement, options: KnomoSidebarOptions): KnomoSidebarElements {
 	const header = sidebar.createDiv({ cls: "knomo-sidebar-header" });
-	const brand = header.createDiv({ cls: "knomo-brand" });
-	brand.createDiv({ cls: "knomo-brand-title", text: "Knomo" });
-	brand.createDiv({ cls: "knomo-brand-subtitle", text: t("sidebar.subtitle") });
+	renderKnomoSidebarBrand(header);
 	const actions = header.createDiv({ cls: "knomo-sidebar-actions" });
 	options.createIconButton(actions, "refresh-cw", t("sidebar.refresh"), "knomo-sidebar-action", "refresh");
 	options.createIconButton(actions, "panel-left-close", t("sidebar.hide"), "knomo-sidebar-action knomo-desktop-only", "collapse-sidebar");

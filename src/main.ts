@@ -745,6 +745,7 @@ export default class KnomoPlugin extends Plugin {
 				executeNavigation: (command) => this.quickCommandController?.executeNavigatorCommand(command) ?? Promise.resolve(false),
 				onManualRefresh: () => this.runManualRefresh(),
 				refreshTrashIfActive: () => getTargetKnomoView()?.refreshTrashForNavigator() ?? Promise.resolve(false),
+				onOpenSettings: () => this.openCatalogDataSettings(),
 			}),
 		);
 		this.registerView(
@@ -1123,13 +1124,13 @@ export default class KnomoPlugin extends Plugin {
 
 	private openCatalogDataSettings(): void {
 		const setting = (this.app as typeof this.app & {
-			setting: {
-				open: () => void;
+			setting?: {
+				open?: () => void;
 				openTabById?: (id: string) => void;
 			};
 		}).setting;
-		setting.open();
-		setting.openTabById?.(this.manifest.id);
+		setting?.open?.();
+		setting?.openTabById?.(this.manifest.id);
 	}
 
 	private async initializeAfterLayoutWithCatalogSafely(cancellationSignal?: AbortSignal): Promise<void> {

@@ -166,6 +166,7 @@ export const en: Record<TranslationKey, string> = {
 	"nav.recordStats": "Record statistics",
 	"nav.timeBuoy": "Time buoy",
 	"nav.trash": "Trash",
+	"nav.settings": "Settings",
 	"filter.noTag": "Untagged",
 	"filter.withLink": "With links",
 	"filter.withImage": "With images",

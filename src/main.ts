@@ -51,6 +51,7 @@ import { ViewRefreshScheduler } from "./services/ViewRefreshScheduler";
 import { VaultTagIndex } from "./services/VaultTagIndex";
 import { KNOMO_LOGO_ICON, registerKnomoIcons } from "./icons";
 import { t } from "./i18n";
+import { isExternalFile, isVaultFile } from "./utils/vault";
 import { logContinuationFailure } from "./utils/continuationDiagnostics";
 import { KnomoSettingTab } from "./ui/KnomoSettingTab";
 import { MobileNavbarCompactController } from "./ui/MobileNavbarCompactController";
@@ -64,7 +65,7 @@ import {
 } from "./ui/KnomoSidePanelController";
 import { KnomoView } from "./ui/KnomoView";
 import { disposeLocalComposerDraftStores } from "./ui/LocalComposerDraftStore";
-import { createKnomoQuickCommands, KnomoQuickCommandController } from "./ui/KnomoQuickCommands";
+import { createKnomoAllCommands, KnomoQuickCommandController } from "./ui/KnomoQuickCommands";
 import { createKnomoProtocolHandler } from "./ui/KnomoProtocolHandler";
 import type { CatalogCoverage, CatalogRefreshResult } from "./types/catalog";
 import { formatDatePart } from "./utils/date";
@@ -441,7 +442,7 @@ export default class KnomoPlugin extends Plugin {
 				if (folder !== "" && !(this.app.vault.getAbstractFileByPath(folder) instanceof TFolder)) throw new Error("Daily directory unavailable: " + folder);
 				const revision = dailyNotesProvider.getRevision();
 				const file = this.app.vault.getAbstractFileByPath(path);
-				if (!(file instanceof TFile)) {
+				if (!isVaultFile(file)) {
 					if (file === null && (await this.app.vault.adapter.exists(path) || this.app.vault.getAbstractFileByPath(path) !== null
 						|| getDailyScope() !== scope || dailyNotesProvider.getRevision() !== revision)) {
 						throw new Error("Original Daily is not yet confirmed: " + path);
@@ -498,19 +499,19 @@ export default class KnomoPlugin extends Plugin {
 		const dailyAnchors = {
 			getFileIdentity: (path: string) => {
 				const file = this.app.vault.getAbstractFileByPath(path);
-				return file instanceof TFile ? file : null;
+				return isVaultFile(file) ? file : null;
 			},
 			readSource: async (path: string) => {
 				// 灯标只依赖 Daily 范围和可读设置，不等待 Monthly 配置核验。
 				if (lowPriorityWorkQueue.signal.aborted || this.settingsService.getLoadStatus() !== "ready") throw new BeaconSourceUnavailableError();
 				const date = parseDailyNoteDateFromPath(path, getEffectiveDailyConfig());
-				if (date === null || !(this.app.vault.getAbstractFileByPath(path) instanceof TFile)) throw new BeaconSourceUnlocatedError();
+				if (date === null || !isVaultFile(this.app.vault.getAbstractFileByPath(path))) throw new BeaconSourceUnlocatedError();
 				return this.catalogIndexCoordinator!.readPresentationSource(path, formatDatePart(date));
 			},
 			isSourceCurrent: async (source: DailyAnchorSource) => {
 				if (lowPriorityWorkQueue.signal.aborted || this.settingsService.getLoadStatus() !== "ready") return false;
 				const file = this.app.vault.getAbstractFileByPath(source.path);
-				if (!(file instanceof TFile)) return false;
+				if (!isVaultFile(file)) return false;
 				const revision = await sha256Bytes(new Uint8Array(await this.app.vault.readBinary(file)));
 				if (revision !== source.sourceRevision || lowPriorityWorkQueue.signal.aborted
 					|| this.settingsService.getLoadStatus() !== "ready"
@@ -802,31 +803,17 @@ export default class KnomoPlugin extends Plugin {
 			void this.activateView();
 		});
 
-		this.addCommand({
-			id: "open-view",
-			name: t("app.openKnomo"),
-			icon: KNOMO_LOGO_ICON,
-			callback: () => {
-				void this.activateView();
-			},
-		});
-		this.addCommand({
-			id: "open-navigator-sidebar",
-			name: t("command.openNavigatorSidebar"),
-			icon: "panel-left",
-			callback: () => {
+		for (const command of createKnomoAllCommands({
+			openView: () => { void this.activateView(); },
+			openNavigatorSidebar: () => {
 				void this.sidePanelController?.openPanel(KNOMO_NAVIGATOR_VIEW_TYPE, "left");
 			},
-		});
-		this.addCommand({
-			id: "open-quick-filter-sidebar",
-			name: t("command.openQuickFilterSidebar"),
-			icon: "panel-right",
-			callback: () => {
+			openQuickFilterSidebar: () => {
 				void this.sidePanelController?.openPanel(KNOMO_QUICK_FILTER_VIEW_TYPE, "right");
 			},
-		});
-		for (const command of createKnomoQuickCommands(async (id) => { await this.quickCommandController?.execute(id); })) {
+			executeQuickCommand: async (id) => { await this.quickCommandController?.execute(id); },
+			clearTrash: () => clearTrash(),
+		})) {
 			this.addCommand(command);
 		}
 		this.registerObsidianProtocolHandler("knomo", createKnomoProtocolHandler({
@@ -836,12 +823,6 @@ export default class KnomoPlugin extends Plugin {
 			quickCommands: this.quickCommandController,
 			onError: (error) => { new Notice(t("command.openFailed", { error: String(error) })); },
 		}));
-		this.addCommand({
-			id: "clear-trash",
-			name: t("trash.clear"),
-			icon: "trash-2",
-			callback: () => clearTrash(),
-		});
 
 		settingTab = new KnomoSettingTab(
 			this.app,
@@ -1019,7 +1000,7 @@ export default class KnomoPlugin extends Plugin {
 		const folderChanged = (folder: TFolder, oldPath?: string) => {
 			const paths: string[] = [];
 			Vault.recurseChildren(folder, child => {
-				if (!(child instanceof TFile) || !isSupportedImagePath(child.path)) return;
+				if (!isVaultFile(child) || !isSupportedImagePath(child.path)) return;
 				paths.push(child.path);
 				if (oldPath !== undefined && child.path.startsWith(`${folder.path}/`)) {
 					paths.push(oldPath + child.path.slice(folder.path.length));
@@ -1031,12 +1012,12 @@ export default class KnomoPlugin extends Plugin {
 			}
 		};
 		this.registerEvent(this.app.vault.on("create", (file) => {
-			if (file instanceof TFile && isSupportedImagePath(file.path)) {
+			if (isVaultFile(file) && isSupportedImagePath(file.path)) {
 				this.broadcastAttachmentChanges([file.path], true);
 			}
 		}));
 		this.registerEvent(this.app.vault.on("modify", (file) => {
-			if (file instanceof TFile && isSupportedImagePath(file.path)) {
+			if (isVaultFile(file) && isSupportedImagePath(file.path)) {
 				this.broadcastAttachmentChanges([file.path]);
 			}
 		}));
@@ -1045,7 +1026,7 @@ export default class KnomoPlugin extends Plugin {
 				folderChanged(file);
 				return;
 			}
-			if (file instanceof TFile && isSupportedImagePath(file.path)) {
+			if (isVaultFile(file) && isSupportedImagePath(file.path)) {
 				this.broadcastAttachmentChanges([file.path], true);
 			}
 		}));
@@ -1056,7 +1037,7 @@ export default class KnomoPlugin extends Plugin {
 			}
 			const paths = [
 				isSupportedImagePath(oldPath) ? oldPath : null,
-				file instanceof TFile && isSupportedImagePath(file.path) ? file.path : null,
+				isVaultFile(file) && isSupportedImagePath(file.path) ? file.path : null,
 			].filter((path): path is string => path !== null);
 			if (paths.length > 0) {
 				this.broadcastAttachmentChanges(paths, true);
@@ -1085,9 +1066,14 @@ export default class KnomoPlugin extends Plugin {
 			else pendingPaths?.add(path);
 			void scheduler.queue().catch((error: unknown) => logContinuationFailure("reference", "refresh", error));
 		};
-		this.registerEvent(this.app.metadataCache.on("changed", file => refresh(file?.path)));
+		this.registerEvent(this.app.metadataCache.on("changed", file => {
+			if (isExternalFile(file)) return;
+			refresh(file?.path);
+		}));
 		this.registerEvent(this.app.metadataCache.on("resolved", () => this.catalogReadService?.relations.retryPendingResolution()));
-		this.registerEvent(this.app.vault.on("create", file => refresh(file.path)));
+		this.registerEvent(this.app.vault.on("create", file => {
+			if (!isExternalFile(file)) refresh(file.path);
+		}));
 		// 结构变化可能改变旧目标或嵌入的解析关系，继续保留全量保守刷新。
 		this.registerEvent(this.app.vault.on("rename", () => refresh()));
 		this.registerEvent(this.app.vault.on("delete", () => refresh()));

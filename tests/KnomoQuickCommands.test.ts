@@ -4,12 +4,13 @@ import type { KnomoQuickCommand, QuickCommandView } from "../src/ui/KnomoQuickCo
 import { ensureObsidianStub } from "./helpers/obsidianStub";
 
 let createKnomoQuickCommands: typeof import("../src/ui/KnomoQuickCommands").createKnomoQuickCommands;
+let createKnomoAllCommands: typeof import("../src/ui/KnomoQuickCommands").createKnomoAllCommands;
 let KnomoQuickCommandController: typeof import("../src/ui/KnomoQuickCommands").KnomoQuickCommandController;
 let translate: typeof import("../src/i18n").translate;
 
 before(async () => {
 	await ensureObsidianStub();
-	({ createKnomoQuickCommands, KnomoQuickCommandController } = await import("../src/ui/KnomoQuickCommands"));
+	({ createKnomoQuickCommands, createKnomoAllCommands, KnomoQuickCommandController } = await import("../src/ui/KnomoQuickCommands"));
 	({ translate } = await import("../src/i18n"));
 });
 
@@ -76,6 +77,37 @@ test("九个独立全局命令使用稳定本地 ID、现有名称且无默认�
 	assert.deepEqual(["command.newMemo", "command.searchMemos", "nav.random", "nav.shuffleDay", "nav.timeBuoy", "nav.recordStats", "filter.anniversary", "favorite.title", "nav.things"].map(
 		(key) => translate("zh-CN", key as Parameters<typeof translate>[1]),
 	), ["新建 Memo", "搜索笔记", "随机重逢", "往日漫游", "时光浮标", "记录统计", "那年今日", "拾星集", "勾事记"]);
+});
+
+test("全部 13 个命令仅保留稳定 ID、名称与图标且无默认快捷键或非公开别名字段", async () => {
+	const invoked: string[] = [];
+	const commands = createKnomoAllCommands({
+		openView: () => { invoked.push("open-view"); },
+		openNavigatorSidebar: () => { invoked.push("open-navigator-sidebar"); },
+		openQuickFilterSidebar: () => { invoked.push("open-quick-filter-sidebar"); },
+		executeQuickCommand: async (id) => { invoked.push(id); },
+		clearTrash: () => { invoked.push("clear-trash"); },
+	});
+	assert.equal(commands.length, 13);
+	const expectedIds = [
+		"open-view", "open-navigator-sidebar", "open-quick-filter-sidebar",
+		"new-memo", "search-memos", "random-revisit", "shuffle-day", "time-buoy",
+		"record-stats", "on-this-day", "favorites", "things", "clear-trash",
+	];
+	assert.deepEqual(commands.map(command => command.id), expectedIds);
+	assert.deepEqual(commands.map(command => command.icon), [
+		"knomo-logo", "panel-left", "panel-right",
+		"knomo-new-memo", "knomo-search", "knomo-random-reunion", "calendar-days", "knomo-time-buoy",
+		"chart-column-increasing", "history", "star", "list-todo", "trash-2",
+	]);
+	for (const command of commands) {
+		assert.equal(command.hotkeys, undefined);
+		assert.equal(command.editorCallback, undefined);
+		assert.equal(command.checkCallback, undefined);
+		assert.equal("aliases" in command, false);
+		await command.callback?.();
+	}
+	assert.deepEqual(invoked, expectedIds);
 });
 
 test("每个命令均可从空工作区打开，后续复用同一视图", async () => {

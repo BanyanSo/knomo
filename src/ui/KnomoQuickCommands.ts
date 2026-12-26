@@ -1,4 +1,10 @@
-import { KNOMO_NEW_MEMO_ICON, KNOMO_RANDOM_REUNION_ICON, KNOMO_SEARCH_ICON, KNOMO_TIME_BUOY_ICON } from "../icons";
+import {
+	KNOMO_LOGO_ICON,
+	KNOMO_NEW_MEMO_ICON,
+	KNOMO_RANDOM_REUNION_ICON,
+	KNOMO_SEARCH_ICON,
+	KNOMO_TIME_BUOY_ICON,
+} from "../icons";
 import { t, type TranslationKey } from "../i18n";
 import type { Command } from "obsidian";
 import type { KnomoNavigatorCommand } from "./KnomoNavigatorView";
@@ -23,7 +29,50 @@ export function isKnomoQuickCommand(value: unknown): value is KnomoQuickCommand 
 }
 
 export function createKnomoQuickCommands(execute: (command: KnomoQuickCommand) => Promise<void>): Command[] {
-	return QUICK_COMMANDS.map(([id, key, icon]) => ({ id, name: t(key), icon, callback: () => execute(id) }));
+	return QUICK_COMMANDS.map(([id, key, icon]) => ({
+		id,
+		name: t(key),
+		icon,
+		callback: () => execute(id),
+	}));
+}
+
+export interface KnomoAllCommandHandlers {
+	openView(): void;
+	openNavigatorSidebar(): void;
+	openQuickFilterSidebar(): void;
+	executeQuickCommand(command: KnomoQuickCommand): Promise<void>;
+	clearTrash(): void;
+}
+
+export function createKnomoAllCommands(handlers: KnomoAllCommandHandlers): Command[] {
+	return [
+		{
+			id: "open-view",
+			name: t("app.openKnomo"),
+			icon: KNOMO_LOGO_ICON,
+			callback: () => handlers.openView(),
+		},
+		{
+			id: "open-navigator-sidebar",
+			name: t("command.openNavigatorSidebar"),
+			icon: "panel-left",
+			callback: () => handlers.openNavigatorSidebar(),
+		},
+		{
+			id: "open-quick-filter-sidebar",
+			name: t("command.openQuickFilterSidebar"),
+			icon: "panel-right",
+			callback: () => handlers.openQuickFilterSidebar(),
+		},
+		...createKnomoQuickCommands(handlers.executeQuickCommand),
+		{
+			id: "clear-trash",
+			name: t("trash.clear"),
+			icon: "trash-2",
+			callback: () => handlers.clearTrash(),
+		},
+	];
 }
 
 export interface QuickCommandView {

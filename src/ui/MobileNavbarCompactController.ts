@@ -431,7 +431,11 @@ export class MobileNavbarCompactController {
 	private cleanupLegacyNavbarState(): void {
 		this.removeSidebarButton();
 		const body = this.doc.body;
-		if (!body.hasClass(BODY_ACTIVE_CLASS) && !body.hasClass(BODY_FLOATING_CLASS) && !body.hasClass(BODY_FIXED_CLASS)) {
+		if (!body) return;
+		const hasClass = (cls: string) => typeof body.hasClass === "function"
+			? body.hasClass(cls)
+			: body.classList ? body.classList.contains(cls) : true;
+		if (!hasClass(BODY_ACTIVE_CLASS) && !hasClass(BODY_FLOATING_CLASS) && !hasClass(BODY_FIXED_CLASS)) {
 			return;
 		}
 		body.removeClass(BODY_ACTIVE_CLASS);
@@ -801,10 +805,13 @@ export class MobileNavbarCompactController {
 		this.createButtonEl?.remove();
 		this.createButtonEl = null;
 		this.createButtonIcon = null;
-		for (const element of this.view.containerEl.findAll(`.${CREATE_BUTTON_CLASS}`)) {
+		const existing = typeof this.view.containerEl?.findAll === "function"
+			? this.view.containerEl.findAll(`.${CREATE_BUTTON_CLASS}`)
+			: Array.from(this.view.containerEl?.querySelectorAll?.(`.${CREATE_BUTTON_CLASS}`) ?? []);
+		for (const element of existing) {
 			element.remove();
 		}
-		this.view.containerEl.setCssProps({ [CREATE_BUTTON_OCCLUSION_VAR]: "0px" });
+		this.view.containerEl?.setCssProps?.({ [CREATE_BUTTON_OCCLUSION_VAR]: "0px" });
 	}
 
 	private isFloatingNavbar(navbarEl: HTMLElement): boolean {

@@ -3594,6 +3594,28 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 	object-position: center;
 }
 
+.theme-dark .knomo-plugin .knomo-card-image-item.is-inverted img,
+.theme-dark .knomo-plugin .knomo-card-image-button img.is-inverted,
+.theme-dark .knomo-image-preview-modal .knomo-image-preview-img.is-inverted {
+	filter: invert(1) hue-rotate(180deg);
+}
+
+.knomo-css-length-probe {
+	position: fixed;
+	top: 0;
+	left: 0;
+	visibility: hidden;
+	pointer-events: none;
+	height: 0;
+	padding-top: var(--knomo-css-length-probe, 0px);
+}
+.knomo-css-length-probe[data-knomo-probe-prop="--native-header-inset"] { padding-top: var(--native-header-inset, 0px); }
+.knomo-css-length-probe[data-knomo-probe-prop="--safe-area-inset-top"] { padding-top: var(--safe-area-inset-top, 0px); }
+.knomo-css-length-probe[data-knomo-probe-prop="--safe-area-inset-bottom"] { padding-top: var(--safe-area-inset-bottom, 0px); }
+.knomo-css-length-probe[data-knomo-probe-prop="--safe-area-inset-left"] { padding-top: var(--safe-area-inset-left, 0px); }
+.knomo-css-length-probe[data-knomo-probe-prop="--safe-area-inset-right"] { padding-top: var(--safe-area-inset-right, 0px); }
+.knomo-css-length-probe[data-knomo-probe-prop="--mobile-toolbar-height"] { padding-top: var(--mobile-toolbar-height, 0px); }
+
 .knomo-plugin .knomo-card-image-placeholder {
 	display: flex;
 	align-items: center;

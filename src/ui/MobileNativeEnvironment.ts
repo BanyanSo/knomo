@@ -79,7 +79,9 @@ export function resolveCssLengthProperty(doc: Document | null | undefined, prope
 	if (!raw || PLAIN_PIXEL_LENGTH.test(raw) || typeof doc.createElement !== "function") return 0;
 	// 自定义属性为 calc()/env()/var() 表达式时，借助计算后的 paddingTop 获取真实像素值。
 	const probe = doc.createElement("div");
-	probe.style.cssText = `position:fixed;top:0;left:0;visibility:hidden;pointer-events:none;height:0;padding-top:var(${property}, 0px);`;
+	probe.className = "knomo-css-length-probe";
+	probe.setAttribute("data-knomo-probe-prop", property);
+	probe.setCssProps?.({ "--knomo-css-length-probe": `var(${property}, 0px)` });
 	doc.body.appendChild(probe);
 	try {
 		const computed = win.getComputedStyle(probe).paddingTop.trim();

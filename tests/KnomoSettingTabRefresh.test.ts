@@ -386,3 +386,68 @@ test("a close batch cannot overwrite a newer setting after reopening during a de
 		assert.equal(dom.window.document.activeElement, input);
 	} finally { releaseDaily?.(); dom.window.close(); }
 });
+
+test("设置页使用 Knomo 品牌图标，重复进入旧版与新版入口不产生重复控件或多余写入且保留待提交草稿", async () => {
+	await ensureObsidianStub();
+	const { KnomoSettingTab } = await import("../src/ui/KnomoSettingTab");
+	const { KNOMO_LOGO_ICON } = await import("../src/icons");
+	const dom = setupDom();
+	try {
+		const container = dom.window.document.getElementById("settings")!;
+		let saveCalls = 0;
+		const tab = new KnomoSettingTab(
+			{} as never,
+			{ manifest: { version: "1.17.1" } } as never,
+			{
+				getSettings: () => ({ dailyHeading: "## Memos" }),
+				getLoadStatus: () => "ready",
+				validateDailyHeading: () => true,
+				updateSettings: async () => { saveCalls += 1; },
+			} as never,
+			{} as never,
+			{} as never,
+			{} as never,
+			{ getProjectionState: () => "ready" } as never,
+			{ getStatus: () => "ready", getLastError: () => null, reloadConfiguration: async () => undefined, refreshLocalConfig: async () => undefined },
+			null,
+			async () => undefined,
+		);
+		assert.equal(tab.icon, KNOMO_LOGO_ICON);
+
+		const internal = tab as unknown as {
+			pendingSettingDrafts: Map<string, string>;
+			renderRecordSettings(el: HTMLElement): void;
+			renderArchiveSettings(el: HTMLElement): void;
+			renderAboutSettings(el: HTMLElement): void;
+			getAttentionKinds(): unknown[];
+		};
+		internal.renderRecordSettings = (el: HTMLElement) => {
+			const draft = internal.pendingSettingDrafts.get("dailyHeading") ?? "## Memos";
+			el.innerHTML = `<input data-knomo-setting-input="dailyHeading" value="${draft}">`;
+		};
+		internal.renderArchiveSettings = (el: HTMLElement) => { el.textContent = "archive"; };
+		internal.renderAboutSettings = (el: HTMLElement) => { el.textContent = "about"; };
+		internal.getAttentionKinds = () => [];
+		Object.assign(tab, { containerEl: container });
+
+		// 模拟旧版 display() 重复进入，再模拟新版 getSettingDefinitions().render 重复进入
+		internal.pendingSettingDrafts.set("dailyHeading", "## Pending");
+		tab.display();
+		tab.display();
+		assert.equal(container.querySelectorAll(".knomo-settings-page").length, 1);
+		assert.equal(container.querySelectorAll('[role="tab"]').length, 3);
+		assert.equal(container.querySelector<HTMLInputElement>("input")?.value, "## Pending");
+		assert.equal(saveCalls, 0);
+
+		const hostRow = dom.window.document.createElement("div");
+		const definition = tab.getSettingDefinitions()[0] as unknown as {
+			render(setting: { settingEl: HTMLElement }, group?: { listEl: HTMLElement }): void;
+		};
+		definition.render({ settingEl: hostRow }, { listEl: dom.window.document.createElement("div") });
+		definition.render({ settingEl: hostRow }, { listEl: dom.window.document.createElement("div") });
+		assert.equal(hostRow.querySelectorAll(".knomo-settings-page").length, 1);
+		assert.equal(hostRow.querySelectorAll('[role="tab"]').length, 3);
+		assert.equal(hostRow.querySelector<HTMLInputElement>("input")?.value, "## Pending");
+		assert.equal(saveCalls, 0);
+	} finally { dom.window.close(); }
+});

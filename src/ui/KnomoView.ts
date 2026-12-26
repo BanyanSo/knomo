@@ -17,6 +17,7 @@ import { registerMobileFirstTapRecovery, registerMobileMenuTriggerTap } from "./
 import { canFocusSurface, isKeyboardActivation, releaseNavigationFocus } from "./NavigationFocus";
 import { LocalComposerDraftStore, type LocalComposerDraft } from "./LocalComposerDraftStore";
 import { sha256Bytes } from "../utils/sha256";
+import { isVaultFile } from "../utils/vault";
 import { StaleDailyWriteError } from "../services/DailyMemoWriteGateway";
 import { DailySourceUnavailableError, MarkdownMutationStaleError, type MarkdownMutationService } from "../services/MarkdownMutationService";
 import { createDailyMemoBodyProof, observationHandleKey, type DailyMemoPresentationChange, type ConfirmedDailyMemoPresentation } from "../services/DailyMemoPresentationChange";
@@ -40,7 +41,7 @@ import { updateComposerToolbar } from "./KnomoComposer";
 import { runComposerCommand, type ComposerCommand } from "../utils/composerCommands";
 import { applyComposerEdit, type ComposerInput } from "./ComposerEditor";
 import type { TrashSnapshotStore } from "../services/TrashSnapshotStore";
-import { Component, ItemView, Keymap, Notice, Platform, Scope, setIcon, TFile } from "obsidian";
+import { Component, ItemView, Keymap, Menu, Notice, Platform, Scope, setIcon, TFile } from "obsidian";
 import type { HoverPopover, TAbstractFile, WorkspaceLeaf } from "obsidian";
 
 import { KNOMO_VIEW_DISPLAY_TEXT, KNOMO_VIEW_TYPE } from "../constants";
@@ -174,7 +175,7 @@ import { KnomoTagSuggest } from "./KnomoTagSuggest";
 import { KnomoWikiLinkSuggest } from "./KnomoWikiLinkSuggest";
 import type { MarkdownRenderPriority } from "./MarkdownRenderQueue";
 import { MemoMarkdownRenderer } from "./MemoMarkdownRenderer";
-import { getMarkdownInternalLinkInfo } from "./MarkdownInternalLink";
+import { getMarkdownInternalLinkInfo, handleMarkdownInternalLinkContextMenu } from "./MarkdownInternalLink";
 import { formatMemoDisplayTime, formatOptionalMemoTime } from "./MemoDisplayFormatters";
 import { parseMemoCardPreviewLite, resolveMemoPreviewImages } from "./MemoCardPreview";
 import type { MemoCardPreview, MemoPreviewImage } from "./MemoCardPreview";
@@ -998,7 +999,7 @@ export class KnomoView extends ItemView {
 			loadRandomReunionMemos: (count, request) => this.catalogReadService.getRandomReunionItems(count, request),
 			openRandomReunionMemo: async (memo) => {
 				const file = this.app.vault.getAbstractFileByPath(memo.dailyRef.path);
-				if (!(file instanceof TFile)) throw new Error(t("error.dailyNoteMissing"));
+				if (!isVaultFile(file)) throw new Error(t("error.dailyNoteMissing"));
 				await openMemoDailyNoteInNewTab(this.app.workspace, file, memo.dailyRef.lineNumberHint);
 			},
 			markRandomReunionReviewed: async (memoId) => {
@@ -2156,7 +2157,7 @@ export class KnomoView extends ItemView {
 			}
 			const getFile = (path: string) => {
 				const file = this.app.vault.getAbstractFileByPath(path);
-				return file instanceof TFile ? file : null;
+				return isVaultFile(file) ? file : null;
 			};
 			const generation = this.dailyFileValidationGeneration;
 			void this.dailyReadingBodies.capture(memos, getFile, file => this.app.vault.read(file),
@@ -3347,6 +3348,9 @@ export class KnomoView extends ItemView {
 		});
 		this.getRenderScope().registerDomEvent(this.cardFlowEl, "click", (event) => {
 			void this.handleMarkdownInternalLinkClick(event);
+		});
+		this.getRenderScope().registerDomEvent(this.cardFlowEl, "contextmenu", (event) => {
+			this.handleMarkdownInternalLinkContextMenu(event);
 		});
 		this.getRenderScope().registerDomEvent(this.cardFlowEl, "click", (event) => {
 			this.handleTaskCheckboxClick(event);
@@ -4971,8 +4975,8 @@ export class KnomoView extends ItemView {
 		root.toggleClass("is-layout-mobile", this.currentLayout === "mobile");
 		root.toggleClass("is-native-mobile", this.currentLayout === "mobile" && nativeEnv.nativeChrome);
 		root.toggleClass("is-native-bar", this.currentLayout === "mobile" && nativeEnv.nativeBar);
-		this.mobileComposerController.getLayerEl()?.toggleClass("is-native-mobile", this.currentLayout === "mobile" && nativeEnv.nativeChrome);
-		this.mobileComposerController.getLayerEl()?.toggleClass("is-native-bar", this.currentLayout === "mobile" && nativeEnv.nativeBar);
+		this.mobileComposerController?.getLayerEl?.()?.toggleClass("is-native-mobile", this.currentLayout === "mobile" && nativeEnv.nativeChrome);
+		this.mobileComposerController?.getLayerEl?.()?.toggleClass("is-native-bar", this.currentLayout === "mobile" && nativeEnv.nativeBar);
 		root.toggleClass("is-sidebar-collapsed", sidebarState.collapsed);
 		root.toggleClass("is-drawer-open", this.mobileDrawerOpen);
 		root.toggleClass("is-desktop-search-open", this.desktopSearchOpen);
@@ -7148,6 +7152,7 @@ export class KnomoView extends ItemView {
 					page.dataset.bound = "true";
 					page.addEventListener("mouseover", event => this.handleMarkdownInternalLinkHover(event));
 					page.addEventListener("click", event => { void this.handleMarkdownInternalLinkClick(event); this.handleTaskCheckboxClick(event); });
+					page.addEventListener("contextmenu", event => this.handleMarkdownInternalLinkContextMenu(event));
 					page.addEventListener("change", event => this.handleTaskCheckboxChange(event));
 					page.addEventListener("scroll", () => this.memoMarkdownRenderer.prioritizeVisible("relations", page), { passive: true });
 				}
@@ -7863,7 +7868,7 @@ export class KnomoView extends ItemView {
 	private async handleRootKeydown(event: KeyboardEvent): Promise<void> {
 		// IME 首尾按键可能缺少 isComposing，保留 229 以免误触页面操作。
 		if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-		if (event.key === "Escape" && this.containerEl.doc.querySelector(".modal-container")) {
+		if (event.key === "Escape" && this.containerEl?.doc?.querySelector?.(".modal-container")) {
 			return;
 		}
 		if (event.key === "Escape" && this.currentLayout === "mobile" && this.mobileMenuController?.kind) {
@@ -8098,7 +8103,7 @@ export class KnomoView extends ItemView {
 					this.closeMobileSearchPage();
 				}
 				this.syncCardMenuState();
-				if (!(file instanceof TFile)) {
+				if (!isVaultFile(file)) {
 					new Notice(t("error.dailyNoteMissing"));
 					return;
 				}
@@ -8206,7 +8211,7 @@ export class KnomoView extends ItemView {
 		const imageLinks = this.composerImages?.editor.view.state.field(composerImageLinks) ?? [];
 		const validateImageSource = imageLinks.length ? (path: string) => {
 			for (const link of imageLinks) {
-				if (!(this.app.vault.getAbstractFileByPath(link.path) instanceof TFile)) throw new Error(t("composer.imageLinkChanged", { path: link.path }));
+				if (!isVaultFile(this.app.vault.getAbstractFileByPath(link.path))) throw new Error(t("composer.imageLinkChanged", { path: link.path }));
 				validateComposerImages(this.app, [link], link.sourcePath);
 			}
 			validateComposerImages(this.app, imageLinks, path);
@@ -11111,6 +11116,35 @@ export class KnomoView extends ItemView {
 		await this.app.workspace.openLinkText(linkInfo.linktext, linkInfo.sourcePath, Keymap.isModEvent(event));
 	}
 
+	private handleMarkdownInternalLinkContextMenu(event: MouseEvent): void {
+		handleMarkdownInternalLinkContextMenu(event, {
+			isDesktop: !Platform.isMobile,
+			createMenu: () => new Menu(),
+			handleLinkContextMenu: typeof this.app.workspace.handleLinkContextMenu === "function"
+				? (menu, linktext, sourcePath, leaf) => this.app.workspace.handleLinkContextMenu(menu, linktext, sourcePath, leaf)
+				: undefined,
+			beforeShowMenu: () => this.closeOpenPopupsForContextMenu(),
+			leaf: this.leaf,
+		});
+	}
+
+	private closeOpenPopupsForContextMenu(): void {
+		if (this.timeBuoyPickerState !== null && !this.timeBuoyPickerState.mobile) {
+			this.closeTimeBuoyPicker(false);
+		}
+		const closed = this.popupState.closeOpenPopups();
+		if (closed.closedMemoId !== null) {
+			this.desktopFavoriteSelection = undefined;
+			this.mobileMenuController?.close("card");
+			this.syncCardMenuState();
+			this.blurCardMenuButton(closed.closedMemoId);
+		}
+		if (closed.closedScopeMenu) {
+			this.mobileMenuController?.close("scope");
+			this.syncRootState();
+		}
+	}
+
 	private createComposerImageController(input: ComposerInput): ComposerImageController {
 		return new ComposerImageController(input.composer, {
 			attachments: this.attachmentService,
@@ -11130,7 +11164,7 @@ export class KnomoView extends ItemView {
 
 	private getImageSourcePath(): string | null {
 		if (!this.getDailyNotesStatus().enabled) return null;
-		if (this.editingMemo && !(this.app.vault.getAbstractFileByPath(this.editingMemo.dailyRef.path) instanceof TFile)) return null;
+		if (this.editingMemo && !isVaultFile(this.app.vault.getAbstractFileByPath(this.editingMemo.dailyRef.path))) return null;
 		return this.editingMemo?.dailyRef.path ?? this.getTodayDailyNotePath();
 	}
 

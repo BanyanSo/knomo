@@ -1,6 +1,6 @@
-import { TFile } from "obsidian";
+import type { App, TFile } from "obsidian";
 import { t } from "../i18n";
-import type { App } from "obsidian";
+import { isVaultFile } from "../utils/vault";
 import type { MemoObservation, ObservationHandle } from "../types/catalog";
 import type { TrashSnapshot, TrashWriteResult } from "../types/trash";
 import { DailyMemoWriteGateway, StaleDailyWriteError, type PreparedDailyWrite } from "./DailyMemoWriteGateway";
@@ -59,7 +59,7 @@ export class IndependentTrashService {
 		return this.serial(async (store) => {
 			assertVaultPath(original.sourcePath);
 			const file = this.app.vault.getAbstractFileByPath(original.sourcePath);
-			if (!(file instanceof TFile)) throw new Error("Daily file unavailable.");
+			if (!isVaultFile(file)) throw new Error("Daily file unavailable.");
 			const logicalDate = this.options.getLogicalDateForPath(file.path);
 			const prepared = await this.gateway.prepare({ file, logicalDate, expectedRevision: original.sourceRevision, requireDiskMatch: true,
 				validateTarget: (path, date) => this.assertDailyTarget(path, date),
@@ -105,7 +105,7 @@ export class IndependentTrashService {
 			if (original !== null && original.path !== snapshot.sourcePath) throw new Error("Restore cannot follow a historical file move.");
 			const file = original ?? await this.options.getDailyFileForDate(snapshot.logicalDate);
 			assertVaultPath(file.path);
-			if (!(file instanceof TFile) || !file.path.endsWith(".md")) throw new Error("Restore Daily target unavailable.");
+			if (!isVaultFile(file) || !file.path.endsWith(".md")) throw new Error("Restore Daily target unavailable.");
 			const prepared = await this.gateway.prepare({ file, logicalDate: snapshot.logicalDate, expectedRevision: null, requireDiskMatch: true,
 				validateTarget: (path, date) => this.assertDailyTarget(path, date),
 				update: (content, parsed) => {

@@ -215,6 +215,7 @@ test("原生手机基础布局与左栏在多尺寸、横竖屏与亮暗主题�
 			globalName: "NativeEnvFixture",
 		});
 		await page.setContent(`<style>
+			${css}
 			body {
 				--safe-area-inset-top: 44px;
 				--native-header-inset: calc(var(--safe-area-inset-top) + 48px);

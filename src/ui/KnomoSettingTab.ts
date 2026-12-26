@@ -10,6 +10,7 @@ import {
 	DEFAULT_MONTHLY_MEMO_FOLDER,
 	KNOMO_VIEW_TYPE,
 } from "../constants";
+import { KNOMO_LOGO_ICON } from "../icons";
 import { getKnomoLocale, t } from "../i18n";
 import type { TranslationKey } from "../i18n";
 import wechatQr from "../assets/Banyan-WeChat-Reward.png";
@@ -106,6 +107,7 @@ export class KnomoSettingTab extends PluginSettingTab {
 		private readonly retryRuntimeState: () => Promise<void>,
 	) {
 		super(app, plugin);
+		this.icon = KNOMO_LOGO_ICON;
 		this.pluginVersion = plugin.manifest.version;
 	}
 

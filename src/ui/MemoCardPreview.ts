@@ -21,6 +21,7 @@ export interface MemoPreviewImageRef {
 	isRemote: boolean;
 	url?: string;
 	unresolved?: boolean;
+	invert?: boolean;
 	start: number;
 	end: number;
 }
@@ -35,6 +36,7 @@ export interface MemoPreviewImage {
 	resourcePath?: string;
 	mtime?: number;
 	unresolved?: boolean;
+	invert?: boolean;
 	start?: number;
 	end?: number;
 }
@@ -76,6 +78,7 @@ export function resolveMemoPreviewImages(
 }
 
 function parsePreviewImageRef(syntax: ParsedMarkdownImage): MemoPreviewImageRef | null {
+	const invertPatch = syntax.invert ? { invert: true } : {};
 	const scheme = getUrlScheme(syntax.path);
 	if (scheme !== null) {
 		if (syntax.syntax === "markdown_image" && (scheme === "http" || scheme === "https") && isSupportedImagePath(syntax.path)) {
@@ -85,6 +88,7 @@ function parsePreviewImageRef(syntax: ParsedMarkdownImage): MemoPreviewImageRef 
 				alt: syntax.altText,
 				url: syntax.path,
 				isRemote: true,
+				...invertPatch,
 				start: syntax.start,
 				end: syntax.end,
 			};
@@ -112,6 +116,7 @@ function parsePreviewImageRef(syntax: ParsedMarkdownImage): MemoPreviewImageRef 
 		path: localPath,
 		alt: syntax.altText,
 		isRemote: false,
+		...invertPatch,
 		start: syntax.start,
 		end: syntax.end,
 	};

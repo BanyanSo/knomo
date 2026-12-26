@@ -1,5 +1,6 @@
 import { MarkdownView, normalizePath, TFile } from "obsidian";
 import type { App, Editor } from "obsidian";
+import { isVaultFile } from "../utils/vault";
 
 import type { DiaryMemoParseResult, DiaryMemoParseRuntime } from "./DiaryMemoParser";
 import { hasKnomoMonthlyArchiveMarker } from "./MonthlyProjection";
@@ -168,7 +169,7 @@ export class DailyMemoWriteGateway {
 
 	private getActiveEditor(file: TFile): Editor | null {
 		const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-		if (view === null || !(view.file instanceof TFile)
+		if (view === null || !isVaultFile(view.file)
 			|| view.file !== file) {
 			return null;
 		}

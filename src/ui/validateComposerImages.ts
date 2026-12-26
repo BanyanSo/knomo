@@ -1,5 +1,6 @@
 import type { App } from "obsidian";
 import { parseMarkdownReferences } from "../utils/markdownReferences";
+import { isExternalFile } from "../utils/vault";
 import type { ComposerImageLink } from "./ComposerImageState";
 import { t } from "../i18n";
 
@@ -11,6 +12,6 @@ export function validateComposerImages(app: App, links: readonly ComposerImageLi
 			try { target = decodeURIComponent(target); } catch { target = ""; }
 		}
 		const resolved = reference?.valid && target ? app.metadataCache.getFirstLinkpathDest(target, sourcePath) : null;
-		if (!resolved || resolved.path !== link.path) throw new Error(t("composer.imageLinkChanged", { path: link.path }));
+		if (!resolved || isExternalFile(resolved) || resolved.path !== link.path) throw new Error(t("composer.imageLinkChanged", { path: link.path }));
 	}
 }

@@ -1,3 +1,5 @@
+import { isExternalFile } from "../utils/vault";
+
 interface ComposerSourceFile {
 	path: string;
 	extension: string;
@@ -12,7 +14,7 @@ export function getPreferredComposerSourcePath(options: ComposerSourcePathOption
 	if (options.todayDailyNotePath !== null) {
 		return options.todayDailyNotePath;
 	}
-	if (options.activeFile !== null && options.activeFile.extension === "md") {
+	if (options.activeFile !== null && !isExternalFile(options.activeFile) && options.activeFile.extension === "md") {
 		return options.activeFile.path;
 	}
 	return null;

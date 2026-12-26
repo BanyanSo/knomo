@@ -2338,7 +2338,7 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 	width: 100%;
 	/* 七列至少需要 308px，窄屏只缩小内边距，不让日期热区相互重叠。 */
 	padding-inline: min(10px, max(0px, calc((100% - 310px) / 2)));
-	padding-bottom: var(--size-4-8);
+	padding-bottom: max(var(--size-4-8), calc(var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)) + var(--size-4-4)));
 	max-height: min(70dvh, 560px);
 	overflow-y: auto;
 	border-radius: var(--radius-xl) var(--radius-xl) 0 0;
@@ -2594,6 +2594,26 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 	--knomo-content-bottom-occlusion: var(
 		--knomo-mobile-create-fab-occlusion,
 		calc(var(--mobile-navbar-action-size, 44px) + var(--knomo-mobile-create-fab-size) + var(--size-4-2))
+	);
+}
+
+.knomo-plugin.is-layout-mobile.is-native-mobile {
+	--knomo-content-end-space: max(
+		var(--knomo-content-end-base),
+		calc(var(--knomo-content-bottom-occlusion) + var(--knomo-content-end-clearance)),
+		calc(
+			var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)) +
+			max(var(--mobile-toolbar-height, 0px), 56px) +
+			var(--knomo-content-end-clearance)
+		)
+	);
+}
+
+.knomo-plugin.is-layout-mobile.is-native-mobile.is-native-bar {
+	--knomo-content-end-space: max(
+		var(--knomo-content-end-base),
+		calc(var(--knomo-content-bottom-occlusion) + var(--knomo-content-end-clearance)),
+		calc(var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)) + var(--knomo-content-end-clearance))
 	);
 }
 
@@ -3755,6 +3775,93 @@ body .knomo-mobile-create-fab.is-hidden {
 	pointer-events: none;
 }
 
+/* 原生手机界面 52px 新建悬浮按钮：避开宿主底栏与 + 按钮，不覆盖宿主变量 */
+body.is-mobile.has-native-chrome .knomo-mobile-create-fab.is-native-mobile {
+	--knomo-mobile-create-fab-size: 52px;
+	right: max(16px, var(--safe-area-inset-right, env(safe-area-inset-right, 0px)));
+	bottom: calc(
+		max(var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)), 12px) +
+		max(var(--mobile-toolbar-height, 0px), 60px) +
+		14px
+	);
+	width: 52px;
+	min-width: 52px;
+	height: 52px;
+	min-height: 52px;
+}
+
+body.is-mobile.has-native-chrome .knomo-mobile-create-fab.is-native-mobile svg {
+	width: 22px;
+	min-width: 22px;
+	height: 22px;
+	min-height: 22px;
+	stroke-width: 2.1;
+}
+
+body.is-mobile.has-native-chrome .knomo-mobile-create-fab.is-native-mobile.is-native-bar {
+	right: max(20px, var(--safe-area-inset-right, env(safe-area-inset-right, 0px)));
+	bottom: max(20px, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
+}
+
+/* 左侧宿主面板：Knomo 导航（由宿主负责抽屉宽度、开合、滑动、遮罩和切换器） */
+.workspace-leaf-content[data-type="knomo-navigator-view"] .view-content.knomo-navigator-host {
+	display: flex;
+	flex-direction: column;
+	padding: 0;
+	overflow: hidden;
+	background-color: var(--background-secondary);
+}
+
+.workspace-leaf-content[data-type="knomo-navigator-view"] .view-action.is-loading svg {
+	transform-origin: center;
+	animation: knomo-refresh-spin 900ms linear infinite;
+}
+
+.knomo-plugin.knomo-navigator-view {
+	display: flex;
+	flex-direction: column;
+	flex: 1 1 auto;
+	width: 100%;
+	min-width: 0;
+	min-height: 0;
+	height: 100%;
+	padding: 12px 12px max(24px, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
+	background-color: transparent;
+	overflow-x: hidden;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+}
+
+.knomo-plugin.knomo-navigator-view.is-mobile-panel,
+body.is-sidebar-web-view .knomo-plugin.knomo-navigator-view {
+	padding:
+		12px
+		max(14px, var(--safe-area-inset-right, env(safe-area-inset-right, 0px)))
+		max(
+			28px,
+			calc(
+				var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)) +
+				max(var(--mobile-toolbar-height, 0px), 64px)
+			)
+		)
+		max(14px, var(--safe-area-inset-left, env(safe-area-inset-left, 0px)));
+}
+
+.knomo-plugin.knomo-navigator-view .knomo-tag-nav {
+	min-height: 44px;
+}
+
+.knomo-plugin.knomo-navigator-view .knomo-tag-toggle {
+	height: 44px;
+	min-height: 44px;
+}
+
+/* 设置页在原生 Sheet / 移动文档中的底部安全区留白 */
+body.is-native-sheet .knomo-settings-page,
+body.is-mobile .knomo-settings-page {
+	padding-bottom: max(24px, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
+}
+
 /* --------------------------------------------------------------------------
    13. Mobile / Tablet (≤ 768px)
    -------------------------------------------------------------------------- */
@@ -4128,6 +4235,21 @@ body .knomo-mobile-create-fab.knomo-origin-hidden {
 		background var(--knomo-transition-icon);
 	overflow: hidden;
 	pointer-events: auto;
+}
+
+/* 原生手机下键盘收起保留草稿/拖动/全高时，输入工具栏避让宿主底部导航；键盘展开时不重复抬高 */
+.knomo-mobile-composer-layer.knomo-plugin.is-layout-mobile.is-native-mobile:not(.is-keyboard-open) .knomo-composer {
+	padding-bottom: max(
+		12px,
+		calc(
+			var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)) +
+			max(var(--mobile-toolbar-height, 0px), 56px)
+		)
+	);
+}
+
+.knomo-mobile-composer-layer.knomo-plugin.is-layout-mobile.is-native-mobile.is-native-bar:not(.is-keyboard-open) .knomo-composer {
+	padding-bottom: max(12px, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
 }
 
 .knomo-mobile-composer-layer .knomo-height-controls {
@@ -4558,7 +4680,7 @@ body .knomo-mobile-create-fab.knomo-origin-hidden {
 	position: absolute;
 	left: 0;
 	right: 0;
-	bottom: max(12px, env(safe-area-inset-bottom));
+	bottom: max(12px, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
 	display: flex;
 	align-items: center;
 	justify-content: center;
@@ -4642,15 +4764,15 @@ body .knomo-mobile-create-fab.knomo-origin-hidden {
 
 .knomo-image-preview-backdrop--mobile .knomo-image-preview-stage {
 	padding:
-		calc(56px + env(safe-area-inset-top, 0px))
-		calc(12px + env(safe-area-inset-right, 0px))
-		calc(56px + env(safe-area-inset-bottom, 0px))
-		calc(12px + env(safe-area-inset-left, 0px));
+		calc(56px + var(--safe-area-inset-top, env(safe-area-inset-top, 0px)))
+		calc(12px + var(--safe-area-inset-right, env(safe-area-inset-right, 0px)))
+		calc(56px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)))
+		calc(12px + var(--safe-area-inset-left, env(safe-area-inset-left, 0px)));
 }
 
 .knomo-image-preview-backdrop--mobile .knomo-image-preview-close {
-	top: calc(8px + env(safe-area-inset-top, 0px));
-	right: calc(8px + env(safe-area-inset-right, 0px));
+	top: calc(8px + var(--safe-area-inset-top, env(safe-area-inset-top, 0px)));
+	right: calc(8px + var(--safe-area-inset-right, env(safe-area-inset-right, 0px)));
 	width: 44px;
 	height: 44px;
 }
@@ -4663,15 +4785,15 @@ body .knomo-mobile-create-fab.knomo-origin-hidden {
 }
 
 .knomo-image-preview-backdrop--mobile .knomo-image-preview-nav--previous {
-	left: calc(2px + env(safe-area-inset-left, 0px));
+	left: calc(2px + var(--safe-area-inset-left, env(safe-area-inset-left, 0px)));
 }
 
 .knomo-image-preview-backdrop--mobile .knomo-image-preview-nav--next {
-	right: calc(2px + env(safe-area-inset-right, 0px));
+	right: calc(2px + var(--safe-area-inset-right, env(safe-area-inset-right, 0px)));
 }
 
 .knomo-image-preview-backdrop--mobile .knomo-image-preview-footer {
-	bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+	bottom: calc(8px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
 }
 
 /* --------------------------------------------------------------------------
@@ -6313,8 +6435,8 @@ body.is-mobile .workspace-leaf-content[data-type="knomo-view"] .view-header-titl
 	box-shadow: none;
 }
 @media (max-width: 600px) {
-	.modal.knomo-share-modal { width: 100%; max-width: 100%; height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 24px); max-height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 24px); padding: 16px; }
-	.knomo-share-backdrop { padding: max(12px, env(safe-area-inset-top, 0px)) 8px max(12px, env(safe-area-inset-bottom, 0px)); }
+	.modal.knomo-share-modal { width: 100%; max-width: 100%; height: calc(100dvh - var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) - var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)) - 24px); max-height: calc(100dvh - var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) - var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)) - 24px); padding: 16px; }
+	.knomo-share-backdrop { padding: max(12px, var(--safe-area-inset-top, env(safe-area-inset-top, 0px))) 8px max(12px, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))); }
 	.knomo-share-preview { padding: 0; }
 	.knomo-share-footer { padding-top: 12px; gap: 10px; }
 }

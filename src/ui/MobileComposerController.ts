@@ -17,6 +17,7 @@ import {
 	calculateMobileKeyboardMetrics,
 	type MobileComposerDockTop,
 } from "./mobileComposerMetrics";
+import { getMobileNativeEnvironment, getMobileNativeTopGuard } from "./MobileNativeEnvironment";
 
 const MOBILE_COMPOSER_TOP_GUARD = 52;
 const MOBILE_COMPOSER_TOOLBAR_KEYBOARD_GAP = 4;
@@ -691,7 +692,7 @@ export class MobileComposerController {
 			composerDockTop: this.mobileComposerDockTop ?? this.getComposerDockTop(win, baselineHeight, viewport).dockTop,
 			toolbarHeight,
 			referenceHeight,
-			topGuard: MOBILE_COMPOSER_TOP_GUARD,
+			topGuard: getMobileNativeTopGuard(this.options.getDocument(), MOBILE_COMPOSER_TOP_GUARD),
 		});
 		const contentMaxHeightValue = `${measurements.contentMaxHeight}px`;
 		this.mobileComposerInputMaxHeight = this.height?.measure(measurements.contentMaxHeight) ?? measurements.inputMaxHeight;
@@ -732,6 +733,9 @@ export class MobileComposerController {
 		}
 		// body 浮层不能继承原页面的设备偏好，沿现有挂载流程同步样式状态。
 		this.mobileComposerLayerEl.toggleClass("knomo-reduce-glass", this.options.getRootEl()?.hasClass("knomo-reduce-glass") === true);
+		const nativeEnv = getMobileNativeEnvironment(this.options.getDocument());
+		this.mobileComposerLayerEl.toggleClass("is-native-mobile", nativeEnv.nativeChrome);
+		this.mobileComposerLayerEl.toggleClass("is-native-bar", nativeEnv.nativeBar);
 		if (this.mobileComposerContentEl === null) {
 			return;
 		}
@@ -1075,8 +1079,16 @@ export class MobileComposerController {
 
 	private setKeyboardMetrics(keyboardHeight: number): void {
 		const keyboardHeightValue = `${Math.round(keyboardHeight)}px`;
+		const wasOpen = this.mobileComposerLayerEl?.hasClass("is-keyboard-open") === true;
+		const isOpen = keyboardHeight > 0;
 		this.mobileComposerLayerEl?.setCssProps({ "--knomo-keyboard-height": keyboardHeightValue });
-		this.mobileComposerLayerEl?.toggleClass("is-keyboard-open", keyboardHeight > 0);
+		this.mobileComposerLayerEl?.toggleClass("is-keyboard-open", isOpen);
+		if (wasOpen !== isOpen && this.mobileComposerPhase === "open") {
+			this.updateMeasurements();
+			this.options.resizeInput();
+			this.scheduleToolbarAnchorRefresh();
+			this.options.onGeometryChange?.();
+		}
 	}
 
 	private syncComposerDockOffset(composerDock: MobileComposerDockTop, baselineHeight: number): void {

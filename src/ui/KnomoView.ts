@@ -196,6 +196,8 @@ import {
 import { MobileImagePickerFocusGuard } from "./MobileImagePickerFocusGuard";
 import { MobileComposerController } from "./MobileComposerController";
 import { MobileNavbarCompactController } from "./MobileNavbarCompactController";
+import { getMobileNativeEnvironment, isNativeMobileChrome, observeNativeMobileChrome } from "./MobileNativeEnvironment";
+import type { KnomoNavigatorCommand, KnomoNavigatorSelectionState } from "./KnomoNavigatorView";
 import { NativeImagePickerController } from "./NativeImagePickerController";
 import { ComposerImageController, type ComposerImageCapture } from "./ComposerImageController";
 import { composerImageLinks, setComposerImageLinks, type ComposerImageLink } from "./ComposerImageState";
@@ -627,6 +629,7 @@ export class KnomoView extends ItemView {
 	private readonly mobileComposerController: MobileComposerController;
 	private readonly userActionController: KnomoUserActionController;
 	private mobileNavbarCompactController: MobileNavbarCompactController | null = null;
+	private nativeEnvironmentCleanup: (() => void) | null = null;
 	private imagePreviewRenderGeneration = 0;
 	private readonly renderedCardMemos = new Map<string, MemoRecord>();
 	private cardFolding?: MemoCardFolding;
@@ -816,6 +819,10 @@ export class KnomoView extends ItemView {
 		private readonly beaconService: BeaconService | null = null,
 		private readonly favoriteService: FavoriteService | null = null,
 		private readonly anchorWrites?: Pick<MarkdownMutationService, "isAnchorWritePending" | "deferAnchorModify">,
+		private readonly navigatorBridge?: {
+			onNavigationStateChanged?: () => void;
+			isNavigatorSidebarUnavailable?: () => boolean;
+		},
 	) {
 		super(leaf);
 		this.libraryIndexScope = catalogReadService.getLibraryIndexScope();
@@ -1395,17 +1402,21 @@ export class KnomoView extends ItemView {
 		return this.trashViewClosed ? Promise.resolve(false) : this.quickCommandReady;
 	}
 
+	isBusyForCommand(): boolean {
+		return this.trashViewClosed || this.isSaving || this.composerIsComposing || this.inputEl?.composer.composing === true;
+	}
+
 	executeQuickCommand(command: KnomoQuickCommand): void {
 		if (this.trashViewClosed) return;
 		if (command === "time-buoy" && !this.settingsService.getSettings().timeBuoyEnabled) {
 			new Notice(t("command.timeBuoyDisabled"));
 			return;
 		}
+		// 保存或输入法组合期间不移动编辑器、不强制结束输入、不执行打断当前会话的跳转。
+		if (this.isSaving || this.composerIsComposing || this.inputEl?.composer.composing) return;
 		this.executingQuickCommand = true;
 		try {
 			if (command === "new-memo") {
-				// 沿用当前会话；保存或组合输入期间不移动编辑器、不结束输入法组合。
-				if (this.isSaving || this.composerIsComposing || this.inputEl?.composer.composing) return;
 				if (this.currentLayout === "mobile" && this.app?.workspace?.getActiveViewOfType && this.app.workspace.getActiveViewOfType(KnomoView) !== this) return;
 				if (this.mobileSearchPageOpen) this.closeMobileSearchPage();
 				if (this.activeNav === "record-stats") this.returnFromRecordStats();
@@ -1415,7 +1426,7 @@ export class KnomoView extends ItemView {
 			}
 			if (this.mobileSearchPageOpen) this.closeMobileSearchPage();
 			this.mobileComposerController.clearFocus();
-			if (this.composerOpen && !this.isSaving && !this.composerIsComposing && !this.inputEl?.composer.composing) {
+			if (this.composerOpen) {
 				this.closeComposerKeepingDraft();
 			}
 			if (command === "on-this-day") {
@@ -1428,6 +1439,50 @@ export class KnomoView extends ItemView {
 		} finally {
 			this.executingQuickCommand = false;
 		}
+	}
+
+	executeNavigatorCommand(command: KnomoNavigatorCommand): void {
+		if (this.trashViewClosed) return;
+		if (command.type === "nav" && command.nav === "time-buoy" && !this.settingsService.getSettings().timeBuoyEnabled) {
+			new Notice(t("command.timeBuoyDisabled"));
+			return;
+		}
+		// 输入法组合或保存中不强制结束输入、不重复提交、不执行打断当前会话的跳转。
+		if (this.isSaving || this.composerIsComposing || this.inputEl?.composer.composing) return;
+		this.executingQuickCommand = true;
+		try {
+			if (this.mobileSearchPageOpen) this.closeMobileSearchPage();
+			this.mobileComposerController.clearFocus();
+			if (this.composerOpen) {
+				this.closeComposerKeepingDraft();
+			}
+			if (command.type === "tag") {
+				this.applySidebarTagFilter(command.tag, command.tagKey);
+			} else if (command.nav === "all") {
+				this.resetToAllNotes();
+			} else {
+				this.setSidebarNav(command.nav);
+			}
+		} finally {
+			this.executingQuickCommand = false;
+		}
+	}
+
+	getNavigatorSelectionState(): KnomoNavigatorSelectionState {
+		return {
+			activeNav: this.activeNav,
+			activeTagKey: this.activeTagKey,
+		};
+	}
+
+	async refreshTrashForNavigator(): Promise<boolean> {
+		if (this.trashViewClosed || this.activeNav !== "trash") return false;
+		void this.refreshCatalogLibraryIndexes();
+		await this.trashMemoController.loadTrashMemos(true);
+		if (!this.trashViewClosed && this.trashMemoController.getSnapshot().trashError === null) {
+			new Notice(t("notice.trashRefreshed"));
+		}
+		return true;
 	}
 
 	private handleActiveLeafChange(): void {
@@ -1469,6 +1524,7 @@ export class KnomoView extends ItemView {
 		this.recentPreferenceUnsubscribe = this.settingsService.onChanged(() => {
 			this.syncReducedGlassEffects();
 			this.syncCardFoldingPreference();
+			this.mobileNavbarCompactController?.sync();
 			const tools = this.composerBarEl?.querySelector<HTMLElement>(".knomo-tool-group");
 			if (tools) updateComposerToolbar(tools, this.settingsService.getSettings().composerToolbar);
 			const next = this.settingsService.getSettings().recentTimeFlowEnabled;
@@ -1517,6 +1573,7 @@ export class KnomoView extends ItemView {
 			isActive: () => this.isMobileNavbarSyncTarget(),
 			isComposerOpen: () => this.composerOpen,
 			isGlassReduced: () => this.settingsService.getSettings().reduceGlassEffects === true,
+			isNativeCreateFabHidden: () => this.settingsService.getSettings().hideMobileNativeCreateFab === true,
 			toggleSidebar: () => this.toggleSidebar(),
 			openComposer: button => this.openComposer(button),
 		});
@@ -1525,6 +1582,7 @@ export class KnomoView extends ItemView {
 		this.presentationVisibilityReady = true;
 		this.register(this.containerEl.onWindowMigrated(() => {
 			this.startLayoutObserver();
+			this.mobileNavbarCompactController?.requestSync();
 			if (this.cardFlowEl && this.cardFolding?.isEnabled()) {
 				this.cardFolding.bind(this.cardFlowEl);
 				for (const { memo, card } of this.getMountedCardFlowMemos()) this.trackCardFolding(card, memo);
@@ -1632,6 +1690,9 @@ export class KnomoView extends ItemView {
 		}
 		this.mobileNavbarCompactController?.stop();
 		this.mobileNavbarCompactController = null;
+		this.nativeEnvironmentCleanup?.();
+		this.nativeEnvironmentCleanup = null;
+		this.navigatorBridge?.onNavigationStateChanged?.();
 		this.tagSuggest?.close();
 		this.tagSuggest = null;
 		this.wikiLinkSuggest?.destroy();
@@ -4691,9 +4752,14 @@ export class KnomoView extends ItemView {
 			root.setCssProps({ "--knomo-drawer-width": `${width}px` });
 			if (width <= 0) this.mobileDrawerOpen = false;
 		}
+		const nativeEnv = getMobileNativeEnvironment(this.containerEl?.doc ?? root.ownerDocument, Platform.isMobile);
 		root.toggleClass("is-layout-desktop-wide", this.currentLayout === "desktop-wide");
 		root.toggleClass("is-layout-desktop-narrow", this.currentLayout === "desktop-narrow");
 		root.toggleClass("is-layout-mobile", this.currentLayout === "mobile");
+		root.toggleClass("is-native-mobile", this.currentLayout === "mobile" && nativeEnv.nativeChrome);
+		root.toggleClass("is-native-bar", this.currentLayout === "mobile" && nativeEnv.nativeBar);
+		this.mobileComposerController.getLayerEl()?.toggleClass("is-native-mobile", this.currentLayout === "mobile" && nativeEnv.nativeChrome);
+		this.mobileComposerController.getLayerEl()?.toggleClass("is-native-bar", this.currentLayout === "mobile" && nativeEnv.nativeBar);
 		root.toggleClass("is-sidebar-collapsed", sidebarState.collapsed);
 		root.toggleClass("is-drawer-open", this.mobileDrawerOpen);
 		root.toggleClass("is-desktop-search-open", this.desktopSearchOpen);
@@ -4982,10 +5048,21 @@ export class KnomoView extends ItemView {
 		win.addEventListener("resize", measure);
 		const releaseFocus = this.registerWindowFocusEvent(win);
 		win.document.addEventListener("visibilitychange", activate);
+		const releaseNativeEnv = observeNativeMobileChrome(win.document, () => {
+			if (this.trashViewClosed || this.layoutWindow !== win) return;
+			if (isNativeMobileChrome(win.document, Platform.isMobile) && this.mobileDrawerOpen) {
+				this.mobileDrawerOpen = false;
+			}
+			this.syncLayoutMeasurements();
+			this.mobileNavbarCompactController?.requestSync();
+		});
+		this.nativeEnvironmentCleanup = releaseNativeEnv;
 		this.layoutWindowCleanup = () => {
 			win.removeEventListener("resize", measure);
 			releaseFocus();
 			win.document.removeEventListener("visibilitychange", activate);
+			releaseNativeEnv();
+			if (this.nativeEnvironmentCleanup === releaseNativeEnv) this.nativeEnvironmentCleanup = null;
 		};
 		const ResizeObserverConstructor = win.ResizeObserver;
 		if (ResizeObserverConstructor !== undefined) {
@@ -5197,6 +5274,7 @@ export class KnomoView extends ItemView {
 		}
 		this.syncMobileHeaderTitle();
 		syncSidebarNavButtons(this.rootEl, this.activeNav);
+		this.navigatorBridge?.onNavigationStateChanged?.();
 		const titleState = this.getTitleState();
 		this.rootEl?.findAll("[data-title-mode]").forEach((element) => {
 			const active = element.getAttr("data-title-mode") === getCurrentTitleMode(titleState);
@@ -9916,6 +9994,13 @@ export class KnomoView extends ItemView {
 				for (const option of TITLE_MODE_OPTIONS) {
 					menu.addItem(item => item.setSection(`knomo-scope-${option.group}`).setTitle(createTitle(option.label)).setIcon(option.icon).setChecked(option.mode === mode)
 						.onClick(() => select(() => this.setTitleMode(option.mode))));
+				}
+				if (isNativeMobileChrome(this.containerEl.doc, Platform.isMobile) && this.navigatorBridge?.isNavigatorSidebarUnavailable?.()) {
+					menu.addItem(item => item
+						.setSection("knomo-scope-fallback")
+						.setTitle(createTitle(t("navigator.openInternal")))
+						.setIcon("panel-left")
+						.onClick(() => select(() => this.toggleSidebar())));
 				}
 			},
 			onClose: () => { this.popupState.scopeMenuOpen = false; this.syncRootState(); },

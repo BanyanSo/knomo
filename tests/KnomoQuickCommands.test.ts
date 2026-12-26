@@ -21,11 +21,11 @@ function deferred<T>() {
 }
 
 function harness() {
-	type Leaf = { view: QuickCommandView };
+	type Leaf = { view: QuickCommandView; side?: boolean };
 	const calls: Array<{ leaf: Leaf; command: KnomoQuickCommand }> = [];
 	const notices: string[] = [];
 	const state = {
-		leaves: [] as Leaf[], active: null as Leaf | null, enabled: true, created: 0, revealed: 0,
+		leaves: [] as Leaf[], active: null as Leaf | null, enabled: true, created: 0, revealed: 0, focused: 0,
 		open: async (_leaf: Leaf) => {}, load: async (_leaf: Leaf) => {}, reveal: async (_leaf: Leaf) => {}, ready: async () => true,
 	};
 	const makeLeaf = (): Leaf => {
@@ -38,6 +38,7 @@ function harness() {
 	const controller = new KnomoQuickCommandController<Leaf>({
 		getLeaves: () => state.leaves,
 		getActiveLeaf: () => state.active,
+		isSidePanelLeaf: (leaf) => leaf.side === true,
 		createLeaf: () => { state.created += 1; return makeLeaf(); },
 		openLeaf: async (leaf) => { state.leaves.push(leaf); await state.open(leaf); },
 		loadLeaf: (leaf) => state.load(leaf),
@@ -47,7 +48,7 @@ function harness() {
 			controller.activeLeafChanged(leaf);
 			await state.reveal(leaf);
 		},
-		focusLeaf: (leaf) => { state.active = leaf; controller.activeLeafChanged(leaf); },
+		focusLeaf: (leaf) => { state.focused += 1; state.active = leaf; controller.activeLeafChanged(leaf); },
 		getView: (leaf) => leaf.view,
 		isTimeBuoyEnabled: () => state.enabled,
 		showNotice: (message) => { notices.push(message); },
@@ -61,6 +62,10 @@ test("八个独立全局命令使用稳定本地 ID、现有名称且无默认�
 	const ids = ["new-memo", "random-revisit", "shuffle-day", "time-buoy", "record-stats", "on-this-day", "favorites", "things"];
 	assert.deepEqual(commands.map((command) => command.id), ids);
 	assert.deepEqual(commands.map((command) => command.name), ["New memo", "Random revisit", "Shuffle day", "Time buoy", "Record statistics", "On this day", "Favorites", "Things"]);
+	assert.deepEqual(commands.map((command) => command.icon), [
+		"knomo-new-memo", "knomo-random-reunion", "calendar-days", "knomo-time-buoy",
+		"chart-column-increasing", "history", "star", "list-todo",
+	]);
 	for (const command of commands) {
 		assert.equal(command.hotkeys, undefined);
 		assert.equal(command.editorCallback, undefined);
@@ -209,4 +214,94 @@ test("休眠视图加载期间用户切页，加载完成后不 reveal 也不聚
 	await work;
 	assert.equal(h.state.revealed, 0);
 	assert.equal(h.calls.length, 0);
+});
+
+test("左栏导航动作复用同一路由：连续点三个目标只建一个视图且最后一项生效，摘要与执行指向同一主视图", async () => {
+	const navCalls: Array<{ leaf: unknown; command: unknown }> = [];
+	const h = harness();
+	const originalMakeLeaf = h.makeLeaf;
+	const makeNavLeaf = () => {
+		const leaf = originalMakeLeaf();
+		leaf.view.executeNavigatorCommand = (command) => { navCalls.push({ leaf, command }); };
+		return leaf;
+	};
+	h.makeLeaf = makeNavLeaf;
+	const first = makeNavLeaf();
+	const second = makeNavLeaf();
+	h.state.leaves = [first, second];
+	h.state.active = second;
+	assert.equal(h.controller.selectTargetLeaf(), second);
+
+	const load = deferred<void>();
+	h.state.load = () => load.promise;
+	const p1 = h.controller.executeNavigatorCommand({ type: "nav", nav: "things" });
+	const p2 = h.controller.executeNavigatorCommand({ type: "tag", tag: "Work", tagKey: "work" });
+	const p3 = h.controller.executeNavigatorCommand({ type: "nav", nav: "favorites" });
+	load.resolve();
+	await Promise.all([p1, p2, p3]);
+	assert.equal(h.state.created, 0);
+	assert.deepEqual(navCalls, [{ leaf: second, command: { type: "nav", nav: "favorites" } }]);
+
+	h.state.active = makeNavLeaf();
+	assert.equal(h.controller.selectTargetLeaf(), first);
+});
+
+test("多主视图下点击侧栏面板保留最近激活的 Knomo 目标，不回退到第一个视图", async () => {
+	const navCalls: Array<{ leaf: unknown; command: unknown }> = [];
+	const h = harness();
+	const originalMakeLeaf = h.makeLeaf;
+	const makeNavLeaf = () => {
+		const leaf = originalMakeLeaf();
+		leaf.view.executeNavigatorCommand = (command) => { navCalls.push({ leaf, command }); };
+		return leaf;
+	};
+	const first = makeNavLeaf();
+	const second = makeNavLeaf();
+	const navigatorLeaf = Object.assign(originalMakeLeaf(), { side: true });
+	const markdownLeaf = originalMakeLeaf();
+	h.state.leaves = [first, second];
+
+	// 用户聚焦第二个 Knomo 主视图
+	h.state.active = second;
+	h.controller.activeLeafChanged(second);
+	assert.equal(h.controller.selectTargetLeaf(), second);
+
+	// 点击左栏时宿主在 mousedown 将 activeLeaf 切至侧栏：摘要与执行仍指向 second
+	h.state.active = navigatorLeaf;
+	h.controller.activeLeafChanged(navigatorLeaf);
+	assert.equal(h.controller.selectTargetLeaf(), second);
+	const applied = await h.controller.executeNavigatorCommand({ type: "nav", nav: "things" });
+	assert.equal(applied, true);
+	assert.deepEqual(navCalls, [{ leaf: second, command: { type: "nav", nav: "things" } }]);
+
+	// 切换到普通主工作区笔记后，按原规则回退至第一个 Knomo 视图
+	h.state.active = markdownLeaf;
+	h.controller.activeLeafChanged(markdownLeaf);
+	assert.equal(h.controller.selectTargetLeaf(), first);
+});
+
+test("目标主视图保存中或输入法组合时，路由在 reveal/focus 之前拦截且不抢焦点", async () => {
+	const navCalls: unknown[] = [];
+	const h = harness();
+	const leaf = h.makeLeaf();
+	let busy = true;
+	leaf.view.isBusyForCommand = () => busy;
+	leaf.view.executeNavigatorCommand = (command) => { navCalls.push(command); };
+	h.state.leaves = [leaf];
+	h.state.active = leaf;
+
+	const navApplied = await h.controller.executeNavigatorCommand({ type: "nav", nav: "favorites" });
+	await h.controller.execute("things");
+	assert.equal(navApplied, false);
+	assert.equal(h.state.revealed, 0);
+	assert.equal(h.state.focused, 0);
+	assert.deepEqual(navCalls, []);
+	assert.deepEqual(h.calls, []);
+
+	busy = false;
+	const retryApplied = await h.controller.executeNavigatorCommand({ type: "nav", nav: "favorites" });
+	assert.equal(retryApplied, true);
+	assert.equal(h.state.revealed, 1);
+	assert.equal(h.state.focused, 1);
+	assert.equal(navCalls.length, 1);
 });

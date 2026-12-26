@@ -119,6 +119,7 @@ export class KnomoSettingTab extends PluginSettingTab {
 				t("settings.timeFormat.name"), t("settings.timeBuoy.name"),
 				t("settings.toolbar.name"), t("settings.recentTimeFlow.name"),
 				t("settings.reduceGlass.name"), t("settings.autoFoldLongCards.name"),
+				t("settings.hideMobileNativeCreateFab.name"),
 				t("settings.dateOrder.name"), t("settings.monthlyFileFormat.name"),
 				t("settings.dateHeadingFormat.name"), t("settings.excludeMonthly.name"),
 				t("settings.monthlyFolder.name"), t("settings.tab.about"),
@@ -269,6 +270,8 @@ export class KnomoSettingTab extends PluginSettingTab {
 			.setDesc(t("settings.autoFoldLongCards.desc")));
 		this.renderReduceGlassSetting(new Setting(card).setName(t("settings.reduceGlass.name"))
 			.setDesc(t("settings.reduceGlass.desc")));
+		this.renderHideMobileNativeCreateFabSetting(new Setting(card).setName(t("settings.hideMobileNativeCreateFab.name"))
+			.setDesc(t("settings.hideMobileNativeCreateFab.desc")));
 	}
 
 	private renderArchiveSettings(parent: HTMLElement): void {
@@ -511,6 +514,21 @@ export class KnomoSettingTab extends PluginSettingTab {
 					await this.settingsService.updateSettings({ reduceGlassEffects: value });
 				} catch {
 					toggle.setValue(this.settingsService.getSettings().reduceGlassEffects === true);
+					new Notice(t("error.saveFailed"));
+				}
+			});
+		});
+	}
+
+	private renderHideMobileNativeCreateFabSetting(setting: Setting): void {
+		setting.settingEl.addClass("knomo-settings-toggle-row");
+		setting.addToggle((toggle) => {
+			toggle.setValue(this.settingsService.getSettings().hideMobileNativeCreateFab === true);
+			toggle.onChange(async (value) => {
+				try {
+					await this.settingsService.updateSettings({ hideMobileNativeCreateFab: value });
+				} catch {
+					toggle.setValue(this.settingsService.getSettings().hideMobileNativeCreateFab === true);
 					new Notice(t("error.saveFailed"));
 				}
 			});

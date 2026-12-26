@@ -24,6 +24,7 @@ export interface KnomoSettings {
 	favoriteSort?: FavoriteSort;
 	timeBuoyIntroDismissed?: boolean;
 	mobileCompactMode: MobileCompactMode;
+	hideMobileNativeCreateFab?: boolean;
 	reduceGlassEffects?: boolean;
 	autoFoldLongCards?: boolean;
 	desktopSidebarWidth: number;

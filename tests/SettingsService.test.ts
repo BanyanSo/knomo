@@ -116,6 +116,32 @@ test("长卡片折叠默认关闭，仅本机保存并通知所有打开的窗�
 	assert.equal(service.getSettings().autoFoldLongCards, false);
 });
 
+test("隐藏原生手机新建悬浮按钮仅保存为本机偏好，忽略 Vault 配置且写入失败不发布", async () => {
+	const { SettingsService } = await loadSettingsService();
+	const plugin = await createPlugin({}, { settings: { ...createSettings(), hideMobileNativeCreateFab: true } });
+	let local: unknown = null;
+	Object.assign(plugin.app, {
+		loadLocalStorage: () => local,
+		saveLocalStorage: (_key: string, value: unknown) => { local = value; },
+	});
+	const service = new SettingsService(plugin as never);
+	await service.loadSettings();
+	assert.equal(service.getSettings().hideMobileNativeCreateFab, false);
+	let changes = 0;
+	service.onChanged(() => changes++);
+	await service.updateSettings({ hideMobileNativeCreateFab: true });
+	assert.equal(plugin.saveCalls, 0);
+	assert.equal(changes, 1);
+	await service.loadSettings();
+	assert.equal(service.getSettings().hideMobileNativeCreateFab, true);
+	Object.assign(plugin.app, { saveLocalStorage: () => { throw new Error("local write failed"); } });
+	await assert.rejects(service.updateSettings({ hideMobileNativeCreateFab: false }));
+	assert.equal(service.getSettings().hideMobileNativeCreateFab, true);
+	local = { hideMobileNativeCreateFab: "true" };
+	await service.loadSettings();
+	assert.equal(service.getSettings().hideMobileNativeCreateFab, false);
+});
+
 test("enables Time Buoy by default when no setting was persisted", async () => {
 	const { SettingsService } = await loadSettingsService();
 	const legacySettings = { ...createSettings() } as Partial<KnomoSettings>;

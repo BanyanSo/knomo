@@ -27,6 +27,7 @@ export const DEFAULT_KNOMO_SETTINGS: KnomoSettings = {
 	favoriteSort: "note",
 	timeBuoyIntroDismissed: false,
 	mobileCompactMode: "auto",
+	hideMobileNativeCreateFab: false,
 	reduceGlassEffects: false,
 	autoFoldLongCards: false,
 	desktopSidebarWidth: DEFAULT_DESKTOP_SIDEBAR_WIDTH,

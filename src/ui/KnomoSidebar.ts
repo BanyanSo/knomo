@@ -24,11 +24,19 @@ interface KnomoSidebarOptions {
 	) => HTMLButtonElement;
 }
 
-export interface KnomoSidebarElements {
+export interface KnomoSidebarBodyElements {
 	statsEl: HTMLElement;
 	allTagsEl: HTMLElement;
 	trashCountEl: HTMLElement;
+}
+
+export interface KnomoSidebarElements extends KnomoSidebarBodyElements {
 	resizerEl: HTMLElement;
+}
+
+export interface KnomoSidebarBodyOptions {
+	timeBuoyEnabled?: boolean;
+	createHiddenText: (container: HTMLElement, id: string, text: string) => string;
 }
 
 export interface RenderSidebarTagsOptions {
@@ -43,17 +51,7 @@ export interface SidebarDragState {
 	startWidth: number;
 }
 
-export function renderKnomoSidebar(sidebar: HTMLElement, options: KnomoSidebarOptions): KnomoSidebarElements {
-	const header = sidebar.createDiv({ cls: "knomo-sidebar-header" });
-	const brand = header.createDiv({ cls: "knomo-brand" });
-	brand.createDiv({ cls: "knomo-brand-title", text: "Knomo" });
-	brand.createDiv({ cls: "knomo-brand-subtitle", text: t("sidebar.subtitle") });
-	const actions = header.createDiv({ cls: "knomo-sidebar-actions" });
-	options.createIconButton(actions, "refresh-cw", t("sidebar.refresh"), "knomo-sidebar-action", "refresh");
-	options.createIconButton(actions, "panel-left-close", t("sidebar.hide"), "knomo-sidebar-action knomo-desktop-only", "collapse-sidebar");
-
-	options.createIconButton(actions, "x", t("sidebar.hide"), "knomo-sidebar-action knomo-drawer-close", "close-drawer");
-
+export function renderKnomoSidebarBody(sidebar: HTMLElement, options: KnomoSidebarBodyOptions): KnomoSidebarBodyElements {
 	const statsLabelId = options.createHiddenText(sidebar, "stats-label", t("sidebar.stats"));
 	const statsEl = sidebar.createDiv({ cls: "knomo-sidebar-stats", attr: { "aria-labelledby": statsLabelId, tabindex: "-1" } });
 
@@ -75,6 +73,29 @@ export function renderKnomoSidebar(sidebar: HTMLElement, options: KnomoSidebarOp
 	trashButton.addClass("knomo-trash-nav-button");
 	const trashCountEl = trashButton.createSpan({ cls: "knomo-trash-count" });
 
+	return {
+		statsEl,
+		allTagsEl,
+		trashCountEl,
+	};
+}
+
+export function renderKnomoSidebar(sidebar: HTMLElement, options: KnomoSidebarOptions): KnomoSidebarElements {
+	const header = sidebar.createDiv({ cls: "knomo-sidebar-header" });
+	const brand = header.createDiv({ cls: "knomo-brand" });
+	brand.createDiv({ cls: "knomo-brand-title", text: "Knomo" });
+	brand.createDiv({ cls: "knomo-brand-subtitle", text: t("sidebar.subtitle") });
+	const actions = header.createDiv({ cls: "knomo-sidebar-actions" });
+	options.createIconButton(actions, "refresh-cw", t("sidebar.refresh"), "knomo-sidebar-action", "refresh");
+	options.createIconButton(actions, "panel-left-close", t("sidebar.hide"), "knomo-sidebar-action knomo-desktop-only", "collapse-sidebar");
+
+	options.createIconButton(actions, "x", t("sidebar.hide"), "knomo-sidebar-action knomo-drawer-close", "close-drawer");
+
+	const body = renderKnomoSidebarBody(sidebar, {
+		timeBuoyEnabled: options.timeBuoyEnabled,
+		createHiddenText: options.createHiddenText,
+	});
+
 	const resizerLabelId = options.createHiddenText(sidebar, "resizer-label", t("sidebar.resize"));
 	const resizerEl = sidebar.createDiv({
 		cls: "knomo-sidebar-resizer knomo-desktop-only",
@@ -89,9 +110,7 @@ export function renderKnomoSidebar(sidebar: HTMLElement, options: KnomoSidebarOp
 	});
 
 	return {
-		statsEl,
-		allTagsEl,
-		trashCountEl,
+		...body,
 		resizerEl,
 	};
 }
@@ -149,9 +168,9 @@ export function syncSidebarTagGroupExpanded(node: HTMLElement, toggle: HTMLEleme
 	toggle.setAttr("aria-label", expanded ? t("tags.collapseGroup") : t("tags.expandGroup"));
 }
 
-export function syncSidebarNavButtons(rootEl: HTMLElement | null, activeNav: SidebarNav): void {
+export function syncSidebarNavButtons(rootEl: HTMLElement | null, activeNav: SidebarNav | null): void {
 	rootEl?.findAll("[data-nav]").forEach((element) => {
-		const active = element.getAttr("data-nav") === activeNav;
+		const active = activeNav !== null && element.getAttr("data-nav") === activeNav;
 		element.toggleClass("is-active", active);
 		element.setAttr("aria-pressed", active ? "true" : "false");
 	});

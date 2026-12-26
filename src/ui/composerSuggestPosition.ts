@@ -1,4 +1,5 @@
 import type { ComposerInput } from "./ComposerEditor";
+import { getMobileNativeTopGuard } from "./MobileNativeEnvironment";
 export interface SuggestContentWidthOptions {
 	includeScrollbarWidth?: boolean;
 	extraWidth?: number;
@@ -143,7 +144,7 @@ export function mobileSuggestionPosition(input: HTMLElement, anchor: DOMRect, co
 		? viewport.offsetTop + viewport.height
 		: win.innerHeight || input.ownerDocument.documentElement.clientHeight;
 	if (viewportBottom > viewportTop && (anchor.bottom < viewportTop || anchor.top > viewportBottom)) return null;
-	const topLimit = viewportTop + 52;
+	const topLimit = viewportTop + getMobileNativeTopGuard(input.ownerDocument, 52);
 	const viewportLower = viewportBottom > viewportTop ? viewportBottom - 8 : Infinity;
 	const bottomLimit = scroll ? Math.min(scroll.bottom, viewportLower) : viewportLower;
 	// 长标题和路径允许在列表内滚动，按一行文字和实际内边距判断可操作高度。

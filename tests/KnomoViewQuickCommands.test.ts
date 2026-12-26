@@ -49,7 +49,12 @@ async function harness() {
 }
 
 interface ViewHarness {
+	isBusyForCommand(): boolean;
 	executeQuickCommand(command: KnomoQuickCommand): void;
+	executeNavigatorCommand(command: { type: "nav"; nav: string } | { type: "tag"; tag: string; tagKey: string }): void;
+	getNavigatorSelectionState(): { activeNav: string; activeTagKey: string | null };
+	resetToAllNotes(): void;
+	applySidebarTagFilter(tag: string, tagKey: string): void;
 	buildCatalogActiveQuery(all: boolean): CatalogFeatureFilter;
 	setSidebarNav(nav: string): void;
 	setTitleMode(mode: string): void;
@@ -114,14 +119,22 @@ test("从记录统计新建先通过现有返回入口恢复可见输入区，�
 	assert.deepEqual(h.events, ["return-from-stats", "focus"]);
 });
 
-test("保存或输入法组合期间的新建不重开或聚焦编辑器", async () => {
+test("保存或输入法组合期间所有全局快捷命令均不抢焦点、不切页且报告忙态", async () => {
 	for (const mode of ["saving", "view-composing", "editor-composing"]) {
 		const h = await harness();
+		h.view.composerOpen = true;
+		h.view.mobileSearchController.isOpen = true;
+		h.view.setSidebarNav = (nav) => { h.events.push(`nav:${nav}`); };
+		h.view.setTitleMode = (titleMode) => { h.events.push(`mode:${titleMode}`); };
 		h.view.isSaving = mode === "saving";
 		h.view.composerIsComposing = mode === "view-composing";
 		h.input.composer.composing = mode === "editor-composing";
-		h.view.executeQuickCommand("new-memo");
-		assert.deepEqual(h.events, []);
+		assert.equal(h.view.isBusyForCommand(), true, mode);
+		for (const command of ["new-memo", "favorites", "things", "on-this-day", "record-stats"] as const) {
+			h.view.executeQuickCommand(command);
+		}
+		assert.deepEqual(h.events, [], mode);
+		assert.equal(h.view.composerOpen, true, mode);
 		assert.equal(h.input.value, "unfinished draft");
 	}
 });
@@ -223,4 +236,46 @@ test("new memo reopens a closing mobile controller and ignores inactive views", 
 	active = true;
 	view.executeQuickCommand("new-memo");
 	assert.deepEqual(events, ["reopen"]);
+});
+
+test("左栏导航切页保护编辑句柄、引用上下文与选区，输入法组合或保存中不中断会话", async () => {
+	const h = await harness();
+	const editing = { observationHandle: { revision: "rev-1" } };
+	h.view.editingMemo = editing;
+	h.view.quoteReferenceText = "ref";
+	h.view.quoteMarkdownText = "[[daily#^id]]";
+	h.view.composerOpen = true;
+	h.view.mobileSearchController.isOpen = true;
+	h.view.setSidebarNav = (nav) => { h.events.push(`nav:${nav}`); };
+	h.view.resetToAllNotes = () => { h.events.push("reset-all"); };
+	h.view.applySidebarTagFilter = (tag, tagKey) => { h.events.push(`tag:${tag}:${tagKey}`); };
+
+	for (const mode of ["saving", "view-composing", "editor-composing"] as const) {
+		h.view.isSaving = mode === "saving";
+		h.view.composerIsComposing = mode === "view-composing";
+		h.input.composer.composing = mode === "editor-composing";
+		h.view.executeNavigatorCommand({ type: "nav", nav: "favorites" });
+		assert.deepEqual(h.events, [], mode);
+		assert.equal(h.view.composerOpen, true, mode);
+	}
+	h.view.isSaving = false;
+	h.view.composerIsComposing = false;
+	h.input.composer.composing = false;
+
+	h.view.executeNavigatorCommand({ type: "nav", nav: "all" });
+	assert.equal(h.view.composerOpen, false);
+	assert.equal(h.view.editingMemo, editing);
+	assert.equal(h.view.quoteReferenceText, "ref");
+	assert.equal(h.view.quoteMarkdownText, "[[daily#^id]]");
+	assert.deepEqual([h.editorState.selection.main.anchor, h.editorState.selection.main.head], [2, 5]);
+	assert.deepEqual(h.events, ["close-search", "clear-focus", "reset-all"]);
+
+	h.events.length = 0;
+	h.view.executeNavigatorCommand({ type: "tag", tag: "Project/Sub", tagKey: "project/sub" });
+	assert.deepEqual(h.events, ["clear-focus", "tag:Project/Sub:project/sub"]);
+
+	h.events.length = 0;
+	h.view.settingsService.getSettings = () => ({ timeBuoyEnabled: false });
+	h.view.executeNavigatorCommand({ type: "nav", nav: "time-buoy" });
+	assert.deepEqual(h.events, []);
 });

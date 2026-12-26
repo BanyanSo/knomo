@@ -3,6 +3,7 @@ import { KNOMO_BEACON_ICON } from "./constants";
 
 export const KNOMO_ALL_NOTES_ICON = "knomo-all-notes";
 export const KNOMO_LOGO_ICON = "knomo-logo";
+export const KNOMO_NEW_MEMO_ICON = "knomo-new-memo";
 export const KNOMO_SEARCH_ICON = "knomo-search";
 export const KNOMO_SIDEBAR_MENU_ICON = "knomo-sidebar-menu";
 export const KNOMO_RANDOM_REUNION_ICON = "knomo-random-reunion";
@@ -15,6 +16,9 @@ const CLOCK_HAND_PATHS = [
 ];
 
 const KNOMO_ICON_SVGS: Record<string, string> = {
+	[KNOMO_NEW_MEMO_ICON]: `<g transform="scale(4.1666666667)" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+		<path d="M4.5 3.5v17 M17.5 20.5 9 12l1-4.5 4.25-4.25a2.475 2.475 0 0 1 3.5 3.5L13.5 11 9 12"/>
+	</g>`,
 	[KNOMO_ALL_NOTES_ICON]: "<g transform=\"scale(4.1666666667)\"><rect x=\"4\" y=\"4\" width=\"14\" height=\"16\" rx=\"3\" stroke=\"currentColor\" stroke-width=\"2\" fill=\"none\"/><path d=\"M8 9h6M8 13h5\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" fill=\"none\"/><circle cx=\"18\" cy=\"18\" r=\"2.1\" fill=\"currentColor\"/></g>",
 	[KNOMO_LOGO_ICON]: "<g transform=\"scale(1.5625)\"><path d=\"M18 10v44\" stroke=\"currentColor\" stroke-width=\"8\" stroke-linecap=\"round\" fill=\"none\"/><path d=\"M34 32L52 15\" stroke=\"currentColor\" stroke-width=\"8\" stroke-linecap=\"round\" fill=\"none\"/><path d=\"M34 32L53 49\" stroke=\"currentColor\" stroke-width=\"8\" stroke-linecap=\"round\" fill=\"none\"/><circle cx=\"32\" cy=\"32\" r=\"5\" fill=\"currentColor\"/></g>",
 	[KNOMO_SEARCH_ICON]: "<g transform=\"scale(4.1666666667)\"><circle cx=\"10.5\" cy=\"10.5\" r=\"6.5\" stroke=\"currentColor\" stroke-width=\"2\" fill=\"none\"/><path d=\"M15.5 15.5L20 20\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" fill=\"none\"/><circle cx=\"10.5\" cy=\"10.5\" r=\"2\" fill=\"currentColor\"/></g>",

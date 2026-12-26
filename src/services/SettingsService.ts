@@ -94,6 +94,7 @@ export class SettingsService {
 			this.settings = this.migrateSettings(settingsData);
 			this.settings.recentTimeFlowEnabled = DEFAULT_KNOMO_SETTINGS.recentTimeFlowEnabled;
 			this.settings.favoriteSort = DEFAULT_KNOMO_SETTINGS.favoriteSort;
+			this.settings.hideMobileNativeCreateFab = DEFAULT_KNOMO_SETTINGS.hideMobileNativeCreateFab;
 			this.settings.reduceGlassEffects = DEFAULT_KNOMO_SETTINGS.reduceGlassEffects;
 			this.settings.autoFoldLongCards = DEFAULT_KNOMO_SETTINGS.autoFoldLongCards;
 			this.loadedConfiguration = configurationFingerprint(settingsData);
@@ -459,7 +460,7 @@ export class SettingsService {
 	}
 }
 
-const PREFERENCE_KEYS = ["recentTimeFlowEnabled", "favoriteSort", "mobileCompactMode", "reduceGlassEffects", "autoFoldLongCards", "desktopSidebarWidth", "desktopSidebarCollapsed", "pinnedTags", "timeBuoyIntroDismissed"];
+const PREFERENCE_KEYS = ["recentTimeFlowEnabled", "favoriteSort", "mobileCompactMode", "hideMobileNativeCreateFab", "reduceGlassEffects", "autoFoldLongCards", "desktopSidebarWidth", "desktopSidebarCollapsed", "pinnedTags", "timeBuoyIntroDismissed"];
 
 function pickPreferences(value: object): Record<string, unknown> {
 	return Object.fromEntries(Object.entries(value).filter(([key]) => PREFERENCE_KEYS.includes(key)));

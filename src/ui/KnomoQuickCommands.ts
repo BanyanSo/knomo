@@ -1,16 +1,18 @@
+import { KNOMO_NEW_MEMO_ICON, KNOMO_RANDOM_REUNION_ICON, KNOMO_TIME_BUOY_ICON } from "../icons";
 import { t, type TranslationKey } from "../i18n";
 import type { Command } from "obsidian";
+import type { KnomoNavigatorCommand } from "./KnomoNavigatorView";
 
 const QUICK_COMMANDS = [
-	["new-memo", "command.newMemo"],
-	["random-revisit", "nav.random"],
-	["shuffle-day", "nav.shuffleDay"],
-	["time-buoy", "nav.timeBuoy"],
-	["record-stats", "nav.recordStats"],
-	["on-this-day", "filter.anniversary"],
-	["favorites", "favorite.title"],
-	["things", "nav.things"],
-] as const satisfies ReadonlyArray<readonly [string, TranslationKey]>;
+	["new-memo", "command.newMemo", KNOMO_NEW_MEMO_ICON],
+	["random-revisit", "nav.random", KNOMO_RANDOM_REUNION_ICON],
+	["shuffle-day", "nav.shuffleDay", "calendar-days"],
+	["time-buoy", "nav.timeBuoy", KNOMO_TIME_BUOY_ICON],
+	["record-stats", "nav.recordStats", "chart-column-increasing"],
+	["on-this-day", "filter.anniversary", "history"],
+	["favorites", "favorite.title", "star"],
+	["things", "nav.things", "list-todo"],
+] as const satisfies ReadonlyArray<readonly [string, TranslationKey, string]>;
 
 export type KnomoQuickCommand = typeof QUICK_COMMANDS[number][0];
 
@@ -19,17 +21,20 @@ export function isKnomoQuickCommand(value: unknown): value is KnomoQuickCommand 
 }
 
 export function createKnomoQuickCommands(execute: (command: KnomoQuickCommand) => Promise<void>): Command[] {
-	return QUICK_COMMANDS.map(([id, key]) => ({ id, name: t(key), callback: () => execute(id) }));
+	return QUICK_COMMANDS.map(([id, key, icon]) => ({ id, name: t(key), icon, callback: () => execute(id) }));
 }
 
 export interface QuickCommandView {
 	waitForQuickCommands(): Promise<boolean>;
+	isBusyForCommand?(): boolean;
 	executeQuickCommand(command: KnomoQuickCommand): void;
+	executeNavigatorCommand?(command: KnomoNavigatorCommand): void;
 }
 
 interface QuickCommandOptions<Leaf> {
 	getLeaves(): Leaf[];
 	getActiveLeaf(): Leaf | null;
+	isSidePanelLeaf?(leaf: Leaf): boolean;
 	createLeaf(): Leaf;
 	openLeaf(leaf: Leaf): Promise<void>;
 	loadLeaf(leaf: Leaf): Promise<void>;
@@ -45,6 +50,7 @@ export class KnomoQuickCommandController<Leaf> {
 	private revision = 0;
 	private disposed = false;
 	private target: Leaf | null = null;
+	private lastActiveMainLeaf: Leaf | null = null;
 	private opening: { leaf: Leaf; ready: Promise<void> } | null = null;
 
 	constructor(private readonly options: QuickCommandOptions<Leaf>) {}
@@ -55,24 +61,67 @@ export class KnomoQuickCommandController<Leaf> {
 	}
 
 	activeLeafChanged(leaf: Leaf | null): void {
+		if (leaf !== null) {
+			if (this.options.getLeaves().includes(leaf)) {
+				this.lastActiveMainLeaf = leaf;
+			} else if (!this.options.isSidePanelLeaf?.(leaf)) {
+				this.lastActiveMainLeaf = null;
+			}
+		}
 		if (this.target !== null && leaf !== this.target) this.cancel();
 	}
 
 	dispose(): void {
 		this.disposed = true;
+		this.lastActiveMainLeaf = null;
 		this.cancel();
 	}
 
+	selectTargetLeaf(): Leaf | null {
+		if (this.disposed) return null;
+		if (this.opening !== null) return this.opening.leaf;
+		const leaves = this.options.getLeaves();
+		const active = this.options.getActiveLeaf();
+		if (active !== null && leaves.includes(active)) {
+			this.lastActiveMainLeaf = active;
+			return active;
+		}
+		if (active !== null && this.options.isSidePanelLeaf?.(active)) {
+			if (this.lastActiveMainLeaf !== null && leaves.includes(this.lastActiveMainLeaf)) {
+				return this.lastActiveMainLeaf;
+			}
+		} else if (active !== null) {
+			this.lastActiveMainLeaf = null;
+		}
+		return leaves[0] ?? null;
+	}
+
 	async execute(command: KnomoQuickCommand): Promise<void> {
+		await this.runOnTargetView(
+			() => this.checkEnabled(command),
+			(view) => view.executeQuickCommand(command),
+		);
+	}
+
+	async executeNavigatorCommand(command: KnomoNavigatorCommand): Promise<boolean> {
+		return this.runOnTargetView(
+			() => command.type !== "nav" || command.nav !== "time-buoy" || this.checkEnabled("time-buoy"),
+			(view) => view.executeNavigatorCommand?.(command),
+		);
+	}
+
+	private async runOnTargetView(
+		checkEnabled: () => boolean,
+		invoke: (view: QuickCommandView) => void,
+	): Promise<boolean> {
 		this.cancel();
-		if (this.disposed || !this.checkEnabled(command)) return;
+		if (this.disposed || !checkEnabled()) return false;
 		const revision = this.revision;
 		const current = () => !this.disposed && revision === this.revision;
 		try {
 			const leaves = this.options.getLeaves();
-			const active = this.options.getActiveLeaf();
 			const opening = this.opening;
-			const leaf = opening?.leaf ?? (active !== null && leaves.includes(active) ? active : leaves[0]) ?? this.options.createLeaf();
+			const leaf = this.selectTargetLeaf() ?? this.options.createLeaf();
 			this.target = leaf;
 			if (opening !== null) {
 				await opening.ready;
@@ -85,25 +134,29 @@ export class KnomoQuickCommandController<Leaf> {
 				try { await task.ready; }
 				finally { if (this.opening === task) this.opening = null; }
 			}
-			if (!current() || !this.options.getLeaves().includes(leaf) || !this.checkEnabled(command)) return;
+			if (!current() || !this.options.getLeaves().includes(leaf) || !checkEnabled()) return false;
 			// 先加载休眠视图，等待期间用户切页时可以取消，避免迟到的 reveal 抢焦点。
 			await this.options.loadLeaf(leaf);
-			if (!current() || !this.options.getLeaves().includes(leaf)) return;
+			if (!current() || !this.options.getLeaves().includes(leaf)) return false;
 			const view = this.options.getView(leaf);
 			if (view === null || !await view.waitForQuickCommands()) {
 				if (current() && this.options.getLeaves().includes(leaf)) throw new Error("Knomo view did not initialize.");
-				return;
+				return false;
 			}
 			if (!current() || !this.options.getLeaves().includes(leaf)
-				|| this.options.getView(leaf) !== view || !this.checkEnabled(command)) return;
+				|| this.options.getView(leaf) !== view || !checkEnabled()) return false;
+			// 输入法组合或保存中不抢夺主视图焦点、不执行会打断当前会话的跳转。
+			if (view.isBusyForCommand?.()) return false;
 			await this.options.revealLeaf(leaf);
 			if (!current() || !this.options.getLeaves().includes(leaf)
-				|| this.options.getView(leaf) !== view || !this.checkEnabled(command)) return;
+				|| this.options.getView(leaf) !== view || !checkEnabled() || view.isBusyForCommand?.()) return false;
 			this.options.focusLeaf(leaf);
-			if (!current() || this.options.getActiveLeaf() !== leaf) return;
-			view.executeQuickCommand(command);
+			if (!current() || this.options.getActiveLeaf() !== leaf || view.isBusyForCommand?.()) return false;
+			invoke(view);
+			return true;
 		} catch (error) {
 			if (current()) this.options.showNotice(t("command.openFailed", { error: String(error) }));
+			return false;
 		} finally {
 			if (current()) this.target = null;
 		}

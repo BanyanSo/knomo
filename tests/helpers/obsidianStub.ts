@@ -178,7 +178,9 @@ function buildObsidianStub(): string {
 		"  registerDomEvent(target, type, listener, options) { target?.addEventListener?.(type, listener, options); this.register(() => target?.removeEventListener?.(type, listener, options)); }",
 		"}",
 		"class Modal { constructor(app) { this.app = app; this.containerEl = app?.workspace?.containerEl ?? {}; this.modalEl = {}; this.contentEl = {}; this.titleEl = { setText() {} }; } open() {} close() {} }",
-		"class ItemView extends Component { constructor(leaf) { super(); this.leaf = leaf; this.app = leaf?.app; this.containerEl = leaf?.containerEl ?? {}; this.contentEl = this.containerEl; } getState() { return {}; } async setState() {} }",
+		"class ItemView extends Component { constructor(leaf) { super(); this.leaf = leaf; this.app = leaf?.app; this.containerEl = leaf?.containerEl ?? {}; this.contentEl = this.containerEl; } addAction() { return null; } getState() { return {}; } async setState() {} }",
+		"class WorkspaceMobileDrawer { constructor() { this.collapsed = true; } expand() { this.collapsed = false; } collapse() { this.collapsed = true; } toggle() { this.collapsed = !this.collapsed; } }",
+		"class WorkspaceSidedock { constructor() { this.collapsed = false; } expand() { this.collapsed = false; } collapse() { this.collapsed = true; } toggle() { this.collapsed = !this.collapsed; } }",
 		"class Scope { constructor(parent) { this.parent = parent; } register() {} }",
 		"class Plugin extends Component {}",
 		"let apiVersion = '1.11.0';",
@@ -193,6 +195,6 @@ function buildObsidianStub(): string {
 		"function prepareFuzzySearch(query) { return (text) => String(text).includes(query) ? { score: 0, matches: [] } : null; }",
 		"function renderResults(el, text) { el.setText(text); }",
 		"class MarkdownRenderer { static async render() {} }",
-		"module.exports = { requireApiVersion, MarkdownView, Component, TFile, TFolder, Vault, normalizePath, moment, getLanguage, setIcon, addIcon, Notice, Platform, Modal, ItemView, Scope, Plugin, PluginSettingTab, Setting, SettingGroup, AbstractInputSuggest, getAllTags, prepareFuzzySearch, renderResults, MarkdownRenderer };",
+		"module.exports = { requireApiVersion, MarkdownView, Component, TFile, TFolder, Vault, normalizePath, moment, getLanguage, setIcon, addIcon, Notice, Platform, Modal, ItemView, WorkspaceMobileDrawer, WorkspaceSidedock, Scope, Plugin, PluginSettingTab, Setting, SettingGroup, AbstractInputSuggest, getAllTags, prepareFuzzySearch, renderResults, MarkdownRenderer };",
 	].join("\n");
 }

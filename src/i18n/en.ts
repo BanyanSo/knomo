@@ -138,6 +138,7 @@ export const en: Record<TranslationKey, string> = {
 	"beyondToday.secondHalf": "{{year}} · Second Half",
 	"app.openKnomo": "Open Knomo",
 	"command.newMemo": "New memo",
+	"command.searchMemos": "Search memos",
 	"command.openNavigatorSidebar": "Open navigation sidebar",
 	"command.timeBuoyDisabled": "Enable Time buoy in Knomo settings first.",
 	"command.openFailed": "Could not open the Knomo feature. Please try again: {{error}}",

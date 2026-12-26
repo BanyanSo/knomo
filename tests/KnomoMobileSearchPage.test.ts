@@ -21,6 +21,10 @@ test("renders mobile search page input, close action, quick chips, and results",
 	assert.equal(elements.pageEl.find(".knomo-mobile-search-content")?.hasClass("knomo-mobile-search-content"), true);
 	assert.equal(elements.inputEl.getAttr("type"), "search");
 	assert.equal(elements.inputEl.getAttr("aria-labelledby"), "mobile-search-label");
+	assert.equal(elements.inputEl.getAttr("autocomplete"), "off");
+	assert.equal(elements.inputEl.getAttr("autocorrect"), "off");
+	assert.equal(elements.inputEl.getAttr("autocapitalize"), "off");
+	assert.equal(elements.inputEl.getAttr("spellcheck"), "false");
 	assert.equal(elements.closeButtonEl.getAttr("data-action"), "close-mobile-search");
 	assert.equal(elements.closeButtonEl.getAttr("data-icon"), "x");
 	assert.deepEqual(elements.quickListEl.findAll("[data-search-date]").map((item) => item.getAttr("data-search-date")), [

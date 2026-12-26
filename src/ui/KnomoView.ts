@@ -190,6 +190,7 @@ import { registerMobileComposerActionGesture, type MobileComposerAction } from "
 import { MobileHeaderTitleController } from "./MobileHeaderTitleController";
 import {
 	measureMobileHeaderOffsets,
+	measureNativeMobileHeaderOffsets,
 	MOBILE_DRAWER_TOP_DEFAULT,
 	MOBILE_SEARCH_TOP_DEFAULT,
 } from "./mobileHeaderMetrics";
@@ -783,7 +784,7 @@ export class KnomoView extends ItemView {
 	}
 
 	private get mobileSearchPageOpen(): boolean {
-		return this.mobileSearchController.isOpen;
+		return this.mobileSearchController?.isOpen === true;
 	}
 
 	private set mobileSearchPageOpen(open: boolean) {
@@ -851,7 +852,7 @@ export class KnomoView extends ItemView {
 			renderChevron: (container) => {
 				setIcon(container.createSpan({ cls: "knomo-title-chevron" }), "chevron-down");
 			},
-			canToggleScopeMenu: () => this.activeNav !== "record-stats",
+			canToggleScopeMenu: () => this.activeNav !== "record-stats" && !this.mobileSearchPageOpen && !this.relationsPage?.isOpen,
 			onToggleScopeMenu: keyboard => this.toggleScopeMenu(keyboard),
 		});
 		this.mobileImagePickerFocusGuard = new MobileImagePickerFocusGuard({
@@ -1194,6 +1195,7 @@ export class KnomoView extends ItemView {
 			},
 			closeCardMenu: () => {
 				this.activeMenuMemoId = null;
+				this.mobileMenuController?.close("favorite-sort");
 			},
 			syncRootState: () => this.syncRootState(),
 			getCardFlowScrollTop: () => this.getCardFlowScrollTop(),
@@ -1422,6 +1424,26 @@ export class KnomoView extends ItemView {
 				if (this.activeNav === "record-stats") this.returnFromRecordStats();
 				if (this.composerOpen && this.mobileComposerController.getPhase?.() !== "closing") this.focusComposerInputNow();
 				else this.openComposer();
+				return;
+			}
+			if (command === "search-memos") {
+				if (this.currentLayout === "mobile" && this.app?.workspace?.getActiveViewOfType && this.app.workspace.getActiveViewOfType(KnomoView) !== this) return;
+				if (this.relationsPage?.isOpen) this.relationsPage.close(false);
+				this.mobileComposerController.clearFocus();
+				if (this.composerOpen) {
+					this.closeComposerKeepingDraft();
+				}
+				if (this.currentLayout === "mobile") {
+					this.openMobileSearchPage({ focusInput: true });
+					return;
+				}
+				if (this.activeNav === "record-stats") this.returnFromRecordStats();
+				this.openDesktopSearch();
+				const searchInput = this.getVisibleDesktopSearchInput();
+				if (searchInput !== null && searchInput.isConnected) {
+					try { searchInput.focus({ preventScroll: true }); }
+					catch { searchInput.focus(); }
+				}
 				return;
 			}
 			if (this.mobileSearchPageOpen) this.closeMobileSearchPage();
@@ -4460,7 +4482,8 @@ export class KnomoView extends ItemView {
 			},
 			onClose: () => trigger.setAttr("aria-expanded", "false"),
 			onReturnToView: isCurrent => this.containerEl.win.requestAnimationFrame(() => {
-				if (!isCurrent() || this.trashViewClosed || this.mobileSearchPageOpen !== mobileSearch) return;
+				if (!isCurrent() || this.trashViewClosed || this.mobileSearchPageOpen !== mobileSearch
+					|| this.app.workspace.getActiveViewOfType(KnomoView) !== this) return;
 				const root = mobileSearch ? this.mobileSearchResultsEl : this.cardFlowEl;
 				const current = root?.querySelector<HTMLButtonElement>(".knomo-favorite-sort");
 				if (current?.isConnected && canFocusSurface(current)) current.focus({ preventScroll: true });
@@ -4818,7 +4841,28 @@ export class KnomoView extends ItemView {
 			this.resetMobileTopOffsets(root);
 			return;
 		}
-		const metrics = measureMobileHeaderOffsets(this.findMobileViewHeader(), this.containerEl.win.innerHeight);
+		const doc = this.containerEl?.doc ?? root.ownerDocument;
+		const win = this.containerEl?.win ?? doc.defaultView;
+		const nativeEnv = getMobileNativeEnvironment(doc, Platform.isMobile);
+		if (nativeEnv.nativeChrome) {
+			const metrics = measureNativeMobileHeaderOffsets(this.findMobileViewHeader(), {
+				doc,
+				viewportWidth: win?.innerWidth ?? 0,
+				viewportHeight: win?.innerHeight ?? 0,
+				nativeBar: nativeEnv.nativeBar,
+			});
+			root.toggleClass("is-native-search-inline", metrics.searchMode === "inline");
+			root.toggleClass("is-native-search-below", metrics.searchMode === "below-header");
+			root.setCssProps({
+				"--knomo-mobile-drawer-top": `${metrics.drawerTop}px`,
+				"--knomo-mobile-search-top": `${metrics.searchTop}px`,
+				"--knomo-mobile-search-inline-inset": metrics.searchMode === "inline" ? `${metrics.searchInlineInset}px` : "0px",
+			});
+			return;
+		}
+		root.removeClass("is-native-search-inline");
+		root.removeClass("is-native-search-below");
+		const metrics = measureMobileHeaderOffsets(this.findMobileViewHeader(), win?.innerHeight ?? 0);
 		if (metrics === null) {
 			this.resetMobileTopOffsets(root);
 			return;
@@ -4826,13 +4870,17 @@ export class KnomoView extends ItemView {
 		root.setCssProps({
 			"--knomo-mobile-drawer-top": `${metrics.drawerTop}px`,
 			"--knomo-mobile-search-top": `${metrics.searchTop}px`,
+			"--knomo-mobile-search-inline-inset": "0px",
 		});
 	}
 
 	private resetMobileTopOffsets(root: HTMLElement): void {
+		root.removeClass("is-native-search-inline");
+		root.removeClass("is-native-search-below");
 		root.setCssProps({
 			"--knomo-mobile-drawer-top": MOBILE_DRAWER_TOP_DEFAULT,
 			"--knomo-mobile-search-top": MOBILE_SEARCH_TOP_DEFAULT,
+			"--knomo-mobile-search-inline-inset": "0px",
 		});
 	}
 
@@ -4856,9 +4904,14 @@ export class KnomoView extends ItemView {
 			this.removeMobileHeaderActions();
 			return;
 		}
+		// 按最上层可操作页面优先级决定顶栏：引用详情 > 移动搜索 > 记录统计 > 常规列表。
 		if (this.relationsPage?.isOpen) {
 			this.removeMobileSearchHeaderAction();
 			this.ensureMobileRecordStatsBackAction();
+			return;
+		}
+		if (this.mobileSearchPageOpen) {
+			this.removeMobileHeaderActions();
 			return;
 		}
 		if (this.activeNav === "record-stats") {
@@ -4883,12 +4936,16 @@ export class KnomoView extends ItemView {
 		if (!titleEl?.instanceOf(HTMLElement)) {
 			return;
 		}
+		const isRelations = !!this.relationsPage?.isOpen;
+		const isRecordStats = this.activeNav === "record-stats" || isRelations;
+		const interactive = !isRecordStats && !this.mobileSearchPageOpen;
 		this.mobileHeaderTitleController.sync({
 			headerEl,
 			titleEl,
-			isRecordStats: this.activeNav === "record-stats" || !!this.relationsPage?.isOpen,
-			scopeMenuOpen: this.scopeMenuOpen,
-			label: this.relationsPage?.isOpen ? t("relations.title") : getMobileTitleLabel(this.getTitleState()),
+			isRecordStats,
+			interactive,
+			scopeMenuOpen: interactive && this.scopeMenuOpen,
+			label: isRelations ? t("relations.title") : getMobileTitleLabel(this.getTitleState()),
 		});
 	}
 
@@ -4967,10 +5024,12 @@ export class KnomoView extends ItemView {
 		focusInput?: boolean;
 		changeIntent?: CardFlowChangeIntent;
 	} = {}): void {
-		if (!this.mobileSearchPageOpen) this.mobileSearchOpeningFavoriteSort = this.getMainFavoriteSort();
+		const wasOpen = this.mobileSearchPageOpen;
+		if (!wasOpen) this.mobileSearchOpeningFavoriteSort = this.getMainFavoriteSort();
 		this.mobileMenuController?.close("favorite-sort");
 		this.recordStatsCountsController?.clear();
-		if (this.activeNav === "things" || this.activeNav === "favorites") {
+		// 仅首次打开时按勾事记/拾星集条件初始化；已打开状态下重入（如 search-memos）保留未提交草稿。
+		if (!wasOpen && (this.activeNav === "things" || this.activeNav === "favorites")) {
 			this.mobileSearchController.searchQuery = this.searchQuery;
 			this.mobileSearchController.searchDateFilter = this.searchDateFilter;
 			this.mobileSearchController.searchRecordStatsFilter = null;
@@ -6901,6 +6960,7 @@ export class KnomoView extends ItemView {
 					page.addEventListener("scroll", () => this.memoMarkdownRenderer.prioritizeVisible("relations", page), { passive: true });
 				}
 				this.renderScopeState(); this.syncMobileHeaderActions();
+				if (this.rootEl) this.syncMobileTopOffsets(this.rootEl);
 				if (!open) {
 					this.memoMarkdownRenderer.clear("relations"); this.relationCards?.refresh();
 					if (this.isRecordStatsPageVisible()) this.renderRecordStatsPage(true);
@@ -7582,15 +7642,28 @@ export class KnomoView extends ItemView {
 	private handleMobileBack(event: Event): void {
 		if (event.defaultPrevented || !Platform.isMobile || this.trashViewClosed
 			|| this.app.workspace.getActiveViewOfType(KnomoView) !== this) return;
-		// 宿主 Menu 和 Modal 自己管理历史返回，避免同一次返回再关闭底层。
+		// 宿主 Menu、Modal 和当前前景输入面的输入法选词优先处理各自的返回事件，避免同一次返回再关闭底层。
 		if (this.mobileMenuController?.kind || this.containerEl.doc.querySelector(".modal-container")) return;
+		const composerActive = this.composerOpen;
+		const searchForeground = this.mobileSearchPageOpen && !composerActive && !this.mobileDrawerOpen && !this.relationsPage?.isOpen;
+		if (
+			(composerActive && (this.composerIsComposing || this.inputEl?.composer.composing))
+			|| (searchForeground && this.mobileSearchController?.session?.draft?.composing)
+		) return;
 		let handled = true;
 		if (this.timeBuoyPickerState !== null) this.closeTimeBuoyPicker(true);
-		else if (this.composerOpen && this.mobileComposerController.isKeyboardOpen()) this.inputEl?.blur();
-		else {
+		else if (composerActive && this.mobileComposerController.isKeyboardOpen()) this.inputEl?.blur();
+		else if (
+			searchForeground
+			&& this.mobileSearchController?.input
+			&& this.containerEl.doc.activeElement === this.mobileSearchController.input
+		) {
+			this.mobileSearchController.input.blur();
+		} else {
 			handled = this.userActionController.closeMobileSurface();
 			if (!handled && this.relationsPage?.isOpen) { handled = true; this.relationsPage.back(false); }
 			if (!handled && this.randomDayOpen) { handled = true; void this.returnFromRandomDay(); }
+			if (!handled && this.activeNav === "record-stats") { handled = true; this.returnFromRecordStats(); }
 		}
 		if (handled) { event.preventDefault(); event.stopImmediatePropagation(); }
 	}
@@ -7598,6 +7671,12 @@ export class KnomoView extends ItemView {
 	private async handleRootKeydown(event: KeyboardEvent): Promise<void> {
 		// IME 首尾按键可能缺少 isComposing，保留 229 以免误触页面操作。
 		if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+		if (event.key === "Escape" && this.containerEl.doc.querySelector(".modal-container")) {
+			return;
+		}
+		if (event.key === "Escape" && this.currentLayout === "mobile" && this.mobileMenuController?.kind) {
+			return;
+		}
 		if (event.key === "Escape" && this.timeBuoyPickerState !== null) {
 			event.preventDefault();
 			event.stopPropagation();
@@ -7618,6 +7697,11 @@ export class KnomoView extends ItemView {
 		if (!event.defaultPrevented && event.key === "Escape" && this.randomDayOpen) {
 			event.preventDefault();
 			await this.returnFromRandomDay();
+			return;
+		}
+		if (!event.defaultPrevented && event.key === "Escape" && this.activeNav === "record-stats") {
+			event.preventDefault();
+			this.returnFromRecordStats();
 		}
 	}
 
@@ -9922,7 +10006,12 @@ export class KnomoView extends ItemView {
 				if (owner?.contains(target) && canFocusSurface(owner))
 					button = target.closest<HTMLElement>("[data-memo-time-open='daily'], button[data-knomo-fold-control], .knomo-favorite-sort");
 			}
-			if (!button && this.relationsPage?.isOpen && this.mobileRecordStatsBackActionEl?.contains(target)
+			if (!button && this.mobileSearchPageOpen && !this.relationsPage?.isOpen) {
+				const closeButton = this.mobileSearchController?.closeButton;
+				if (closeButton?.contains(target)) button = closeButton;
+			}
+			if (!button && (this.relationsPage?.isOpen || (this.activeNav === "record-stats" && !this.mobileSearchPageOpen))
+				&& this.mobileRecordStatsBackActionEl?.contains(target)
 				&& this.rootEl && canFocusSurface(this.rootEl)) button = this.mobileRecordStatsBackActionEl;
 			return button?.closest("[inert], [hidden], [aria-hidden='true'], :disabled, [aria-disabled='true']") ? null : button;
 		}));

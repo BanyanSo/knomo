@@ -39,6 +39,10 @@ export function renderKnomoMobileSearchPage(
 			type: "search",
 			placeholder: t("search.label"),
 			"aria-labelledby": searchLabelId,
+			autocomplete: "off",
+			autocorrect: "off",
+			autocapitalize: "off",
+			spellcheck: "false",
 		},
 	});
 	const closeButtonEl = header.createEl("button", {

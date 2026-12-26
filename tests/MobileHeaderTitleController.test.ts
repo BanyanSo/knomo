@@ -144,6 +144,52 @@ test("mobile header title restores old title before binding a replacement elemen
 	assert.equal(harness.registrations.length, 4);
 });
 
+test("mobile header title disables click and keyboard focus when interactive is false during mobile search", () => {
+	const harness = createHarness();
+	let blurCount = 0;
+	const doc = { activeElement: harness.title.asHtml() };
+	Object.assign(harness.title, {
+		ownerDocument: doc,
+		blur: () => {
+			blurCount += 1;
+			doc.activeElement = null as unknown as HTMLElement;
+		},
+	});
+	harness.controller.sync({
+		headerEl: harness.header.asHtml(),
+		titleEl: harness.title.asHtml(),
+		isRecordStats: false,
+		interactive: true,
+		scopeMenuOpen: true,
+		label: "All memos",
+	});
+	assert.equal(harness.title.getAttr("role"), "button");
+	assert.equal(harness.title.getAttr("tabindex"), "0");
+	assert.notEqual(harness.title.find(".knomo-title-chevron"), null);
+
+	harness.setCanToggleScopeMenu(false);
+	harness.controller.sync({
+		headerEl: harness.header.asHtml(),
+		titleEl: harness.title.asHtml(),
+		isRecordStats: false,
+		interactive: false,
+		scopeMenuOpen: false,
+		label: "All memos",
+	});
+	harness.dispatch("click");
+	harness.dispatch("keydown", { key: "Enter" });
+	harness.dispatch("keydown", { key: " " });
+
+	assert.equal(harness.toggleCount, 0);
+	assert.equal(blurCount, 1);
+	assert.equal(harness.header.hasClass("knomo-record-stats-header"), false);
+	assert.equal(harness.title.getAttr("role"), null);
+	assert.equal(harness.title.getAttr("aria-haspopup"), null);
+	assert.equal(harness.title.getAttr("aria-expanded"), null);
+	assert.equal(harness.title.getAttr("tabindex"), null);
+	assert.equal(harness.title.find(".knomo-title-chevron"), null);
+});
+
 interface Registration {
 	target: HTMLElement;
 	type: "click" | "keydown";

@@ -421,6 +421,30 @@ body.is-mobile.is-phone:is(.is-floating-nav, .auto-full-screen) .workspace-leaf-
 	--knomo-mobile-feed-top: max(var(--view-top-spacing, 0px), var(--knomo-mobile-header-clearance));
 }
 
+/* 原生手机界面：移除 Knomo 重复顶栏模糊带，按原生顶部避让统一主列表、统计、浮标、引用详情、空态和废纸篓首项位置。 */
+body.is-mobile.has-native-chrome .workspace-leaf-content[data-type="knomo-view"] .view-header {
+	background: transparent;
+	backdrop-filter: none;
+	-webkit-backdrop-filter: none;
+}
+
+body.is-mobile.is-phone.has-native-chrome .workspace-leaf-content[data-type="knomo-view"] .view-header::before {
+	content: none;
+	display: none;
+}
+
+body.is-mobile.is-phone.has-native-chrome .workspace-leaf-content[data-type="knomo-view"] {
+	--knomo-mobile-header-bottom-space: 0px;
+	--knomo-mobile-header-clearance: max(
+		var(--native-header-inset, 0px),
+		calc(
+			var(--view-header-top-offset, var(--safe-area-inset-top, env(safe-area-inset-top, 0px))) +
+			var(--view-header-height, 44px)
+		)
+	);
+	--knomo-mobile-feed-top: max(var(--view-top-spacing, 0px), var(--knomo-mobile-header-clearance));
+}
+
 body.is-mobile.is-phone .workspace-leaf-content[data-type="knomo-view"] > .view-content {
 	/* 扩展滚动视图区，而不是把磨砂层向正常卡片延伸。 */
 	grid-area: 1 / 1;
@@ -456,7 +480,7 @@ body.is-mobile .workspace-leaf-content[data-type="knomo-view"] .view-header.knom
 	border: 0;
 }
 
-body.is-mobile .workspace-leaf-content[data-type="knomo-view"] .view-actions .view-action:not(.knomo-mobile-header-action) {
+body.is-mobile:not(.has-native-chrome) .workspace-leaf-content[data-type="knomo-view"] .view-actions .view-action:not(.knomo-mobile-header-action) {
 	display: none;
 }
 
@@ -1792,18 +1816,37 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 }
 
 .knomo-plugin .knomo-mobile-search-page {
-	--knomo-mobile-search-end-space: calc(var(--size-4-4) + env(safe-area-inset-bottom, 0px));
+	--knomo-mobile-search-end-space: calc(var(--size-4-4) + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
 	position: fixed;
 	inset: 0;
 	z-index: 9990;
 	display: flex;
 	flex-direction: column;
 	gap: 0;
-	padding: var(--knomo-mobile-search-top) max(16px, env(safe-area-inset-right)) 0 max(16px, env(safe-area-inset-left));
+	padding:
+		var(--knomo-mobile-search-top)
+		max(16px, var(--safe-area-inset-right, env(safe-area-inset-right, 0px)))
+		0
+		max(16px, var(--safe-area-inset-left, env(safe-area-inset-left, 0px)));
 	background: transparent;
 	opacity: 0;
 	pointer-events: none;
 	transition: opacity var(--knomo-transition-drawer-fade);
+}
+
+.knomo-plugin.is-layout-mobile.is-native-mobile .knomo-mobile-search-page {
+	--knomo-mobile-search-end-space: calc(
+		var(--size-4-4) +
+		var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)) +
+		max(var(--mobile-toolbar-height, 0px), 56px)
+	);
+}
+
+.knomo-plugin.is-layout-mobile.is-native-mobile.is-native-bar .knomo-mobile-search-page {
+	--knomo-mobile-search-end-space: calc(
+		var(--size-4-4) +
+		var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))
+	);
 }
 
 .knomo-plugin.is-mobile-search-open .knomo-mobile-search-page,
@@ -1892,6 +1935,74 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 .knomo-plugin .knomo-mobile-search-close svg {
 	width: 24px;
 	height: 24px;
+}
+
+/* 原生手机搜索：共用同一 DOM 与搜索会话，关闭键内嵌于搜索框右侧且命中不小于 44×44px，屏蔽默认清空键避免混淆。 */
+.knomo-plugin.is-layout-mobile.is-native-mobile .knomo-mobile-search-header {
+	gap: 0;
+	height: 44px;
+	min-height: 44px;
+	padding: 0;
+	border: 1px solid var(--knomo-soft-border);
+	border-radius: 22px;
+	background: var(--knomo-surface);
+	box-shadow: var(--knomo-card-shadow);
+}
+
+.knomo-plugin.is-layout-mobile.is-native-mobile .knomo-mobile-search-wrap {
+	height: 100%;
+	min-height: 42px;
+	padding: 0 0 0 14px;
+	border: 0;
+	border-radius: 22px 0 0 22px;
+	background: transparent;
+	box-shadow: none;
+}
+
+.knomo-plugin.is-layout-mobile.is-native-mobile .knomo-mobile-search-wrap .knomo-search-input {
+	padding-right: 4px;
+}
+
+.knomo-plugin.is-layout-mobile.is-native-mobile .knomo-mobile-search-wrap .knomo-search-input::-webkit-search-cancel-button,
+.knomo-plugin.is-layout-mobile.is-native-mobile .knomo-mobile-search-wrap .knomo-search-input::-webkit-search-decoration {
+	-webkit-appearance: none;
+	appearance: none;
+	display: none;
+}
+
+.knomo-plugin.is-layout-mobile.is-native-mobile .knomo-mobile-search-close {
+	flex: 0 0 auto;
+	width: 44px;
+	min-width: 44px;
+	height: 44px;
+	min-height: 44px;
+	border-radius: 50%;
+	color: var(--text-muted);
+	background: transparent;
+	box-shadow: none;
+}
+
+.knomo-plugin.is-layout-mobile.is-native-mobile .knomo-mobile-search-close svg {
+	width: 20px;
+	height: 20px;
+}
+
+/* 安全居中布局仅内缩搜索栏行，快捷日期与结果区仍使用完整宽度。 */
+.knomo-plugin.is-layout-mobile.is-native-mobile.is-native-search-inline .knomo-mobile-search-header {
+	margin-inline-start: max(
+		0px,
+		calc(
+			var(--knomo-mobile-search-inline-inset, 0px) -
+			max(16px, var(--safe-area-inset-left, env(safe-area-inset-left, 0px)))
+		)
+	);
+	margin-inline-end: max(
+		0px,
+		calc(
+			var(--knomo-mobile-search-inline-inset, 0px) -
+			max(16px, var(--safe-area-inset-right, env(safe-area-inset-right, 0px)))
+		)
+	);
 }
 
 .knomo-plugin .knomo-mobile-search-quick {

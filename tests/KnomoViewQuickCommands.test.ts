@@ -279,3 +279,102 @@ test("左栏导航切页保护编辑句柄、引用上下文与选区，输入�
 	h.view.executeNavigatorCommand({ type: "nav", nav: "time-buoy" });
 	assert.deepEqual(h.events, []);
 });
+
+test("search-memos 命令在移动端与桌面端主动打开并聚焦搜索，且保留草稿与编辑上下文", async () => {
+	// 移动端：收起输入保留编辑与引用，关闭引用详情，以 focusInput: true 打开移动搜索
+	const mobile = await harness();
+	const editing = { observationHandle: { revision: "rev-search" } };
+	let mobileOpenOptions: Record<string, unknown> | null = null;
+	let relationsClosed = 0;
+	mobile.view.currentLayout = "mobile";
+	mobile.view.composerOpen = true;
+	mobile.view.editingMemo = editing;
+	mobile.view.quoteReferenceText = "ref";
+	Object.assign(mobile.view, {
+		relationsPage: { isOpen: true, close: () => { relationsClosed += 1; } },
+		openMobileSearchPage: (options: Record<string, unknown>) => {
+			mobileOpenOptions = options;
+			mobile.events.push("open-mobile-search");
+		},
+	});
+	mobile.view.executeQuickCommand("search-memos");
+	assert.equal(relationsClosed, 1);
+	assert.equal(mobile.view.composerOpen, false);
+	assert.equal(mobile.view.editingMemo, editing);
+	assert.equal(mobile.view.quoteReferenceText, "ref");
+	assert.deepEqual(mobileOpenOptions, { focusInput: true });
+	assert.deepEqual(mobile.events, ["clear-focus", "open-mobile-search"]);
+
+	// 桌面端（宽屏与窄屏）：若在记录统计先返回列表，再打开并聚焦可见搜索输入框
+	for (const layout of ["desktop-wide", "desktop-narrow"] as const) {
+		const desktop = await harness();
+		desktop.view.currentLayout = layout;
+		desktop.state.setSidebarNav("record-stats");
+		let focusedInput = "";
+		const makeInput = (name: string) => ({
+			isConnected: true,
+			focus: () => { focusedInput = name; },
+		});
+		Object.assign(desktop.view, {
+			desktopSearchInputEl: makeInput("desktop-wide"),
+			compactInlineSearchInputEl: makeInput("desktop-narrow"),
+			compactSearchInputEl: null,
+			returnFromRecordStats: () => {
+				desktop.state.returnFromRecordStats();
+				desktop.events.push("return-from-stats");
+			},
+			syncCardMenuState: () => {},
+		});
+		desktop.view.executeQuickCommand("search-memos");
+		assert.equal(desktop.state.activeNav, "all", layout);
+		assert.equal(desktop.state.desktopSearchOpen, true, layout);
+		assert.equal(focusedInput, layout, layout);
+		assert.deepEqual(desktop.events, ["clear-focus", "return-from-stats"]);
+	}
+
+	// 保存中或输入法组合时不中断当前会话
+	const busy = await harness();
+	busy.view.currentLayout = "mobile";
+	busy.view.composerOpen = true;
+	busy.view.isSaving = true;
+	Object.assign(busy.view, {
+		openMobileSearchPage: () => { busy.events.push("unexpected-search"); },
+	});
+	busy.view.executeQuickCommand("search-memos");
+	assert.deepEqual(busy.events, []);
+	assert.equal(busy.view.composerOpen, true);
+
+	// 勾事记/拾星集已打开移动搜索时再次执行 search-memos，不得覆写尚未提交的搜索草稿
+	for (const nav of ["things", "favorites"] as const) {
+		const scoped = await harness();
+		scoped.view.currentLayout = "mobile";
+		scoped.state.setSidebarNav(nav);
+		const queryWrites: string[] = [];
+		const openCalls: Array<Record<string, unknown>> = [];
+		let mobileOpen = false;
+		const controller = {
+			get isOpen() { return mobileOpen; },
+			set searchQuery(value: string) { queryWrites.push(value); },
+			searchDateFilter: null as unknown,
+			searchRecordStatsFilter: null as unknown,
+			openPage: (options: Record<string, unknown>) => {
+				mobileOpen = true;
+				openCalls.push(options);
+			},
+		};
+		Object.assign(scoped.view, {
+			mobileSearchController: controller,
+			mobileMenuController: { close: () => {} },
+			recordStatsCountsController: { clear: () => {} },
+			getMainFavoriteSort: () => (nav === "favorites" ? "note" : undefined),
+		});
+		// 首次打开：从视图同步初始条件
+		scoped.view.executeQuickCommand("search-memos");
+		assert.equal(queryWrites.length, 1, `${nav}: 首次打开应初始化搜索条件`);
+		assert.deepEqual(openCalls, [{ focusInput: true }], nav);
+		// 搜索已打开且用户正在输入未提交草稿：再次触发只聚焦不覆写
+		scoped.view.executeQuickCommand("search-memos");
+		assert.equal(queryWrites.length, 1, `${nav}: 已打开状态下重入不得覆写未提交搜索草稿`);
+		assert.deepEqual(openCalls, [{ focusInput: true }, { focusInput: true }], nav);
+	}
+});

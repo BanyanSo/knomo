@@ -1,10 +1,11 @@
-import { KNOMO_NEW_MEMO_ICON, KNOMO_RANDOM_REUNION_ICON, KNOMO_TIME_BUOY_ICON } from "../icons";
+import { KNOMO_NEW_MEMO_ICON, KNOMO_RANDOM_REUNION_ICON, KNOMO_SEARCH_ICON, KNOMO_TIME_BUOY_ICON } from "../icons";
 import { t, type TranslationKey } from "../i18n";
 import type { Command } from "obsidian";
 import type { KnomoNavigatorCommand } from "./KnomoNavigatorView";
 
 const QUICK_COMMANDS = [
 	["new-memo", "command.newMemo", KNOMO_NEW_MEMO_ICON],
+	["search-memos", "command.searchMemos", KNOMO_SEARCH_ICON],
 	["random-revisit", "nav.random", KNOMO_RANDOM_REUNION_ICON],
 	["shuffle-day", "nav.shuffleDay", "calendar-days"],
 	["time-buoy", "nav.timeBuoy", KNOMO_TIME_BUOY_ICON],

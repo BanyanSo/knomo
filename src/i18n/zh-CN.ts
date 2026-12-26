@@ -136,6 +136,7 @@ export const zhCN = {
 	"beyondToday.secondHalf": "{{year}}·后半程",
 	"app.openKnomo": "打开 Knomo",
 	"command.newMemo": "新建 Memo",
+	"command.searchMemos": "搜索笔记",
 	"command.openNavigatorSidebar": "打开导航侧栏",
 	"command.timeBuoyDisabled": "请先在 Knomo 设置中启用时光浮标。",
 	"command.openFailed": "无法进入 Knomo 功能，请重试：{{error}}",

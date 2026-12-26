@@ -114,6 +114,7 @@ export class MobileSearchController {
 	private readonly imageCache = new MemoCardImageCache();
 	private pageEl: HTMLElement | null = null;
 	private inputEl: HTMLInputElement | null = null;
+	private closeButtonEl: HTMLButtonElement | null = null;
 	private resultsEl: HTMLElement | null = null;
 	readonly session = new SearchSession();
 	private displayedQueryContextKey = "";
@@ -197,6 +198,10 @@ export class MobileSearchController {
 		return this.inputEl;
 	}
 
+	get closeButton(): HTMLButtonElement | null {
+		return this.closeButtonEl;
+	}
+
 	get results(): HTMLElement | null {
 		return this.resultsEl;
 	}
@@ -273,6 +278,7 @@ export class MobileSearchController {
 		});
 		this.pageEl = page.pageEl;
 		this.inputEl = page.inputEl;
+		this.closeButtonEl = page.closeButtonEl;
 		this.resultsEl = page.resultsEl;
 		this.options.bindImageRoot?.(this.resultsEl);
 		bindSearchInput({
@@ -428,6 +434,7 @@ export class MobileSearchController {
 		this.pageEl?.detach();
 		this.pageEl = null;
 		this.inputEl = null;
+		this.closeButtonEl = null;
 		this.resultsEl = null;
 	}
 

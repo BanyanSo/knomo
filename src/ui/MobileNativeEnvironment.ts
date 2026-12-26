@@ -68,11 +68,12 @@ export function readCssPixelProperty(el: Element | null | undefined, property: s
 	return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
 }
 
-function resolveCssLengthProperty(doc: Document, property: string): number {
+export function resolveCssLengthProperty(doc: Document | null | undefined, property: string): number {
+	if (!doc?.body) return 0;
 	const direct = readCssPixelProperty(doc.body, property) || readCssPixelProperty(doc.documentElement, property);
 	if (direct > 0) return direct;
 	const win = doc.defaultView;
-	if (!doc.body || !win || typeof win.getComputedStyle !== "function") return 0;
+	if (!win || typeof win.getComputedStyle !== "function") return 0;
 	const raw = win.getComputedStyle(doc.body).getPropertyValue(property).trim()
 		|| win.getComputedStyle(doc.documentElement).getPropertyValue(property).trim();
 	if (!raw || PLAIN_PIXEL_LENGTH.test(raw) || typeof doc.createElement !== "function") return 0;

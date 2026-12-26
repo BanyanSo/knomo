@@ -104,12 +104,41 @@ test("所有功能 URL 命令逐一走真实 QuickCommandController 并复用同
 test("缺失、空值和非 allow-list 命令不打开 View，也不执行命令", async () => {
 	const h = harness();
 	h.handler({ action: "knomo" });
-	for (const command of ["", " ", "New-memo", "new-memo ", "clear-trash", "constructor", "toString", "%6Eew-memo"]) {
+	for (const command of [
+		"", " ", "New-memo", "new-memo ", "clear-trash",
+		"open-navigator-sidebar", "open-quick-filter-sidebar",
+		"constructor", "toString", "%6Eew-memo",
+	]) {
 		h.handler({ action: "knomo", command });
 	}
 	await h.flush();
 	assert.equal(h.state.created, 0);
 	assert.deepEqual(h.calls, []);
+});
+
+test("URL search-memos 在允许列表中，等待布局就绪且不依赖原生界面标识，取消或覆盖时只执行最新一次", async () => {
+	const h = harness();
+	h.state.layoutReady = false;
+	h.handler({ action: "knomo", command: "search-memos" });
+	assert.equal(h.state.created, 0);
+	assert.deepEqual(h.calls, []);
+	h.layout();
+	await h.flush();
+	assert.equal(h.state.created, 1);
+	assert.deepEqual(h.calls, ["search-memos"]);
+
+	// 连续调用与取消：仅有效请求执行一次
+	const h2 = harness();
+	let resolve!: (ready: boolean) => void;
+	let entered!: () => void;
+	const waiting = new Promise<void>((done) => { entered = done; });
+	h2.state.ready = () => new Promise<boolean>((done) => { resolve = done; entered(); });
+	h2.handler({ action: "knomo", command: "search-memos" });
+	await waiting;
+	h2.controller.cancel();
+	resolve(true);
+	await h2.flush();
+	assert.deepEqual(h2.calls, []);
 });
 
 test("布局恢复前不创建 View，只执行最后一个合法请求；非法请求不替换它", async () => {

@@ -41,6 +41,7 @@ test("原生手机顶栏表面、六类子页顶部留白与居中/通栏搜索�
 			--size-4-6: 24px;
 			--radius-s: 6px;
 			--border-width: 1px;
+			--font-normal: 400;
 			--interactive-accent: #6c7bf0;
 			--text-on-accent: #fff;
 		}
@@ -178,17 +179,25 @@ test("原生手机顶栏表面、六类子页顶部留白与居中/通栏搜索�
 						const headerStyle = getComputedStyle(header);
 						const beforeStyle = getComputedStyle(header, "::before");
 						const headerRect = header.getBoundingClientRect();
+						const title = document.querySelector<HTMLElement>(".view-header-title.knomo-mobile-title")!;
+						const titleStyle = getComputedStyle(title);
 						const firstRect = document.querySelector<HTMLElement>(".fixture-first")!.getBoundingClientRect();
 						return {
 							headerBlur: headerStyle.backdropFilter,
 							beforeContent: beforeStyle.content,
 							headerBottom: Math.round(headerRect.bottom),
 							firstTop: Math.round(firstRect.top),
+							titleFontSize: titleStyle.fontSize,
+							titleFontWeight: titleStyle.fontWeight,
+							titleGap: titleStyle.gap,
 						};
 					});
 					const ctx = `${theme}/${navMode}/${surface.name}`;
 					assert.equal(result.headerBlur, "none", `${ctx}: 原生顶栏不得叠加 Knomo 模糊带`);
 					assert.equal(result.beforeContent, "none", `${ctx}: 原生顶栏不得渲染 ::before 模糊层`);
+					assert.equal(result.titleFontSize, "17px", `${ctx}: 原生移动端顶栏标题应采用 --knomo-text-ui-large (17px)`);
+					assert.equal(result.titleFontWeight, "400", `${ctx}: 原生移动端顶栏标题字重应为 var(--font-normal)`);
+					assert.equal(result.titleGap, "0px", `${ctx}: 原生移动端去掉下拉图标后不应保留多余 gap`);
 					assert.ok(result.firstTop >= result.headerBottom + 8, `${ctx}: 首项须避开原生顶栏 (${result.firstTop} vs ${result.headerBottom})`);
 					if (surface.name !== "empty-state") {
 						assert.ok(result.firstTop <= result.headerBottom + 12, `${ctx}: 首项不得重复叠加顶部留白 (${result.firstTop} vs ${result.headerBottom})`);
@@ -343,16 +352,22 @@ test("原生手机顶栏表面、六类子页顶部留白与居中/通栏搜索�
 			const nonNative = await page.evaluate(() => {
 				const headerBefore = getComputedStyle(document.getElementById("header")!, "::before").content;
 				const closeBg = getComputedStyle(document.getElementById("search-close")!).backgroundColor;
+				const title = document.querySelector<HTMLElement>(".view-header-title.knomo-mobile-title")!;
+				const titleStyle = getComputedStyle(title);
 				const input = document.getElementById("search-input") as HTMLInputElement;
 				return {
 					headerBefore,
 					closeBg,
+					titleFontSize: titleStyle.fontSize,
+					titleGap: titleStyle.gap,
 					sameInput: input === (window as unknown as { __origInput: HTMLInputElement }).__origInput,
 					value: input.value,
 				};
 			});
 			assert.notEqual(nonNative.headerBefore, "none", `${theme}: 关闭原生界面后恢复顶栏材质`);
 			assert.notEqual(nonNative.closeBg, "rgba(0, 0, 0, 0)", `${theme}: 关闭原生界面后恢复外置圆钮背景`);
+			assert.equal(nonNative.titleFontSize, "15px", `${theme}: 非原生移动端顶栏标题应保持 15px`);
+			assert.equal(nonNative.titleGap, "4px", `${theme}: 非原生移动端顶栏标题应保持原下拉间距`);
 			assert.equal(nonNative.sameInput, true);
 			assert.equal(nonNative.value, "中文搜索测试");
 		}

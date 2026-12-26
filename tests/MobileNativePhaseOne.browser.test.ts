@@ -137,14 +137,14 @@ test("原生手机基础布局与左栏在多尺寸、横竖屏与亮暗主题�
 						</div>
 						<span class="knomo-visually-hidden" id="stats-label">统计</span>
 						<div class="knomo-sidebar-stats">
-							<div class="knomo-stat"><div class="knomo-stat-value">42</div><div class="knomo-stat-label">笔记</div></div>
+							<div class="knomo-stat"><div class="knomo-stat-value" id="first-stat-value">42</div><div class="knomo-stat-label" id="first-stat-label">笔记</div></div>
 							<div class="knomo-stat"><div class="knomo-stat-value">12</div><div class="knomo-stat-label">标签</div></div>
 							<div class="knomo-stat"><div class="knomo-stat-value">8</div><div class="knomo-stat-label">图片</div></div>
 						</div>
 						<span class="knomo-visually-hidden" id="nav-label">范围</span>
 						<nav class="knomo-nav" id="nav-menu">
-							<button type="button" class="knomo-nav-button is-active" data-nav="all">全部笔记</button>
-							<button type="button" class="knomo-nav-button" data-nav="things">勾事记</button>
+							<button type="button" class="knomo-nav-button is-active" data-nav="all"><span class="knomo-button-icon" id="first-nav-icon">I</span><span class="knomo-button-label">全部笔记</span></button>
+							<button type="button" class="knomo-nav-button" data-nav="things"><span class="knomo-button-icon">I</span><span class="knomo-button-label">勾事记</span></button>
 						</nav>
 						<div class="knomo-tag-section">
 							<div class="knomo-section-label" id="all-tags-label">全部标签</div>
@@ -165,6 +165,9 @@ test("原生手机基础布局与左栏在多尺寸、横竖屏与亮暗主题�
 			const root = document.getElementById("nav-root")!;
 			const brandTitleRect = document.getElementById("brand-title")!.getBoundingClientRect();
 			const brandSubtitleRect = document.getElementById("brand-subtitle")!.getBoundingClientRect();
+			const firstStatValueRect = document.getElementById("first-stat-value")!.getBoundingClientRect();
+			const firstStatLabelRect = document.getElementById("first-stat-label")!.getBoundingClientRect();
+			const firstNavIconRect = document.getElementById("first-nav-icon")!.getBoundingClientRect();
 			const statsLabelRect = document.getElementById("stats-label")!.getBoundingClientRect();
 			const navLabelRect = document.getElementById("nav-label")!.getBoundingClientRect();
 			const navMenuRect = document.getElementById("nav-menu")!.getBoundingClientRect();
@@ -179,6 +182,11 @@ test("原生手机基础布局与左栏在多尺寸、横竖屏与亮暗主题�
 				position: getComputedStyle(root).position,
 				scrollable: root.scrollHeight > root.clientHeight,
 				brandVisible: brandTitleRect.height > 10 && brandSubtitleRect.height > 10,
+				brandTitleLeft: Math.round(brandTitleRect.left),
+				brandSubtitleLeft: Math.round(brandSubtitleRect.left),
+				firstStatValueLeft: Math.round(firstStatValueRect.left),
+				firstStatLabelLeft: Math.round(firstStatLabelRect.left),
+				firstNavIconLeft: Math.round(firstNavIconRect.left),
 				hiddenLabelsCollapsed: statsLabelRect.width <= 1 && statsLabelRect.height <= 1 && navLabelRect.width <= 1 && navLabelRect.height <= 1,
 				allTagsGapTop: Math.round(allTagsLabelRect.top - navMenuRect.bottom),
 				allTagsGapBottom: Math.round(allTagsListRect.top - allTagsLabelRect.bottom),
@@ -192,6 +200,10 @@ test("原生手机基础布局与左栏在多尺寸、横竖屏与亮暗主题�
 		assert.notEqual(navMetrics.position, "fixed", "宿主左栏不得套用原内部抽屉 fixed 定位");
 		assert.equal(navMetrics.scrollable, true, "长标签树应可在左栏内滚动");
 		assert.equal(navMetrics.brandVisible, true, "左栏应显示 Knomo 品牌标题与副标题");
+		assert.equal(navMetrics.brandTitleLeft, navMetrics.firstNavIconLeft, `原生左栏 Knomo 标题应与菜单图标左对齐 (${navMetrics.brandTitleLeft} vs ${navMetrics.firstNavIconLeft})`);
+		assert.equal(navMetrics.brandSubtitleLeft, navMetrics.firstNavIconLeft, `原生左栏副标题应与菜单图标左对齐 (${navMetrics.brandSubtitleLeft} vs ${navMetrics.firstNavIconLeft})`);
+		assert.equal(navMetrics.firstStatValueLeft, navMetrics.firstNavIconLeft, `原生左栏统计数字应与菜单图标左对齐 (${navMetrics.firstStatValueLeft} vs ${navMetrics.firstNavIconLeft})`);
+		assert.equal(navMetrics.firstStatLabelLeft, navMetrics.firstNavIconLeft, `原生左栏统计标签应与菜单图标左对齐 (${navMetrics.firstStatLabelLeft} vs ${navMetrics.firstNavIconLeft})`);
 		assert.equal(navMetrics.hiddenLabelsCollapsed, true, "统计与范围无障碍文本不得在左栏可见占位");
 		assert.equal(navMetrics.allTagsGapTop, 12, "全部标签与上方导航的间距应与原侧边栏一致（12px）");
 		assert.equal(navMetrics.allTagsGapBottom, 8, "全部标签与下方标签列表的间距应与原侧边栏一致（8px）");
@@ -262,37 +274,125 @@ test("原生手机基础布局与左栏在多尺寸、横竖屏与亮暗主题�
 		});
 		assert.deepEqual(desktopParity.navigator, desktopParity.legacy, "桌面宿主左栏的「全部标签」上下间距与标签行高应与原侧边栏一致");
 
-		// 验证原生手机下 Composer 键盘收起避让宿主底栏、键盘展开时不叠加多余底边距
+		// 验证原生手机下 Composer 键盘收起避让宿主底栏、键盘展开时不叠加多余底边距，且工具栏右端避让原生关闭键盘按钮
 		await page.setViewportSize({ width: 393, height: 852 });
 		await page.setContent(`<style>
 			${css}
 			body {
 				margin: 0;
 				--safe-area-inset-bottom: 34px;
+				--safe-area-inset-right: 0px;
 				--mobile-toolbar-height: 56px;
 				--background-primary: #fff;
+				--interactive-accent: #6c7bf0;
+				--text-on-accent: #fff;
 			}
 		</style>
 		<body class="is-mobile has-native-chrome theme-light">
 			<div id="layer" class="knomo-plugin is-layout-mobile knomo-mobile-composer-layer is-active is-open is-native-mobile">
 				<div class="knomo-mobile-composer-stage">
 					<div class="knomo-mobile-composer-content">
-						<div id="composer" class="knomo-composer"><div class="knomo-composer-bar" style="height:44px"></div></div>
+						<div id="composer" class="knomo-composer">
+							<div id="bar" class="knomo-composer-bar">
+								<div class="knomo-tool-group">
+									<button type="button" class="knomo-tool-button">#</button>
+									<button type="button" class="knomo-tool-button">I</button>
+									<button type="button" class="knomo-tool-button">T</button>
+								</div>
+								<div class="knomo-composer-actions">
+									<button type="button" id="cancel-edit" class="knomo-cancel-edit-button">取消编辑</button>
+									<button type="button" id="send-btn" class="knomo-send-button">S</button>
+								</div>
+							</div>
+						</div>
 					</div>
 				</div>
 			</div>
 		</body>`);
 
-		const composerPadding = await page.evaluate(() => {
+		const composerMetrics = await page.evaluate(() => {
 			const layer = document.getElementById("layer")!;
 			const composer = document.getElementById("composer")!;
+			const toolGroup = composer.querySelector<HTMLElement>(".knomo-tool-group")!;
+			const firstToolBtn = toolGroup.querySelector<HTMLElement>(".knomo-tool-button")!;
+			const sendBtn = document.getElementById("send-btn")!;
+			const cancelBtn = document.getElementById("cancel-edit")!;
+			const measureRightGap = () => Math.round(window.innerWidth - sendBtn.getBoundingClientRect().right);
+			const centerY = (rect: DOMRect) => rect.top + rect.height / 2;
+
 			const closedKeyboardPad = parseFloat(getComputedStyle(composer).paddingBottom);
+			const closedSendRightGap = measureRightGap();
+			const closedSendCenterDelta = Math.round(centerY(sendBtn.getBoundingClientRect()) - centerY(firstToolBtn.getBoundingClientRect()));
+
 			layer.classList.add("is-keyboard-open");
 			const openKeyboardPad = parseFloat(getComputedStyle(composer).paddingBottom);
-			return { closedKeyboardPad, openKeyboardPad };
+			const openSendRect = sendBtn.getBoundingClientRect();
+			const openToolBtnRect = firstToolBtn.getBoundingClientRect();
+			const openCancelRect = cancelBtn.getBoundingClientRect();
+			const openToolGroupRect = toolGroup.getBoundingClientRect();
+			const openSendCenterDelta = Math.round(centerY(openSendRect) - centerY(openToolBtnRect));
+			const openCancelCenterDelta = Math.round(centerY(openCancelRect) - centerY(openToolBtnRect));
+			const openSendBefore = getComputedStyle(sendBtn, "::before");
+			const openSendCircleWidth = Math.round(parseFloat(openSendBefore.width));
+			const openSendCircleHeight = Math.round(parseFloat(openSendBefore.height));
+			const openSendCircleRadius = openSendBefore.borderTopLeftRadius;
+			const openCancelStyle = getComputedStyle(cancelBtn);
+			const openSendRightGap = measureRightGap();
+			const circleInset = (openSendRect.width - openSendCircleWidth) / 2;
+			const visualCircleRightGap = Math.round(openSendRightGap + circleInset);
+			const cancelLeftVisualGap = Math.round(
+				(openCancelRect.left + parseFloat(openCancelStyle.paddingLeft)) - openToolGroupRect.right,
+			);
+			const cancelRightVisualGap = Math.round(
+				(openSendRect.left + circleInset) - (openCancelRect.right - parseFloat(openCancelStyle.paddingRight)),
+			);
+
+			layer.classList.remove("is-native-mobile");
+			const nonNativeOpenSendRect = sendBtn.getBoundingClientRect();
+			const nonNativeOpenSendRightGap = measureRightGap();
+
+			return {
+				closedKeyboardPad,
+				openKeyboardPad,
+				closedSendRightGap,
+				closedSendCenterDelta,
+				openSendRightGap,
+				openSendCenterDelta,
+				openCancelCenterDelta,
+				visualCircleRightGap,
+				openSendWidth: Math.round(openSendRect.width),
+				openSendHeight: Math.round(openSendRect.height),
+				openSendCircleWidth,
+				openSendCircleHeight,
+				openSendCircleRadius,
+				openCancelWidth: Math.round(openCancelRect.width),
+				cancelLeftVisualGap,
+				cancelRightVisualGap,
+				nonNativeOpenSendWidth: Math.round(nonNativeOpenSendRect.width),
+				nonNativeOpenSendRightGap,
+			};
 		});
-		assert.ok(composerPadding.closedKeyboardPad >= 90, `收键盘保留草稿时应避让底栏，实际=${composerPadding.closedKeyboardPad}`);
-		assert.ok(composerPadding.openKeyboardPad <= 12, `展开软键盘时不得重复叠加底栏高度，实际=${composerPadding.openKeyboardPad}`);
+		assert.ok(composerMetrics.closedKeyboardPad >= 90, `收键盘保留草稿时应避让底栏，实际=${composerMetrics.closedKeyboardPad}`);
+		assert.ok(composerMetrics.openKeyboardPad <= 12, `展开软键盘时不得重复叠加底栏高度，实际=${composerMetrics.openKeyboardPad}`);
+		assert.equal(composerMetrics.openSendWidth, 44, "原生移动端保存按钮触控宽度应保持 44px");
+		assert.equal(composerMetrics.openSendHeight, 44, "原生移动端保存按钮触控高度应保持 44px");
+		assert.equal(composerMetrics.openSendCircleWidth, 44, "原生移动端保存按钮视觉正圆直径应与原生关闭圆钮一致 (44px)");
+		assert.equal(composerMetrics.openSendCircleHeight, 44, "原生移动端保存按钮视觉正圆高度应为 44px");
+		assert.equal(composerMetrics.openSendCircleRadius, "50%", "原生移动端保存按钮应为正圆");
+		assert.equal(
+			composerMetrics.visualCircleRightGap,
+			64,
+			`原生键盘展开时保存按钮视觉圆右缘应距视口 64px（相对左缘 52px 的原生圆钮保留 12px 间距），实际=${composerMetrics.visualCircleRightGap}`,
+		);
+		assert.equal(composerMetrics.cancelLeftVisualGap, 12, `取消编辑文字左侧视觉间距应为 12px，实际=${composerMetrics.cancelLeftVisualGap}`);
+		assert.equal(composerMetrics.cancelRightVisualGap, 12, `取消编辑文字右侧视觉间距应为 12px，实际=${composerMetrics.cancelRightVisualGap}`);
+		assert.equal(composerMetrics.openSendCenterDelta, -4, `原生键盘展开时保存按钮中心应相对工具栏上移 4px 以对齐原生关闭圆钮，实际=${composerMetrics.openSendCenterDelta}`);
+		assert.equal(composerMetrics.openCancelCenterDelta, 0, `取消编辑按钮应保持与工具栏垂直居中，不受保存按钮微调影响，实际=${composerMetrics.openCancelCenterDelta}`);
+		assert.equal(composerMetrics.closedSendCenterDelta, 0, `键盘收起时保存按钮应回归与工具栏垂直居中，实际=${composerMetrics.closedSendCenterDelta}`);
+		assert.ok(composerMetrics.openCancelWidth >= 44, "编辑模式取消编辑按钮应完整可见");
+		assert.ok(composerMetrics.closedSendRightGap <= 20, `键盘收起时工具栏应恢复全宽，实际右距=${composerMetrics.closedSendRightGap}`);
+		assert.equal(composerMetrics.nonNativeOpenSendWidth, 58, "非原生移动端应保持原 58px 胶囊保存按钮");
+		assert.ok(composerMetrics.nonNativeOpenSendRightGap <= 20, `非原生移动端键盘展开时不应增加右侧避让，实际右距=${composerMetrics.nonNativeOpenSendRightGap}`);
 
 		// 验证真实 Chromium 下 --native-header-inset 为 calc() 表达式时可解析出真实像素长度
 		const envBundle = await build({

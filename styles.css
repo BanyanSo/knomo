@@ -10,6 +10,7 @@ body {
 	--knomo-app-background-primary: var(--background-primary);
 	--knomo-app-background-secondary: var(--background-secondary);
 	/* 普通 UI 与正文独立，body 浮层及其测量副本共享同一字号来源。 */
+	--knomo-text-ui-large: 17px;
 	--knomo-text-ui-medium: 15px;
 	--knomo-text-ui-base: 14px;
 	--knomo-text-meta: 13px;
@@ -497,6 +498,12 @@ body.is-mobile .workspace-leaf-content[data-type="knomo-view"] .view-header-titl
 	font-size: var(--knomo-text-ui-medium);
 	font-weight: var(--font-normal);
 	cursor: pointer;
+}
+
+body.is-mobile.has-native-chrome .workspace-leaf-content[data-type="knomo-view"] .view-header-title.knomo-mobile-title {
+	gap: 0;
+	font-size: var(--knomo-text-ui-large);
+	font-weight: var(--font-normal);
 }
 
 body.is-mobile .workspace-leaf-content[data-type="knomo-view"] .knomo-mobile-title-label {
@@ -3991,6 +3998,19 @@ body.is-sidebar-web-view .knomo-plugin.knomo-navigator-view .knomo-tag-toggle {
 	height: auto;
 }
 
+/* 原生界面左侧边栏：Knomo 品牌标题、副标题与统计数字同下方菜单图标统一按 16px 左缘对齐 */
+body.is-sidebar-web-view .knomo-plugin.knomo-navigator-view .knomo-sidebar-header,
+.knomo-plugin.knomo-navigator-view.is-sidebar-web-view .knomo-sidebar-header,
+body.is-sidebar-web-view .knomo-plugin.knomo-navigator-view .knomo-sidebar-stats,
+.knomo-plugin.knomo-navigator-view.is-sidebar-web-view .knomo-sidebar-stats {
+	padding-inline: 16px;
+}
+
+body.is-sidebar-web-view .knomo-plugin.knomo-navigator-view .knomo-stat,
+.knomo-plugin.knomo-navigator-view.is-sidebar-web-view .knomo-stat {
+	padding-inline: 0;
+}
+
 /* 右侧宿主面板：Knomo 筛选（仅关键词搜索、当前筛选、时间范围、内容筛选四区） */
 .workspace-leaf-content[data-type="knomo-quick-filter-view"] .view-content.knomo-quick-filter-host {
 	display: flex;
@@ -4003,7 +4023,7 @@ body.is-sidebar-web-view .knomo-plugin.knomo-navigator-view .knomo-tag-toggle {
 .knomo-plugin.knomo-quick-filter-view {
 	display: flex;
 	flex-direction: column;
-	gap: 16px;
+	gap: 18px;
 	flex: 1 1 auto;
 	width: 100%;
 	min-width: 0;
@@ -4031,217 +4051,322 @@ body.is-sidebar-web-view .knomo-plugin.knomo-quick-filter-view {
 		max(14px, var(--safe-area-inset-left, env(safe-area-inset-left, 0px)));
 }
 
-.knomo-quick-filter-section {
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-section {
 	display: flex;
 	flex-direction: column;
 	gap: 8px;
 	min-width: 0;
 }
 
-.knomo-quick-filter-section[hidden] {
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-section[hidden] {
 	display: none;
 }
 
-.knomo-quick-filter-section-title {
-	font-size: var(--font-ui-smaller);
-	font-weight: 600;
-	color: var(--text-muted);
-	letter-spacing: 0.01em;
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-section-title {
+	padding-inline: 4px;
+	font-size: var(--knomo-text-caption);
+	font-weight: var(--font-normal);
+	color: var(--text-faint);
+	line-height: 1.4;
 }
 
-.knomo-quick-filter-search-row {
+/* 一体化胶囊搜索条：承接 Knomo 移动搜索风格，外框承载边界与阴影，内层输入框彻底透明无框 */
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-search-row {
 	display: flex;
-	align-items: stretch;
-	gap: 8px;
+	align-items: center;
+	gap: 0;
+	height: 44px;
+	min-height: 44px;
+	padding: 0 3px 0 0;
 	min-width: 0;
+	border-radius: 22px;
+	border: 1px solid var(--knomo-soft-border);
+	background-color: var(--knomo-surface);
+	box-shadow: var(--knomo-card-shadow);
+	transition:
+		border-color var(--knomo-transition-control),
+		box-shadow var(--knomo-transition-control);
 }
 
-.knomo-quick-filter-input-wrap {
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-search-row:focus-within {
+	border-color: var(--knomo-accent);
+}
+
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-input-wrap {
 	position: relative;
 	display: flex;
 	align-items: center;
+	gap: 8px;
 	flex: 1 1 auto;
 	min-width: 0;
-	min-height: 44px;
-	padding: 0 10px 0 34px;
-	border-radius: var(--radius-m);
-	border: 1px solid var(--background-modifier-border);
-	background-color: var(--background-primary);
+	height: 100%;
+	min-height: 42px;
+	padding: 0 4px 0 14px;
+	border: 0;
+	border-radius: 22px 0 0 22px;
+	background: transparent;
+	box-shadow: none;
 }
 
-.knomo-quick-filter-input-wrap:focus-within {
-	border-color: var(--interactive-accent);
-}
-
-.knomo-quick-filter-input-wrap .knomo-search-icon {
-	position: absolute;
-	left: 10px;
-	top: 50%;
-	transform: translateY(-50%);
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-input-wrap .knomo-search-icon {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
+	flex: 0 0 auto;
 	width: 16px;
 	height: 16px;
-	color: var(--text-muted);
+	color: var(--text-faint);
 	pointer-events: none;
+	transform: rotate(-15deg);
 }
 
-.knomo-quick-filter-input {
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-input-wrap .knomo-search-icon svg {
+	width: 16px;
+	height: 16px;
+}
+
+/* 提高特异性彻底重置 Obsidian 移动端原生 input[type="search"] 样式，杜绝双层边框 */
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-input-wrap input[type="search"].knomo-quick-filter-input,
+.knomo-plugin.knomo-quick-filter-view input.knomo-quick-filter-input {
 	width: 100%;
 	min-width: 0;
-	min-height: 42px;
+	height: 100%;
+	min-height: 0;
+	margin: 0;
 	padding: 0;
-	border: none;
+	border: 0;
+	border-radius: 0;
 	background: transparent;
+	background-image: none;
 	color: var(--text-normal);
-	font-size: var(--font-ui-small);
+	font: inherit;
+	font-size: var(--knomo-text-ui-base);
+	line-height: 1.4;
+	box-shadow: none;
+	outline: 0;
+	-webkit-appearance: none;
+	appearance: none;
+	-webkit-tap-highlight-color: transparent;
+}
+
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-input-wrap input[type="search"].knomo-quick-filter-input:hover,
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-input-wrap input[type="search"].knomo-quick-filter-input:focus,
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-input-wrap input[type="search"].knomo-quick-filter-input:focus-visible,
+.knomo-plugin.knomo-quick-filter-view input.knomo-quick-filter-input:focus {
+	border: 0;
+	outline: 0;
+	background: transparent;
 	box-shadow: none;
 }
 
-.knomo-quick-filter-input:focus {
-	outline: none;
-	box-shadow: none;
+.knomo-plugin.knomo-quick-filter-view input.knomo-quick-filter-input::placeholder {
+	color: var(--text-faint);
 }
 
-.knomo-quick-filter-submit {
+.knomo-plugin.knomo-quick-filter-view input.knomo-quick-filter-input::-webkit-search-cancel-button,
+.knomo-plugin.knomo-quick-filter-view input.knomo-quick-filter-input::-webkit-search-decoration,
+.knomo-plugin.knomo-quick-filter-view input.knomo-quick-filter-input::-webkit-search-results-button,
+.knomo-plugin.knomo-quick-filter-view input.knomo-quick-filter-input::-webkit-search-results-decoration {
+	-webkit-appearance: none;
+	appearance: none;
+	display: none;
+}
+
+/* 内嵌提交按钮：保持 44px 触控命中区，视觉胶囊内嵌于搜索条右侧 */
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-submit {
+	position: relative;
+	z-index: 0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
 	flex: 0 0 auto;
 	min-width: 56px;
+	height: 44px;
 	min-height: 44px;
+	margin: 0;
 	padding: 0 14px;
-	border-radius: var(--radius-m);
-	border: 1px solid transparent;
-	background-color: var(--interactive-accent);
+	border: 0;
+	border-radius: 22px;
+	background: transparent;
+	box-shadow: none;
 	color: var(--text-on-accent);
-	font-size: var(--font-ui-small);
-	font-weight: 500;
+	font-size: var(--knomo-text-meta);
+	font-weight: var(--font-medium);
+	line-height: 1;
 	cursor: pointer;
 	white-space: nowrap;
 }
 
-.knomo-quick-filter-submit:hover {
-	background-color: var(--interactive-accent-hover);
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-submit::before {
+	content: "";
+	position: absolute;
+	inset: 5px 2px;
+	z-index: -1;
+	border-radius: 17px;
+	background-color: var(--knomo-accent);
+	transition: background-color var(--knomo-transition-control);
 }
 
-.knomo-quick-filter-current {
-	padding: 10px 12px;
-	border-radius: var(--radius-m);
-	border: 1px solid var(--background-modifier-border);
-	background-color: var(--background-primary);
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-submit:hover::before,
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-submit:active::before {
+	background-color: var(--knomo-accent-hover);
 }
 
-.knomo-quick-filter-current-head {
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-submit:focus-visible {
+	outline: 2px solid var(--knomo-accent);
+	outline-offset: -2px;
+}
+
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-current {
+	gap: 6px;
+	padding: 10px 12px 12px;
+	border-radius: var(--knomo-radius);
+	border: 1px solid var(--knomo-soft-border);
+	background-color: var(--knomo-surface);
+	box-shadow: var(--knomo-card-shadow);
+}
+
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-current .knomo-quick-filter-section-title {
+	padding-inline: 0;
+}
+
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-current-head {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
 	gap: 8px;
+	min-height: 32px;
 }
 
-.knomo-quick-filter-clear {
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-clear {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
 	min-width: 44px;
 	min-height: 44px;
-	margin: -8px -6px -8px 0;
+	margin-block: -6px;
+	margin-inline-end: -6px;
 	padding: 0 10px;
-	border: none;
-	border-radius: var(--radius-s);
+	border: 0;
+	border-radius: 8px;
 	background: transparent;
+	box-shadow: none;
 	color: var(--text-accent);
-	font-size: var(--font-ui-smaller);
-	font-weight: 500;
+	font-size: var(--knomo-text-meta);
+	font-weight: var(--font-medium);
 	cursor: pointer;
 	white-space: nowrap;
+	transition: background-color var(--knomo-transition-control);
 }
 
-.knomo-quick-filter-clear:hover {
-	background-color: var(--background-modifier-hover);
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-clear:hover,
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-clear:focus-visible {
+	background-color: var(--knomo-row-hover);
 }
 
-.knomo-quick-filter-clear[hidden],
-.knomo-quick-filter-summary-text[hidden],
-.knomo-quick-filter-status[hidden] {
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-clear[hidden],
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-summary-text[hidden],
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-status[hidden] {
 	display: none;
 }
 
-.knomo-quick-filter-summary-text {
-	font-size: var(--font-ui-small);
-	line-height: 1.45;
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-summary-text {
+	font-size: var(--knomo-text-ui-base);
+	line-height: 1.5;
 	color: var(--text-normal);
 	word-break: break-word;
 }
 
-.knomo-quick-filter-status {
-	font-size: var(--font-ui-smaller);
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-status {
+	font-size: var(--knomo-text-caption);
 	line-height: 1.4;
 	color: var(--text-muted);
 }
 
-.knomo-quick-filter-status.is-error {
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-status.is-error {
 	color: var(--text-error);
 }
 
-.knomo-quick-filter-chip-grid {
-	display: flex;
-	flex-wrap: wrap;
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-chip-grid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
 	gap: 8px;
 }
 
-.knomo-quick-filter-anniversary-row {
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-anniversary-row {
 	display: flex;
-	flex-wrap: wrap;
-	gap: 8px;
-	margin-top: 2px;
+	margin-top: 0;
 }
 
-.knomo-quick-filter-chip {
-	display: inline-flex;
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-chip {
+	display: flex;
 	align-items: center;
-	justify-content: center;
-	gap: 6px;
-	flex: 1 1 calc(50% - 4px);
-	min-width: max(44px, calc(50% - 4px));
+	justify-content: flex-start;
+	gap: 8px;
+	width: 100%;
+	min-width: 0;
 	min-height: 44px;
-	padding: 8px 12px;
-	border-radius: var(--radius-m);
-	border: 1px solid var(--background-modifier-border);
-	background-color: var(--background-primary);
+	margin: 0;
+	padding: 10px 12px;
+	border-radius: var(--knomo-radius);
+	border: 1px solid var(--knomo-soft-border);
+	background-color: var(--knomo-surface);
+	box-shadow: var(--knomo-card-shadow);
 	color: var(--text-normal);
-	font-size: var(--font-ui-small);
-	line-height: 1.3;
+	font-size: var(--knomo-text-ui-base);
+	font-weight: var(--font-normal);
+	line-height: 1.35;
 	text-align: left;
 	white-space: normal;
 	cursor: pointer;
+	transition:
+		background-color var(--knomo-transition-control),
+		border-color var(--knomo-transition-control),
+		color var(--knomo-transition-control);
 }
 
-.knomo-quick-filter-anniversary {
-	flex: 1 1 100%;
-	justify-content: flex-start;
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-anniversary {
+	width: 100%;
 }
 
-.knomo-quick-filter-chip:hover {
-	background-color: var(--background-modifier-hover);
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-chip:hover,
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-chip:focus-visible {
+	background-color: var(--knomo-row-hover);
 }
 
-.knomo-quick-filter-chip.is-active {
-	border-color: var(--interactive-accent);
-	background-color: color-mix(in srgb, var(--interactive-accent) 14%, var(--background-primary));
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-chip:focus-visible {
+	outline: 2px solid var(--knomo-accent);
+	outline-offset: -2px;
+}
+
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-chip.is-active {
+	border-color: var(--knomo-accent);
+	background-color: color-mix(in srgb, var(--knomo-accent) 12%, var(--knomo-surface));
+	box-shadow: none;
 	color: var(--text-accent);
-	font-weight: 500;
+	font-weight: var(--font-medium);
 }
 
-.knomo-quick-filter-chip-icon {
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-chip-icon {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
 	flex: 0 0 auto;
 	width: 16px;
 	height: 16px;
+	color: var(--text-muted);
+}
+
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-chip.is-active .knomo-quick-filter-chip-icon {
 	color: currentColor;
 }
 
-.knomo-quick-filter-chip-label {
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-chip-icon svg {
+	width: 16px;
+	height: 16px;
+}
+
+.knomo-plugin.knomo-quick-filter-view .knomo-quick-filter-chip-label {
 	min-width: 0;
 	overflow-wrap: anywhere;
 }
@@ -4373,6 +4498,9 @@ body.is-mobile .knomo-settings-page {
 /* 移动端 composer body layer：最终层级覆盖 */
 .knomo-mobile-composer-layer {
 	--knomo-mobile-composer-bottom-offset: 0px;
+	--knomo-native-keyboard-dismiss-clearance: 50px;
+	--knomo-native-send-button-size: 44px;
+	--knomo-native-send-button-keyboard-offset-y: -4px;
 	--knomo-mobile-composer-enter-motion: 280ms cubic-bezier(0.22, 0.08, 0.16, 1);
 	--knomo-mobile-composer-exit-motion: 210ms cubic-bezier(0.32, 0.06, 0.22, 1);
 	position: fixed;
@@ -4762,6 +4890,56 @@ body .knomo-mobile-create-fab.knomo-origin-hidden {
 
 .knomo-mobile-composer-layer .knomo-composer-bar {
 	flex: 0 0 auto;
+}
+
+/* 原生手机输入工具栏：保存按钮采用与原生关闭按钮一致的圆形，并统一工具区、取消编辑、保存与关闭按钮之间的水平视觉间距 */
+.knomo-mobile-composer-layer.knomo-plugin.is-layout-mobile.is-native-mobile .knomo-composer-bar {
+	gap: 8px;
+}
+
+.knomo-mobile-composer-layer.knomo-plugin.is-layout-mobile.is-native-mobile .knomo-composer-actions {
+	gap: 8px;
+	max-width: calc(100% - var(--knomo-touch-target) - 8px);
+}
+
+.knomo-mobile-composer-layer.knomo-plugin.is-layout-mobile.is-native-mobile .knomo-cancel-edit-button {
+	padding-inline: 4px;
+}
+
+.knomo-mobile-composer-layer.knomo-plugin.is-layout-mobile.is-native-mobile .knomo-send-button {
+	width: 44px;
+	min-width: 44px;
+	height: 44px;
+	min-height: 44px;
+	flex: 0 0 44px;
+	border-radius: 50%;
+}
+
+.knomo-mobile-composer-layer.knomo-plugin.is-layout-mobile.is-native-mobile .knomo-send-button::before {
+	width: var(--knomo-native-send-button-size);
+	height: var(--knomo-native-send-button-size);
+	border-radius: 50%;
+}
+
+.knomo-mobile-composer-layer.knomo-plugin.is-layout-mobile.is-native-mobile .knomo-send-button svg {
+	width: 22px;
+	min-width: 22px;
+	height: 22px;
+	min-height: 22px;
+	stroke-width: 2.1;
+}
+
+/* 原生手机软键盘展开时，工具栏右端避让键盘右上角原生关闭键盘圆形按钮，确保保存与取消编辑可首击操作 */
+.knomo-mobile-composer-layer.knomo-plugin.is-layout-mobile.is-native-mobile.is-keyboard-open .knomo-composer-bar {
+	padding-inline-end: calc(
+		var(--knomo-native-keyboard-dismiss-clearance) +
+		var(--safe-area-inset-right, env(safe-area-inset-right, 0px))
+	);
+}
+
+/* 原生手机软键盘展开时，仅微调保存圆形按钮垂直中心与原生关闭圆钮齐平，不影响工具栏位置 */
+.knomo-mobile-composer-layer.knomo-plugin.is-layout-mobile.is-native-mobile.is-keyboard-open .knomo-send-button {
+	transform: translateY(var(--knomo-native-send-button-keyboard-offset-y));
 }
 
 .knomo-tag-suggest-popover {

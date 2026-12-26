@@ -576,3 +576,311 @@ test("A8：原生手机菜单不依赖 .menu/.suggestion-bg/自定义标题节�
 		f.close();
 	}
 });
+
+test("原生移动端 onPaneMenu 仅在 more-options 注入全部笔记 11 项菜单与末尾独立分组「左侧边栏」", async () => {
+	const f = await createMobilePopupFixture();
+	const { Platform } = await import("obsidian");
+	const { KnomoView } = await import("../src/ui/KnomoView");
+	const { TITLE_MODE_OPTIONS } = await import("../src/ui/viewNavigation");
+	const { t } = await import("../src/i18n");
+	const platform = Platform as unknown as { isMobile: boolean };
+	const wasMobile = platform.isMobile;
+	const { win } = f;
+	const doc = win.document;
+
+	interface RecordedItem {
+		section: string | null;
+		title: string | null;
+		icon: string | null;
+		checked: boolean | null;
+		onClick: (() => void) | null;
+	}
+
+	const createFakeMenu = () => {
+		const items: RecordedItem[] = [];
+		const menu = {
+			addItem(cb: (item: unknown) => void) {
+				const record: RecordedItem = { section: null, title: null, icon: null, checked: null, onClick: null };
+				const builder = {
+					setSection(value: string) { record.section = value; return builder; },
+					setTitle(value: string) { record.title = value; return builder; },
+					setIcon(value: string) { record.icon = value; return builder; },
+					setChecked(value: boolean) { record.checked = value; return builder; },
+					onClick(handler: () => void) { record.onClick = handler; return builder; },
+				};
+				cb(builder);
+				items.push(record);
+				return menu;
+			},
+		};
+		return { menu: menu as unknown as Menu, items };
+	};
+
+	try {
+		const trace: string[] = [];
+		let openLeftSidebarResult = true;
+		let mobileSearchOpen = true;
+		let relationsOpen = true;
+		let composerOpen = true;
+		let activeNav = "favorites";
+		let isSaving = false;
+		let composerIsComposing = false;
+		let pendingSidebarResolve: ((value: boolean) => void) | null = null;
+		let useDeferredSidebar = false;
+		const view = Object.assign(f.view as unknown as Record<string, unknown>, {
+			containerEl: Object.assign(f.root, { doc, win }),
+			trashViewClosed: false,
+			composerOpen: true,
+			activeNav,
+			isSaving: false,
+			composerIsComposing: false,
+			mobileMenuController: {
+				close: (kind?: string) => { trace.push(`close-menu:${kind ?? "all"}`); },
+			},
+			navigatorBridge: {
+				openLeftSidebar: (isCurrent?: () => boolean) => {
+					trace.push("open-left-sidebar");
+					if (useDeferredSidebar) {
+						return new Promise<boolean>((resolve) => {
+							pendingSidebarResolve = (value: boolean) => resolve(isCurrent?.() === false ? false : value);
+						});
+					}
+					return Promise.resolve(openLeftSidebarResult);
+				},
+			},
+			getTitleState: () => ({
+				activeNav,
+				activeTag: null,
+				activeTagKey: null,
+				scopeFilter: "all",
+				searchQuery: "",
+				searchDateFilter: null,
+				recordStatsSearchFilter: null,
+			}),
+			closeCardMenu: () => { trace.push("close-card-menu"); },
+			cancelFavoriteRequest: () => { trace.push("cancel-favorite-request"); },
+			closeComposerKeepingDraft: () => {
+				composerOpen = false;
+				(view as { composerOpen: boolean }).composerOpen = false;
+				trace.push("close-composer-draft");
+			},
+			relationsPage: {
+				get isOpen() { return relationsOpen; },
+				close: () => { relationsOpen = false; trace.push("close-relations"); },
+			},
+			mobileSearchController: {
+				get isOpen() { return mobileSearchOpen; },
+				dismissForNavigation: () => { mobileSearchOpen = false; trace.push("dismiss-search"); },
+			},
+			timeBuoyViewController: { clear: () => { trace.push("clear-time-buoy"); } },
+			setTitleMode: (mode: string) => { trace.push(`mode:${mode}`); },
+			recoverMobileViewFocus: () => { trace.push("recover-focus"); },
+			toggleSidebar: () => { trace.push("fallback-toggle-sidebar"); },
+		});
+		Object.defineProperty(view, "isSaving", { configurable: true, get: () => isSaving });
+		Object.defineProperty(view, "composerIsComposing", { configurable: true, get: () => composerIsComposing });
+		Object.defineProperty(view, "mobileSearchPageOpen", { configurable: true, get: () => mobileSearchOpen });
+		view.isBusyForCommand = (KnomoView.prototype as unknown as { isBusyForCommand(): boolean }).isBusyForCommand.bind(view);
+		const invokePaneMenu = (source: string) => {
+			const recorded = createFakeMenu();
+			(KnomoView.prototype as unknown as { onPaneMenu(menu: Menu, source: string): void }).onPaneMenu.call(view, recorded.menu, source);
+			return recorded.items;
+		};
+
+		// 1. 桌面端与非原生移动端均不注入
+		platform.isMobile = false;
+		doc.body.classList.remove("is-mobile", "has-native-chrome");
+		assert.deepEqual(invokePaneMenu("more-options"), [], "桌面端 more-options 不应注入原生移动菜单项");
+
+		platform.isMobile = true;
+		doc.body.classList.add("is-mobile");
+		assert.deepEqual(invokePaneMenu("more-options"), [], "非原生移动端不应注入更多菜单项");
+
+		// 2. 原生移动端 tab-header 不注入，more-options 注入 11 项 + 末尾独立分组「左侧边栏」
+		doc.body.classList.add("has-native-chrome");
+		assert.deepEqual(invokePaneMenu("tab-header"), [], "tab-header 来源不应注入更多菜单项");
+
+		const items = invokePaneMenu("more-options");
+		assert.equal(items.length, TITLE_MODE_OPTIONS.length + 1);
+		for (let i = 0; i < TITLE_MODE_OPTIONS.length; i += 1) {
+			const expected = TITLE_MODE_OPTIONS[i];
+			assert.equal(items[i].title, expected.label);
+			assert.equal(items[i].icon, expected.icon);
+			assert.equal(items[i].section, `knomo-scope-${expected.group}`);
+			assert.equal(items[i].checked, expected.mode === "favorites");
+		}
+		const sidebarItem = items[items.length - 1];
+		assert.equal(sidebarItem.section, "knomo-pane-left-sidebar");
+		assert.equal(sidebarItem.title, t("menu.leftSidebar"));
+		assert.equal(sidebarItem.icon, "panel-left");
+		assert.equal(sidebarItem.checked, null);
+
+		// 3. 保存中或输入法组词期间，点击范围项和「左侧边栏」均不得中断当前编辑会话
+		isSaving = true;
+		items[0].onClick?.();
+		sidebarItem.onClick?.();
+		assert.deepEqual(trace, [], "保存期间不得执行菜单跳转或关闭输入框");
+		assert.equal(composerOpen, true);
+		isSaving = false;
+
+		composerIsComposing = true;
+		items[0].onClick?.();
+		sidebarItem.onClick?.();
+		assert.deepEqual(trace, [], "输入法组词期间不得执行菜单跳转或关闭输入框");
+		assert.equal(composerOpen, true);
+		composerIsComposing = false;
+
+		// 4. 点击范围菜单项应保护草稿、退出覆层、关闭拾星排序并取消在途拾星请求后再走 setTitleMode
+		items[0].onClick?.();
+		assert.equal(composerOpen, false);
+		assert.equal(relationsOpen, false);
+		assert.equal(mobileSearchOpen, false);
+		assert.deepEqual(trace, [
+			"close-card-menu",
+			"close-composer-draft",
+			"close-relations",
+			"dismiss-search",
+			"close-menu:favorite-sort",
+			"cancel-favorite-request",
+			"mode:all",
+			"recover-focus",
+		]);
+
+		// 5. 点击「左侧边栏」优先打开宿主左侧边栏，失败时回退内部侧栏；陈旧异步请求失效后不回退
+		trace.length = 0;
+		sidebarItem.onClick?.();
+		await Promise.resolve();
+		assert.deepEqual(trace, ["close-card-menu", "open-left-sidebar"]);
+
+		trace.length = 0;
+		openLeftSidebarResult = false;
+		sidebarItem.onClick?.();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		assert.deepEqual(trace, ["close-card-menu", "open-left-sidebar", "fallback-toggle-sidebar"]);
+
+		trace.length = 0;
+		useDeferredSidebar = true;
+		sidebarItem.onClick?.();
+		const staleResolve = pendingSidebarResolve as ((value: boolean) => void) | null;
+		useDeferredSidebar = false;
+		openLeftSidebarResult = true;
+		sidebarItem.onClick?.();
+		staleResolve?.(false);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		assert.deepEqual(trace, ["close-card-menu", "open-left-sidebar", "close-card-menu", "open-left-sidebar"], "被新请求取代的陈旧侧栏打开不得再回退打开内部侧栏");
+	} finally {
+		platform.isMobile = wasMobile;
+		doc.body.classList.remove("is-mobile", "has-native-chrome");
+		f.close();
+	}
+});
+
+test("openFixedLeftSidebar 固定打开左边侧边栏：左侧激活、缺失左侧补建、换边至右侧时不跳右侧", async () => {
+	const { WorkspaceMobileDrawer } = await import("obsidian");
+	const { openFixedLeftSidebar } = await import("../src/ui/KnomoSidePanelController");
+	const { KNOMO_NAVIGATOR_VIEW_TYPE } = await import("../src/constants");
+
+	// 场景 1：导航面板在左侧，直接 revealLeaf
+	const leftDrawer1 = new WorkspaceMobileDrawer();
+	const rightDrawer1 = new WorkspaceMobileDrawer();
+	const leftLeaf = { parent: leftDrawer1, getRoot: () => leftDrawer1 };
+	const revealed1: unknown[] = [];
+	const ok1 = await openFixedLeftSidebar(
+		{
+			leftSplit: leftDrawer1,
+			rightSplit: rightDrawer1,
+			getLeavesOfType: () => [leftLeaf],
+			revealLeaf: async (leaf: unknown) => { revealed1.push(leaf); leftDrawer1.expand(); },
+		} as unknown as import("obsidian").Workspace,
+		KNOMO_NAVIGATOR_VIEW_TYPE,
+	);
+	assert.equal(ok1, true);
+	assert.deepEqual(revealed1, [leftLeaf]);
+	assert.equal(leftDrawer1.collapsed, false);
+
+	// 场景 2：导航面板被用户换边到了右侧，绝不跳去右侧，固定展开 leftSplit
+	const leftDrawer2 = new WorkspaceMobileDrawer();
+	const rightDrawer2 = new WorkspaceMobileDrawer();
+	const rightLeaf = { parent: rightDrawer2, getRoot: () => rightDrawer2 };
+	const revealed2: unknown[] = [];
+	const ok2 = await openFixedLeftSidebar(
+		{
+			leftSplit: leftDrawer2,
+			rightSplit: rightDrawer2,
+			getLeavesOfType: () => [rightLeaf],
+			revealLeaf: async (leaf: unknown) => { revealed2.push(leaf); rightDrawer2.expand(); },
+		} as unknown as import("obsidian").Workspace,
+		KNOMO_NAVIGATOR_VIEW_TYPE,
+	);
+	assert.equal(ok2, true);
+	assert.deepEqual(revealed2, [], "导航面板在右侧时不得误跳去打开右侧边栏");
+	assert.equal(leftDrawer2.collapsed, false, "必须固定展开左边侧边栏");
+	assert.equal(rightDrawer2.collapsed, true, "右侧边栏应保持收起");
+
+	// 场景 3：尚未挂载时，在左侧补建并展开
+	const leftDrawer3 = new WorkspaceMobileDrawer();
+	const openedPanels: Array<[string, string]> = [];
+	const ok3 = await openFixedLeftSidebar(
+		{
+			leftSplit: leftDrawer3,
+			rightSplit: new WorkspaceMobileDrawer(),
+			getLeavesOfType: () => [],
+			revealLeaf: async () => {},
+		} as unknown as import("obsidian").Workspace,
+		KNOMO_NAVIGATOR_VIEW_TYPE,
+		async (type, side) => {
+			openedPanels.push([type, side]);
+			return {} as import("obsidian").WorkspaceLeaf;
+		},
+	);
+	assert.equal(ok3, true);
+	assert.deepEqual(openedPanels, [[KNOMO_NAVIGATOR_VIEW_TYPE, "left"]]);
+
+	// 场景 4：宿主无 leftSplit 且补建失败时返回 false
+	const ok4 = await openFixedLeftSidebar(
+		{
+			leftSplit: null,
+			rightSplit: null,
+			getLeavesOfType: () => [],
+			revealLeaf: async () => {},
+		} as unknown as import("obsidian").Workspace,
+		KNOMO_NAVIGATOR_VIEW_TYPE,
+		async () => null,
+	);
+	assert.equal(ok4, false);
+
+	// 场景 5：leftSplit 为 null 但存在非侧栏 leaf 时，绝不能因 null === null 误调用 revealLeaf
+	const revealed5: unknown[] = [];
+	const floatingLeaf = { parent: null, getRoot: () => null };
+	const ok5 = await openFixedLeftSidebar(
+		{
+			leftSplit: null,
+			rightSplit: null,
+			getLeavesOfType: () => [floatingLeaf],
+			revealLeaf: async (leaf: unknown) => { revealed5.push(leaf); },
+		} as unknown as import("obsidian").Workspace,
+		KNOMO_NAVIGATOR_VIEW_TYPE,
+	);
+	assert.equal(ok5, false);
+	assert.deepEqual(revealed5, [], "leftSplit 为空时不得误匹配非侧栏 leaf");
+
+	// 场景 6：openPanel 等待期间请求被取消/失效（isCurrent() 变 false），不得继续强行展开 leftSplit
+	const leftDrawer6 = new WorkspaceMobileDrawer();
+	let stillCurrent = true;
+	const ok6 = await openFixedLeftSidebar(
+		{
+			leftSplit: leftDrawer6,
+			rightSplit: new WorkspaceMobileDrawer(),
+			getLeavesOfType: () => [],
+			revealLeaf: async () => {},
+		} as unknown as import("obsidian").Workspace,
+		KNOMO_NAVIGATOR_VIEW_TYPE,
+		async () => {
+			stillCurrent = false;
+			return null;
+		},
+		() => stillCurrent,
+	);
+	assert.equal(ok6, false);
+	assert.equal(leftDrawer6.collapsed, true, "取消或销毁后不得继续强行展开左侧边栏");
+});

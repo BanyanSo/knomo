@@ -146,6 +146,7 @@ export const en: Record<TranslationKey, string> = {
 	"navigator.title": "Knomo Navigation",
 	"navigator.mountFailed": "Could not open the Knomo navigation sidebar. Try again or open the built-in navigation from the title menu.",
 	"navigator.openInternal": "Open Knomo navigation",
+	"menu.leftSidebar": "Left sidebar",
 	"quickFilter.title": "Knomo Filter",
 	"quickFilter.mountFailed": "Could not open the Knomo filter sidebar. Please try again.",
 	"quickFilter.section.search": "Keyword search",

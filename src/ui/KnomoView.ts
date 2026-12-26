@@ -589,6 +589,7 @@ export class KnomoView extends ItemView {
 	private readonly imagePreviewScrollLock = new ImagePreviewScrollLock();
 	private mobileMenuController: KnomoMobileMenu | null = null;
 	private closeDesktopFavoriteSort?: () => void;
+	private leftSidebarOpenRun = 0;
 	private mobileGlassSurfaces: Set<HTMLElement> | null = null;
 	private readonly mobileHeaderTitleController: MobileHeaderTitleController;
 	private readonly mobileImagePickerFocusGuard: MobileImagePickerFocusGuard;
@@ -830,6 +831,7 @@ export class KnomoView extends ItemView {
 		private readonly navigatorBridge?: {
 			onNavigationStateChanged?: () => void;
 			isNavigatorSidebarUnavailable?: () => boolean;
+			openLeftSidebar?: (isCurrent?: () => boolean) => Promise<boolean> | boolean | void;
 		},
 	) {
 		super(leaf);
@@ -1354,6 +1356,29 @@ export class KnomoView extends ItemView {
 
 	getIcon(): string {
 		return KNOMO_LOGO_ICON;
+	}
+
+	onPaneMenu(menu: Menu, source: string): void {
+		super.onPaneMenu(menu, source);
+		if (source !== "more-options" || !isNativeMobileChrome(this.containerEl.doc, Platform.isMobile)) {
+			return;
+		}
+		const mode = getCurrentTitleMode(this.getTitleState());
+		for (const option of TITLE_MODE_OPTIONS) {
+			menu.addItem((item) => item
+				.setSection(`knomo-scope-${option.group}`)
+				.setTitle(option.label)
+				.setIcon(option.icon)
+				.setChecked(option.mode === mode)
+				.onClick(() => this.selectMobilePaneTitleMode(option.mode)));
+		}
+		menu.addItem((item) => item
+			.setSection("knomo-pane-left-sidebar")
+			.setTitle(t("menu.leftSidebar"))
+			.setIcon("panel-left")
+			.onClick(() => {
+				void this.openLeftSidebarFromMenu();
+			}));
 	}
 
 	requestMobileNavbarSync(): void {
@@ -5138,6 +5163,7 @@ export class KnomoView extends ItemView {
 			titleEl,
 			isRecordStats,
 			interactive,
+			showChevron: !isNativeMobileChrome(this.containerEl.doc, Platform.isMobile),
 			scopeMenuOpen: interactive && this.scopeMenuOpen,
 			label: isRelations ? t("relations.title") : getMobileTitleLabel(this.getTitleState()),
 		});
@@ -8667,6 +8693,58 @@ export class KnomoView extends ItemView {
 		}
 		if (result.loadTrashMemos) {
 			void this.trashMemoController.loadTrashMemos();
+		}
+	}
+
+	private selectMobilePaneTitleMode(mode: TitleMode): void {
+		if (this.trashViewClosed || this.isBusyForCommand()) return;
+		this.closeCardMenu();
+		if (this.composerOpen) {
+			this.closeComposerKeepingDraft();
+		}
+		if (this.relationsPage?.isOpen) {
+			this.relationsPage.close(false);
+		}
+		if (this.mobileSearchPageOpen) {
+			if (typeof this.mobileSearchController.dismissForNavigation === "function") {
+				this.mobileSearchController.dismissForNavigation();
+			} else {
+				this.closeMobileSearchPage();
+			}
+		}
+		if (this.activeNav === "time-buoy") {
+			this.timeBuoyViewController.clear();
+		}
+		if (mode !== "favorites") {
+			this.mobileMenuController?.close("favorite-sort");
+			if (this.activeNav === "favorites") {
+				this.cancelFavoriteRequest();
+			}
+		}
+		this.setTitleMode(mode);
+		this.recoverMobileViewFocus(() => !this.trashViewClosed, true);
+	}
+
+	private async openLeftSidebarFromMenu(): Promise<void> {
+		if (this.trashViewClosed || this.isBusyForCommand()) return;
+		const run = (this.leftSidebarOpenRun = (this.leftSidebarOpenRun ?? 0) + 1);
+		const isCurrent = () => !this.trashViewClosed && run === this.leftSidebarOpenRun;
+		this.closeCardMenu();
+		if (this.composerOpen) {
+			this.closeComposerKeepingDraft();
+		}
+		const opener = this.navigatorBridge?.openLeftSidebar;
+		if (opener) {
+			try {
+				const opened = await opener(isCurrent);
+				if (!isCurrent() || opened !== false) return;
+			} catch {
+				if (!isCurrent()) return;
+				// 宿主左侧边栏不可用时回退至内部侧栏
+			}
+		}
+		if (isCurrent()) {
+			this.toggleSidebar();
 		}
 	}
 

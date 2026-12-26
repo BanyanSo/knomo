@@ -62,6 +62,7 @@ import {
 	isWorkspaceKnomoMainLeaf,
 	isWorkspaceSidePanelLeaf,
 	KnomoSidePanelController,
+	openFixedLeftSidebar,
 } from "./ui/KnomoSidePanelController";
 import { KnomoView } from "./ui/KnomoView";
 import { disposeLocalComposerDraftStores } from "./ui/LocalComposerDraftStore";
@@ -789,6 +790,25 @@ export default class KnomoPlugin extends Plugin {
 				{
 					onNavigationStateChanged: notifyNavigatorSelectionChanged,
 					isNavigatorSidebarUnavailable: () => this.sidePanelController?.isPanelUnavailable(KNOMO_NAVIGATOR_VIEW_TYPE) === true,
+					openLeftSidebar: (isCurrent?: () => boolean) => {
+						const controller = this.sidePanelController;
+						let expectedGeneration: number | null = null;
+						const checkCurrent = () => !lowPriorityWorkQueue.signal.aborted
+							&& controller?.isDisposed() !== true
+							&& (expectedGeneration === null || controller?.getOpenGeneration() === expectedGeneration)
+							&& (isCurrent?.() ?? true);
+						return openFixedLeftSidebar(
+							this.app.workspace,
+							KNOMO_NAVIGATOR_VIEW_TYPE,
+							(type, side) => {
+								if (!controller || !checkCurrent()) return Promise.resolve(null);
+								const task = controller.openPanel(type, side);
+								expectedGeneration = controller.getOpenGeneration();
+								return task;
+							},
+							checkCurrent,
+						);
+					},
 				},
 			),
 		);

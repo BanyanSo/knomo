@@ -25,6 +25,14 @@ test("右侧筛选面板在多尺寸、横竖屏与亮暗主题下四区清晰�
 			for (const [width, height, label] of viewports) {
 				await page.setViewportSize({ width, height });
 				await page.setContent(`<style>
+					/* 模拟 Obsidian 移动端宿主默认 input[type="search"] 样式，验证 Knomo 右栏不出现双层边框 */
+					body.is-mobile input[type="search"] {
+						border: 1px solid #999;
+						border-radius: 6px;
+						background-color: #fff;
+						box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.2);
+						padding: 4px 8px;
+					}
 					${css}
 					body {
 						margin: 0;
@@ -40,11 +48,14 @@ test("右侧筛选面板在多尺寸、横竖屏与亮暗主题下四区清晰�
 						--background-modifier-hover: rgba(100, 120, 230, 0.16);
 						--text-normal: ${theme === "theme-dark" ? "#eee" : "#222"};
 						--text-muted: ${theme === "theme-dark" ? "#aaa" : "#666"};
+						--text-faint: ${theme === "theme-dark" ? "#888" : "#999"};
 						--text-accent: #6c7bf0;
 						--text-on-accent: #fff;
 						--text-error: #d94646;
 						--interactive-accent: #6c7bf0;
 						--interactive-accent-hover: #5868df;
+						--font-normal: 400;
+						--font-medium: 500;
 						--font-ui-small: 14px;
 						--font-ui-smaller: 12px;
 						--radius-s: 6px;
@@ -114,6 +125,16 @@ test("右侧筛选面板在多尺寸、横竖屏与亮暗主题下四区清晰�
 					const minButtonHeight = Math.min(...buttons.map((b) => Math.round(b.getBoundingClientRect().height)));
 					const horizontalOverflow = root.scrollWidth > root.clientWidth + 1;
 					const scrollable = root.scrollHeight > root.clientHeight;
+					const searchRow = root.querySelector<HTMLElement>(".knomo-quick-filter-search-row")!;
+					const inputWrap = root.querySelector<HTMLElement>(".knomo-quick-filter-input-wrap")!;
+					const input = root.querySelector<HTMLInputElement>(".knomo-quick-filter-input")!;
+					const searchRowStyle = getComputedStyle(searchRow);
+					const inputWrapStyle = getComputedStyle(inputWrap);
+					const inputStyle = getComputedStyle(input);
+					const firstDateChip = root.querySelector<HTMLElement>('[data-quick-filter-date="week"]')!;
+					const anniversaryChip = root.querySelector<HTMLElement>('[data-quick-filter-anniversary="true"]')!;
+					const firstDateLeft = Math.round(firstDateChip.getBoundingClientRect().left);
+					const anniversaryLeft = Math.round(anniversaryChip.getBoundingClientRect().left);
 					root.scrollTop = root.scrollHeight;
 					const lastRect = document.getElementById("last-chip")!.getBoundingClientRect();
 					const paddingBottom = parseFloat(getComputedStyle(root).paddingBottom);
@@ -124,12 +145,27 @@ test("右侧筛选面板在多尺寸、横竖屏与亮暗主题下四区清晰�
 						scrollable,
 						paddingBottom,
 						lastBottomGap: Math.round(window.innerHeight - lastRect.bottom),
+						searchRowRadius: searchRowStyle.borderTopLeftRadius,
+						searchRowBorder: searchRowStyle.borderTopWidth,
+						inputWrapBorder: inputWrapStyle.borderTopWidth,
+						inputBorder: inputStyle.borderTopWidth,
+						inputBg: inputStyle.backgroundColor,
+						inputShadow: inputStyle.boxShadow,
+						firstDateLeft,
+						anniversaryLeft,
 					};
 				});
 
 				assert.ok(metrics.minButtonWidth >= 44, `${theme}/${label} 按钮宽度应 ≥ 44px，实际=${metrics.minButtonWidth}`);
 				assert.ok(metrics.minButtonHeight >= 44, `${theme}/${label} 按钮高度应 ≥ 44px，实际=${metrics.minButtonHeight}`);
 				assert.equal(metrics.horizontalOverflow, false, `${theme}/${label} 右栏不应水平溢出`);
+				assert.equal(metrics.searchRowRadius, "22px", `${theme}/${label} 搜索栏应为 Knomo 胶囊圆角`);
+				assert.equal(metrics.searchRowBorder, "1px", `${theme}/${label} 外层胶囊搜索栏应有单层边框`);
+				assert.equal(metrics.inputWrapBorder, "0px", `${theme}/${label} 内层包装容器不得叠边框`);
+				assert.equal(metrics.inputBorder, "0px", `${theme}/${label} 内层 input[type=search] 不得出现第二层边框`);
+				assert.equal(metrics.inputBg, "rgba(0, 0, 0, 0)", `${theme}/${label} 内层 input 背景须透明`);
+				assert.equal(metrics.inputShadow, "none", `${theme}/${label} 内层 input 不得带宿主阴影`);
+				assert.equal(metrics.anniversaryLeft, metrics.firstDateLeft, `${theme}/${label} 那年今日应与上方 2 列芯片左缘对齐`);
 				assert.ok(metrics.paddingBottom >= 34 + 56, `${theme}/${label} 底部留白须避让安全区和底部切换器，实际=${metrics.paddingBottom}`);
 				if (metrics.scrollable) {
 					assert.ok(metrics.lastBottomGap >= 34 + 56, `${theme}/${label} 滚到底部后末项须高出底部切换器，实际=${metrics.lastBottomGap}`);

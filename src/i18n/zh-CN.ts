@@ -144,6 +144,7 @@ export const zhCN = {
 	"navigator.title": "Knomo 导航",
 	"navigator.mountFailed": "暂时无法打开 Knomo 导航侧栏，请重试或从标题菜单打开内部导航。",
 	"navigator.openInternal": "打开 Knomo 导航",
+	"menu.leftSidebar": "左侧边栏",
 	"quickFilter.title": "Knomo 筛选",
 	"quickFilter.mountFailed": "暂时无法打开 Knomo 筛选侧栏，请重试。",
 	"quickFilter.section.search": "关键词搜索",

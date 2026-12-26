@@ -18,6 +18,7 @@ interface MobileHeaderTitleSyncOptions {
 	titleEl: HTMLElement;
 	isRecordStats: boolean;
 	interactive?: boolean;
+	showChevron?: boolean;
 	scopeMenuOpen: boolean;
 	label: string;
 }
@@ -117,6 +118,8 @@ export class MobileHeaderTitleController {
 		titleEl.setAttr("aria-expanded", options.scopeMenuOpen ? "true" : "false");
 		titleEl.setAttr("tabindex", "0");
 		titleEl.createSpan({ cls: "knomo-mobile-title-label", text: options.label });
-		this.options.renderChevron(titleEl);
+		if (options.showChevron !== false) {
+			this.options.renderChevron(titleEl);
+		}
 	}
 }

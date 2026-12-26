@@ -190,6 +190,43 @@ test("mobile header title disables click and keyboard focus when interactive is 
 	assert.equal(harness.title.find(".knomo-title-chevron"), null);
 });
 
+test("mobile header title hides chevron when showChevron is false while preserving click and keyboard menu activation", () => {
+	const harness = createHarness();
+	harness.controller.sync({
+		headerEl: harness.header.asHtml(),
+		titleEl: harness.title.asHtml(),
+		isRecordStats: false,
+		interactive: true,
+		showChevron: false,
+		scopeMenuOpen: false,
+		label: "All memos",
+	});
+
+	assert.equal(harness.title.find(".knomo-mobile-title-label")?.getText(), "All memos");
+	assert.equal(harness.title.find(".knomo-title-chevron"), null);
+	assert.equal(harness.title.getAttr("role"), "button");
+	assert.equal(harness.title.getAttr("aria-haspopup"), "menu");
+	assert.equal(harness.title.getAttr("aria-expanded"), "false");
+	assert.equal(harness.title.getAttr("tabindex"), "0");
+
+	harness.dispatch("click");
+	harness.dispatch("keydown", { key: "Enter" });
+	harness.dispatch("keydown", { key: " " });
+	assert.equal(harness.toggleCount, 3);
+
+	harness.controller.sync({
+		headerEl: harness.header.asHtml(),
+		titleEl: harness.title.asHtml(),
+		isRecordStats: false,
+		interactive: true,
+		showChevron: true,
+		scopeMenuOpen: true,
+		label: "All memos",
+	});
+	assert.notEqual(harness.title.find(".knomo-title-chevron"), null);
+	assert.equal(harness.title.getAttr("aria-expanded"), "true");
+});
+
 interface Registration {
 	target: HTMLElement;
 	type: "click" | "keydown";

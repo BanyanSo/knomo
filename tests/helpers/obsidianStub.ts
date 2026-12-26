@@ -186,7 +186,7 @@ function buildObsidianStub(): string {
 		"}",
 		"class Modal { constructor(app) { this.app = app; this.containerEl = app?.workspace?.containerEl ?? {}; this.modalEl = {}; this.contentEl = {}; this.titleEl = { setText() {} }; } open() {} close() {} }",
 		"class Menu { constructor() { this.shownEvents = []; } showAtMouseEvent(event) { this.shownEvents.push(event); return this; } }",
-		"class ItemView extends Component { constructor(leaf) { super(); this.leaf = leaf; this.app = leaf?.app; this.containerEl = leaf?.containerEl ?? {}; this.contentEl = this.containerEl; } addAction() { return null; } getState() { return {}; } async setState() {} }",
+		"class ItemView extends Component { constructor(leaf) { super(); this.leaf = leaf; this.app = leaf?.app; this.containerEl = leaf?.containerEl ?? {}; this.contentEl = this.containerEl; } addAction() { return null; } onPaneMenu() {} getState() { return {}; } async setState() {} }",
 		"class WorkspaceMobileDrawer { constructor() { this.collapsed = true; } expand() { this.collapsed = false; } collapse() { this.collapsed = true; } toggle() { this.collapsed = !this.collapsed; } }",
 		"class WorkspaceSidedock { constructor() { this.collapsed = false; } expand() { this.collapsed = false; } collapse() { this.collapsed = true; } toggle() { this.collapsed = !this.collapsed; } }",
 		"class Scope { constructor(parent) { this.parent = parent; } register() {} }",

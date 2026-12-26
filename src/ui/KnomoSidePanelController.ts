@@ -26,6 +26,7 @@ export interface KnomoSidePanelControllerOptions<Leaf = WorkspaceLeaf> {
 export interface SideSplitLike {
 	collapsed?: boolean;
 	collapse?: () => void;
+	expand?: () => void;
 }
 
 /**
@@ -46,6 +47,14 @@ export class KnomoSidePanelController<Leaf = WorkspaceLeaf> {
 
 	isPanelUnavailable(type: string): boolean {
 		return this.failedTypes.has(type);
+	}
+
+	isDisposed(): boolean {
+		return this.disposed;
+	}
+
+	getOpenGeneration(): number {
+		return this.openGeneration;
 	}
 
 	/**
@@ -247,6 +256,55 @@ export function collapseOverlayDrawerForLeaf(
 	}
 	if (split && !split.collapsed) {
 		split.collapse();
+		return true;
+	}
+	return false;
+}
+
+/**
+ * 固定打开左边侧边栏：
+ * - 若目标导航面板已位于左侧，直接 revealLeaf 展开并激活；
+ * - 若尚未挂载导航面板，通过控制器在左侧补建并展开；
+ * - 若用户已将导航面板移至右侧，不误跳右侧，直接展开宿主 leftSplit；
+ * - 均不可用时返回 false，由调用方决定是否降级回内部侧栏。
+ */
+export async function openFixedLeftSidebar(
+	workspace: Workspace,
+	navigatorType: string,
+	openPanel?: (type: string, side: Side) => Promise<WorkspaceLeaf | null>,
+	isCurrent: () => boolean = () => true,
+): Promise<boolean> {
+	if (!isCurrent()) return false;
+	const leftSplit = workspace.leftSplit as SideSplitLike | null | undefined;
+	const leaves = typeof workspace.getLeavesOfType === "function"
+		? workspace.getLeavesOfType(navigatorType)
+		: [];
+	const leftLeaf = leftSplit != null
+		? (leaves.find((leaf) => getSideSplitForLeaf(workspace, leaf) === leftSplit) ?? null)
+		: null;
+	if (leftLeaf !== null) {
+		try {
+			await workspace.revealLeaf(leftLeaf);
+			return true;
+		} catch {
+			if (!isCurrent()) return false;
+			// 揭示失败且当前仍有效时继续尝试直接展开左侧边栏
+		}
+	} else if (leaves.length === 0 && openPanel) {
+		try {
+			const opened = await openPanel(navigatorType, "left");
+			if (!isCurrent()) return false;
+			if (opened !== null) {
+				return true;
+			}
+		} catch {
+			if (!isCurrent()) return false;
+			// 挂载失败且当前仍有效时尝试直接展开左侧边栏
+		}
+	}
+	if (!isCurrent()) return false;
+	if (leftSplit && typeof leftSplit.expand === "function") {
+		leftSplit.expand();
 		return true;
 	}
 	return false;

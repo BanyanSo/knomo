@@ -2,6 +2,7 @@ import { KNOMO_NEW_MEMO_ICON, KNOMO_RANDOM_REUNION_ICON, KNOMO_SEARCH_ICON, KNOM
 import { t, type TranslationKey } from "../i18n";
 import type { Command } from "obsidian";
 import type { KnomoNavigatorCommand } from "./KnomoNavigatorView";
+import type { KnomoQuickFilterCommand } from "./KnomoQuickFilterView";
 
 const QUICK_COMMANDS = [
 	["new-memo", "command.newMemo", KNOMO_NEW_MEMO_ICON],
@@ -30,6 +31,7 @@ export interface QuickCommandView {
 	isBusyForCommand?(): boolean;
 	executeQuickCommand(command: KnomoQuickCommand): void;
 	executeNavigatorCommand?(command: KnomoNavigatorCommand): void;
+	executeQuickFilterCommand?(command: KnomoQuickFilterCommand): boolean | void;
 }
 
 interface QuickCommandOptions<Leaf> {
@@ -111,9 +113,16 @@ export class KnomoQuickCommandController<Leaf> {
 		);
 	}
 
+	async executeQuickFilterCommand(command: KnomoQuickFilterCommand): Promise<boolean> {
+		return this.runOnTargetView(
+			() => true,
+			(view) => view.executeQuickFilterCommand?.(command),
+		);
+	}
+
 	private async runOnTargetView(
 		checkEnabled: () => boolean,
-		invoke: (view: QuickCommandView) => void,
+		invoke: (view: QuickCommandView) => boolean | void,
 	): Promise<boolean> {
 		this.cancel();
 		if (this.disposed || !checkEnabled()) return false;
@@ -153,8 +162,8 @@ export class KnomoQuickCommandController<Leaf> {
 				|| this.options.getView(leaf) !== view || !checkEnabled() || view.isBusyForCommand?.()) return false;
 			this.options.focusLeaf(leaf);
 			if (!current() || this.options.getActiveLeaf() !== leaf || view.isBusyForCommand?.()) return false;
-			invoke(view);
-			return true;
+			const result = invoke(view);
+			return result !== false;
 		} catch (error) {
 			if (current()) this.options.showNotice(t("command.openFailed", { error: String(error) }));
 			return false;

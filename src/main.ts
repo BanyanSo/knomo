@@ -5,7 +5,7 @@ import { initializeCatalogRuntime } from "./services/CatalogStartup";
 import { getLanguage, Notice, Platform, Plugin, TFile, TFolder, Vault, View } from "obsidian";
 import type { WorkspaceLeaf } from "obsidian";
 
-import { KNOMO_NAVIGATOR_VIEW_TYPE, KNOMO_VIEW_TYPE } from "./constants";
+import { KNOMO_NAVIGATOR_VIEW_TYPE, KNOMO_QUICK_FILTER_VIEW_TYPE, KNOMO_VIEW_TYPE } from "./constants";
 import { AttachmentService } from "./services/AttachmentService";
 import {
 	CATALOG_SCANNER_ENABLED,
@@ -56,6 +56,7 @@ import { KnomoSettingTab } from "./ui/KnomoSettingTab";
 import { MobileNavbarCompactController } from "./ui/MobileNavbarCompactController";
 import { isNativeMobileChrome, observeNativeMobileChrome } from "./ui/MobileNativeEnvironment";
 import { KnomoNavigatorView } from "./ui/KnomoNavigatorView";
+import { EMPTY_QUICK_FILTER_STATE, KnomoQuickFilterView } from "./ui/KnomoQuickFilterView";
 import {
 	isWorkspaceKnomoMainLeaf,
 	isWorkspaceSidePanelLeaf,
@@ -687,7 +688,10 @@ export default class KnomoPlugin extends Plugin {
 			return leaf?.view instanceof KnomoView ? leaf.view : null;
 		};
 		this.sidePanelController = new KnomoSidePanelController<WorkspaceLeaf>({
-			panels: [{ type: KNOMO_NAVIGATOR_VIEW_TYPE, side: "left" }],
+			panels: [
+				{ type: KNOMO_NAVIGATOR_VIEW_TYPE, side: "left" },
+				{ type: KNOMO_QUICK_FILTER_VIEW_TYPE, side: "right" },
+			],
 			isLayoutReady: () => this.app.workspace.layoutReady === true,
 			isNativeMobile: () => isNativeMobileChrome(this.app.workspace.containerEl?.doc, Platform.isMobile),
 			getLeavesOfType: (type) => this.app.workspace.getLeavesOfType(type),
@@ -705,6 +709,8 @@ export default class KnomoPlugin extends Plugin {
 			onMountFailed: (type) => {
 				if (type === KNOMO_NAVIGATOR_VIEW_TYPE) {
 					new Notice(t("navigator.mountFailed"));
+				} else if (type === KNOMO_QUICK_FILTER_VIEW_TYPE) {
+					new Notice(t("quickFilter.mountFailed"));
 				}
 			},
 		});
@@ -738,6 +744,18 @@ export default class KnomoPlugin extends Plugin {
 				executeNavigation: (command) => this.quickCommandController?.executeNavigatorCommand(command) ?? Promise.resolve(false),
 				onManualRefresh: () => this.runManualRefresh(),
 				refreshTrashIfActive: () => getTargetKnomoView()?.refreshTrashForNavigator() ?? Promise.resolve(false),
+			}),
+		);
+		this.registerView(
+			KNOMO_QUICK_FILTER_VIEW_TYPE,
+			(leaf: WorkspaceLeaf) => new KnomoQuickFilterView(leaf, {
+				settingsService: this.settingsService,
+				getFilterState: () => getTargetKnomoView()?.getQuickFilterState() ?? EMPTY_QUICK_FILTER_STATE,
+				subscribeFilterState: (listener) => {
+					navigatorStateListeners.add(listener);
+					return () => { navigatorStateListeners.delete(listener); };
+				},
+				executeFilter: (command) => this.quickCommandController?.executeQuickFilterCommand(command) ?? Promise.resolve(false),
 			}),
 		);
 		this.registerView(
@@ -798,6 +816,14 @@ export default class KnomoPlugin extends Plugin {
 			icon: "panel-left",
 			callback: () => {
 				void this.sidePanelController?.openPanel(KNOMO_NAVIGATOR_VIEW_TYPE, "left");
+			},
+		});
+		this.addCommand({
+			id: "open-quick-filter-sidebar",
+			name: t("command.openQuickFilterSidebar"),
+			icon: "panel-right",
+			callback: () => {
+				void this.sidePanelController?.openPanel(KNOMO_QUICK_FILTER_VIEW_TYPE, "right");
 			},
 		});
 		for (const command of createKnomoQuickCommands(async (id) => { await this.quickCommandController?.execute(id); })) {

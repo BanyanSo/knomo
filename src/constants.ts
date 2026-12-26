@@ -1,5 +1,6 @@
 export const KNOMO_VIEW_TYPE = "knomo-view";
 export const KNOMO_NAVIGATOR_VIEW_TYPE = "knomo-navigator-view";
+export const KNOMO_QUICK_FILTER_VIEW_TYPE = "knomo-quick-filter-view";
 export const KNOMO_VIEW_DISPLAY_TEXT = "Knomo";
 
 // 纯元数据和分享构建复用名称，不引入 Obsidian 图标注册依赖。

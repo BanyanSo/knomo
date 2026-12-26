@@ -199,6 +199,12 @@ import { MobileComposerController } from "./MobileComposerController";
 import { MobileNavbarCompactController } from "./MobileNavbarCompactController";
 import { getMobileNativeEnvironment, isNativeMobileChrome, observeNativeMobileChrome } from "./MobileNativeEnvironment";
 import type { KnomoNavigatorCommand, KnomoNavigatorSelectionState } from "./KnomoNavigatorView";
+import {
+	buildQuickFilterState,
+	EMPTY_QUICK_FILTER_STATE,
+	type KnomoQuickFilterCommand,
+	type KnomoQuickFilterState,
+} from "./KnomoQuickFilterView";
 import { NativeImagePickerController } from "./NativeImagePickerController";
 import { ComposerImageController, type ComposerImageCapture } from "./ComposerImageController";
 import { composerImageLinks, setComposerImageLinks, type ComposerImageLink } from "./ComposerImageState";
@@ -1198,6 +1204,7 @@ export class KnomoView extends ItemView {
 				this.mobileMenuController?.close("favorite-sort");
 			},
 			syncRootState: () => this.syncRootState(),
+			onStateChanged: () => this.navigatorBridge?.onNavigationStateChanged?.(),
 			getCardFlowScrollTop: () => this.getCardFlowScrollTop(),
 			restoreCardFlowScrollTop: (scrollTop) => this.restoreCardFlowScrollTop(
 				this.mobileSearchOpeningFavoriteSort !== this.getMainFavoriteSort() && this.activeNav === "favorites" ? 0 : scrollTop),
@@ -1473,7 +1480,13 @@ export class KnomoView extends ItemView {
 		if (this.isSaving || this.composerIsComposing || this.inputEl?.composer.composing) return;
 		this.executingQuickCommand = true;
 		try {
-			if (this.mobileSearchPageOpen) this.closeMobileSearchPage();
+			if (this.mobileSearchPageOpen) {
+				if (command.type === "nav" && command.nav === "all" && typeof this.mobileSearchController.dismissForNavigation === "function") {
+					this.mobileSearchController.dismissForNavigation();
+				} else {
+					this.closeMobileSearchPage();
+				}
+			}
 			this.mobileComposerController.clearFocus();
 			if (this.composerOpen) {
 				this.closeComposerKeepingDraft();
@@ -1487,6 +1500,153 @@ export class KnomoView extends ItemView {
 			}
 		} finally {
 			this.executingQuickCommand = false;
+			this.navigatorBridge?.onNavigationStateChanged?.();
+		}
+	}
+
+	executeQuickFilterCommand(command: KnomoQuickFilterCommand): boolean {
+		if (this.trashViewClosed || this.isBusyForCommand()) return false;
+		if (command.type === "search" && command.query.trim().length === 0) {
+			if (this.currentLayout === "mobile") {
+				const hasExistingQuery = this.mobileSearchPageOpen
+					? this.mobileSearchController.searchQuery.trim().length > 0
+					: (this.activeNav === "things" || this.activeNav === "favorites") && this.searchQuery.trim().length > 0;
+				if (!hasExistingQuery) return false;
+			} else if (this.searchQuery.trim().length === 0) {
+				return false;
+			}
+		}
+		if (command.type === "clear") {
+			const state = this.getQuickFilterState();
+			if (!state.canClear) return false;
+		}
+		this.executingQuickCommand = true;
+		try {
+			this.mobileComposerController.clearFocus();
+			if (this.composerOpen) {
+				this.closeComposerKeepingDraft();
+			}
+			if (this.relationsPage?.isOpen) {
+				this.relationsPage.close(false);
+			}
+			if (command.type === "search") {
+				if (this.currentLayout === "mobile") {
+					const wasOpen = this.mobileSearchPageOpen;
+					if (!wasOpen) {
+						this.mobileSearchOpeningFavoriteSort = this.getMainFavoriteSort();
+						this.mobileMenuController?.close("favorite-sort");
+						this.recordStatsCountsController?.clear();
+						if (this.activeNav === "things" || this.activeNav === "favorites") {
+							this.mobileSearchController.syncFromExternalSession({
+								input: this.searchQuery,
+								shortcut: this.searchDateFilter,
+							});
+							this.mobileSearchController.searchRecordStatsFilter = null;
+						}
+					}
+					return this.mobileSearchController.applyExternalQuery(command.query, {
+						openIfClosed: true,
+						focusInput: false,
+					});
+				}
+				if (this.activeNav === "time-buoy") this.timeBuoyViewController.clear();
+				this.setSearchQuery(command.query);
+				return true;
+			}
+			if (command.type === "date") {
+				if (this.currentLayout === "mobile") {
+					const wasOpen = this.mobileSearchPageOpen;
+					if (!wasOpen) {
+						this.mobileSearchOpeningFavoriteSort = this.getMainFavoriteSort();
+						this.mobileMenuController?.close("favorite-sort");
+						this.recordStatsCountsController?.clear();
+						if (this.activeNav === "things" || this.activeNav === "favorites") {
+							this.mobileSearchController.syncFromExternalSession({
+								input: this.searchQuery,
+								shortcut: this.searchDateFilter,
+							});
+							this.mobileSearchController.searchRecordStatsFilter = null;
+						}
+					}
+					return this.mobileSearchController.applyExternalDateShortcut(command.filter, {
+						openIfClosed: true,
+						focusInput: false,
+					});
+				}
+				if (this.activeNav === "time-buoy") this.timeBuoyViewController.clear();
+				this.applyDesktopQuickFilterDate(command.filter);
+				return true;
+			}
+			if (command.type === "anniversary") {
+				if (this.mobileSearchPageOpen) {
+					if (typeof this.mobileSearchController.dismissForNavigation === "function") this.mobileSearchController.dismissForNavigation();
+					else this.closeMobileSearchPage();
+				}
+				if (this.activeNav === "time-buoy") this.timeBuoyViewController.clear();
+				if (this.activeNav === "favorites") this.cancelFavoriteRequest();
+				this.viewStateController.clearDesktopSearchState();
+				this.mobileSearchController.resetState?.();
+				this.setTitleMode("anniversary");
+				return true;
+			}
+			if (command.type === "scope") {
+				if (this.mobileSearchPageOpen) {
+					if (typeof this.mobileSearchController.dismissForNavigation === "function") this.mobileSearchController.dismissForNavigation();
+					else this.closeMobileSearchPage();
+				}
+				if (this.activeNav === "time-buoy") this.timeBuoyViewController.clear();
+				if (this.activeNav === "favorites") this.cancelFavoriteRequest();
+				this.setScope(command.scope);
+				return true;
+			}
+			// command.type === "clear"
+			if (this.currentLayout === "mobile" && this.mobileSearchPageOpen && this.mobileRecordStatsSearchFilter !== null) {
+				return this.mobileSearchController.clearAdditionalFilters();
+			}
+			if (this.recordStatsSearchFilter !== null) {
+				const previousViewStateKey = this.getCardFlowViewStateKey();
+				const result = this.viewStateController.clearScopedFilters();
+				this.applyViewStateTransitionEffects(result);
+				if (result.type === "already-clear") return false;
+				this.invalidateSearchDraft();
+				this.syncSearchInputs();
+				this.refreshCatalogActiveQuery();
+				this.renderFilteredListState(false, this.getCardFlowChangeIntent(previousViewStateKey));
+				return true;
+			}
+			if (this.activeNav === "things" || this.activeNav === "favorites") {
+				this.clearSearchDebounce();
+				const previousViewStateKey = this.getCardFlowViewStateKey();
+				const result = this.viewStateController.clearScopedFilters();
+				this.applyViewStateTransitionEffects(result);
+				this.syncSearchInputs();
+				if (this.mobileSearchPageOpen) {
+					if (typeof this.mobileSearchController.clearScopedSearchAndClosePage === "function") {
+						this.mobileSearchController.clearScopedSearchAndClosePage();
+					} else {
+						this.mobileSearchController.session.reset();
+						if (this.mobileSearchController.input) this.mobileSearchController.input.value = "";
+						this.closeMobileSearchPage();
+					}
+					this.renderScopeState();
+				} else {
+					this.invalidateSearchDraft();
+					this.refreshCatalogActiveQuery();
+					this.renderFilteredListState(true, this.getCardFlowChangeIntent(previousViewStateKey));
+				}
+				return true;
+			}
+			if (this.mobileSearchPageOpen) {
+				if (typeof this.mobileSearchController.dismissForNavigation === "function") this.mobileSearchController.dismissForNavigation();
+				else this.closeMobileSearchPage();
+				this.resetToAllNotes();
+				return true;
+			}
+			this.resetToAllNotes();
+			return true;
+		} finally {
+			this.executingQuickCommand = false;
+			this.navigatorBridge?.onNavigationStateChanged?.();
 		}
 	}
 
@@ -1495,6 +1655,32 @@ export class KnomoView extends ItemView {
 			activeNav: this.activeNav,
 			activeTagKey: this.activeTagKey,
 		};
+	}
+
+	getQuickFilterState(): KnomoQuickFilterState {
+		if (this.trashViewClosed) return EMPTY_QUICK_FILTER_STATE;
+		const mobileSearchOpen = this.currentLayout === "mobile" && this.mobileSearchPageOpen;
+		const session = mobileSearchOpen ? this.mobileSearchController.session : this.viewStateController.search;
+		const queryPending = mobileSearchOpen
+			? session.requestStatus === "pending"
+			: this.catalogDesktopQueryController !== null || this.favoriteRequest !== undefined;
+		const queryFailed = mobileSearchOpen
+			? session.requestStatus === "failed"
+			: session.requestStatus === "failed" || this.cardFlowError !== null || this.favoriteQueryError;
+		return buildQuickFilterState({
+			activeNav: this.activeNav,
+			scopeFilter: this.scopeFilter,
+			activeTag: this.activeTag,
+			activeTagKey: this.activeTagKey,
+			recordStatsSearchFilter: mobileSearchOpen ? this.mobileRecordStatsSearchFilter : this.recordStatsSearchFilter,
+			mobileSearchOpen,
+			mobileSearchCollection: mobileSearchOpen ? this.getMobileSearchCollection() : undefined,
+			session,
+			queryPending,
+			queryFailed,
+			busy: this.isBusyForCommand(),
+			favoriteStarredSort: (mobileSearchOpen ? this.getMobileFavoriteSort() : this.getMainFavoriteSort()) === "starred",
+		});
 	}
 
 	async refreshTrashForNavigator(): Promise<boolean> {
@@ -3557,6 +3743,7 @@ export class KnomoView extends ItemView {
 		this.clearSearchDebounce();
 		if (!session.canRewrite) { this.syncSearchControls(); return; }
 		this.rememberHistoryBrowsePosition("all");
+		const previousNav = this.activeNav;
 		const previousViewStateKey = this.getCardFlowViewStateKey();
 		this.applyViewStateTransitionEffects(this.viewStateController.setSearchQuery(session.draft.text));
 		this.syncSearchInputs();
@@ -3565,13 +3752,13 @@ export class KnomoView extends ItemView {
 		const today = new Date();
 		const filter = this.buildCatalogActiveQuery(true, today);
 		const result = session.result;
-		const canReuseResult = session.requestStatus === "ready" && result?.key === getCatalogQueryKey(filter)
+		const canReuseResult = previousNav === this.activeNav && session.requestStatus === "ready" && result?.key === getCatalogQueryKey(filter)
 			&& this.isSearchResultCurrent(result)
 			&& (this.activeNav === "favorites" ? this.getFavoriteResultCount() !== null : this.catalogDesktopTotalCount !== null);
 		// 等价条件沿用已有数据；新查询先建立等待状态，再绘制对应摘要。
 		if (canReuseResult) this.commitDesktopSearchResult(filter, result.catalogRevision, result.coverageKey, today);
 		else this.refreshCatalogActiveQuery();
-		this.renderFilteredListState(false, canReuseResult ? "content-change" : this.getCardFlowChangeIntent(previousViewStateKey));
+		this.renderFilteredListState(previousNav !== this.activeNav, canReuseResult ? "content-change" : this.getCardFlowChangeIntent(previousViewStateKey));
 	}
 
 	private syncSearchControls(): void {
@@ -3590,6 +3777,7 @@ export class KnomoView extends ItemView {
 			relationRevision: filter.hasReferrers ? this.catalogReadService?.relations.revision : undefined,
 			favoriteRevision: this.activeNav === "favorites" ? this.favoriteService?.revision : undefined,
 		});
+		this.navigatorBridge?.onNavigationStateChanged?.();
 	}
 
 	private isSearchResultCurrent(result: NonNullable<KnomoViewStateController["search"]["result"]>): boolean {
@@ -3795,6 +3983,7 @@ export class KnomoView extends ItemView {
 		const coverageKey = catalogCoverageKey(this.catalogCoverage);
 		this.viewStateController.search.beginRequest();
 		this.syncSearchControls();
+		this.navigatorBridge?.onNavigationStateChanged?.();
 		const previousCardFlowKey = this.getCardFlowStateKey();
 		const previousMobileSearchKey = this.getMobileSearchStateKey();
 		let loaded = false;
@@ -3950,6 +4139,7 @@ export class KnomoView extends ItemView {
 				this.catalogDesktopQueryController = null;
 				this.initialCatalogQueryPending = false;
 			}
+			this.navigatorBridge?.onNavigationStateChanged?.();
 		}
 		this.renderUiState({
 			renderCardFlow: false,
@@ -6084,6 +6274,7 @@ export class KnomoView extends ItemView {
 			&& !this.mobileSearchPageOpen && key === this.getFavoriteWindowKey() && service.isCurrent?.() !== false
 			&& version === service.revision && identity === service.identity && draftVersion === session.version;
 		session.beginRequest();
+		this.navigatorBridge?.onNavigationStateChanged?.();
 		try {
 			let cursor = continuation?.cursor ?? (extend ? previous?.cursor : null);
 			const memos = [...(extend ? previous!.memos : continuation?.memos ?? [])];
@@ -6158,6 +6349,7 @@ export class KnomoView extends ItemView {
 				this.favoriteRequest = undefined;
 				if (session.requestStatus === "pending") session.requestStatus = session.result ? "ready" : "idle";
 				if (current()) this.renderCardFlow();
+				this.navigatorBridge?.onNavigationStateChanged?.();
 			}
 		}
 	}
@@ -8258,13 +8450,28 @@ export class KnomoView extends ItemView {
 			?? this.getVisibleDesktopSearchInput();
 		if (input) session.updateDraft(input.value, input.selectionStart ?? input.value.length, input.selectionEnd ?? input.value.length);
 		if (!session.canRewrite) { this.syncSearchControls(); return; }
+		const previousNav = this.activeNav;
 		const previousViewStateKey = this.getCardFlowViewStateKey();
 		this.applyViewStateTransitionEffects(this.viewStateController.setSearchDateFilter(filter));
 		this.invalidateSearchDraft();
 		this.syncSearchInputs();
 		this.syncRootState();
 		this.refreshCatalogActiveQuery();
-		this.renderFilteredListState(false, this.getCardFlowChangeIntent(previousViewStateKey));
+		this.renderFilteredListState(previousNav !== this.activeNav, this.getCardFlowChangeIntent(previousViewStateKey));
+	}
+
+	private applyDesktopQuickFilterDate(filter: SearchDateFilter): void {
+		this.clearSearchDebounce();
+		const session = this.viewStateController.search;
+		if (!session.canRewrite) { this.syncSearchControls(); return; }
+		const previousNav = this.activeNav;
+		const previousViewStateKey = this.getCardFlowViewStateKey();
+		this.applyViewStateTransitionEffects(this.viewStateController.setSearchDateFilter(filter));
+		this.invalidateSearchDraft();
+		this.syncSearchInputs();
+		this.syncRootState();
+		this.refreshCatalogActiveQuery();
+		this.renderFilteredListState(previousNav !== this.activeNav, this.getCardFlowChangeIntent(previousViewStateKey));
 	}
 
 	private getVisibleDesktopSearchInput(): HTMLInputElement | null {

@@ -99,6 +99,7 @@ interface MobileSearchControllerOptions {
 	closeSurroundingChrome: () => void;
 	closeCardMenu: () => void;
 	syncRootState: () => void;
+	onStateChanged?: () => void;
 	getCardFlowScrollTop: () => number | null;
 	restoreCardFlowScrollTop: (scrollTop: number | null) => void;
 	restoreElementScrollTop: (element: HTMLElement | null, scrollTop: number | null, isCurrent?: () => boolean) => void;
@@ -262,7 +263,145 @@ export class MobileSearchController {
 		if (this.hasSearchConditions()) void this.refreshRemoteResults(true, options.changeIntent ?? "content-change");
 		else this.renderResults(options.changeIntent ?? "content-change");
 		this.options.syncRootState();
+		this.options.onStateChanged?.();
 		if (options.focusInput !== false) this.focusInputNow();
+	}
+
+	/** 从外部（如右侧筛选面板）同步集合已有搜索条件，保留手写日期与快捷日期解析。 */
+	syncFromExternalSession(applied: { input: string; shortcut: SearchDateFilter | null }): void {
+		this.clearDebounce();
+		this.session.draft.composing = false;
+		this.session.updateDraft(applied.input);
+		this.session.submit();
+		if (applied.shortcut !== null) {
+			this.session.applied.date = null;
+			this.session.applied.dateRange = undefined;
+			this.session.applied.shortcut = applied.shortcut;
+			this.session.applied.dateOrigin = "shortcut";
+		} else if (this.session.applied.dateOrigin === "shortcut") {
+			this.session.applied.shortcut = null;
+			this.session.applied.dateOrigin = null;
+		}
+		this.syncInput();
+		this.syncDateButtons();
+	}
+
+	/** 从外部（如右侧筛选面板）提交关键词，单次触发查询且默认不自动弹出软键盘。 */
+	applyExternalQuery(query: string, options: { openIfClosed?: boolean; focusInput?: boolean } = {}): boolean {
+		if (!this.open && options.openIfClosed) {
+			this.relationFailureKey = null;
+			this.relationInvalidatedKey = null;
+			this.options.closeSurroundingChrome();
+			this.open = true;
+			this.options.setCardFlowPaused(true);
+			this.ensurePage();
+			this.options.bindImageRoot?.(this.resultsEl);
+		}
+		if (!this.open) return false;
+		this.clearDebounce();
+		this.session.draft.composing = false;
+		this.session.updateDraft(query);
+		if (!this.session.submit()) {
+			this.syncControls();
+			return false;
+		}
+		this.invalidateDraft();
+		this.syncInput();
+		if (this.options.getScopedContext?.()) {
+			this.options.syncScopedSearch?.(this.query, this.dateFilter);
+		}
+		this.visibleCount = this.options.batchSize;
+		this.options.syncRootState();
+		this.options.onStateChanged?.();
+		void this.refreshRemoteResults(true, "view-scope-change");
+		if (options.focusInput === true) this.focusInputNow();
+		return true;
+	}
+
+	/** 从外部（如右侧筛选面板）切换快捷日期，保留并复用 SearchSession 的手写日期替换与二次取消规则。 */
+	applyExternalDateShortcut(filter: SearchDateFilter, options: { openIfClosed?: boolean; focusInput?: boolean } = {}): boolean {
+		if (!this.open && options.openIfClosed) {
+			this.relationFailureKey = null;
+			this.relationInvalidatedKey = null;
+			this.options.closeSurroundingChrome();
+			this.open = true;
+			this.options.setCardFlowPaused(true);
+			this.ensurePage();
+			this.options.bindImageRoot?.(this.resultsEl);
+		}
+		if (!this.open) return false;
+		this.clearDebounce();
+		this.session.draft.composing = false;
+		if (!this.session.toggleShortcut(filter)) {
+			this.syncControls();
+			return false;
+		}
+		if (this.options.getScopedContext?.()) {
+			this.options.syncScopedSearch?.(this.query, this.dateFilter);
+		}
+		this.invalidateDraft();
+		this.syncInput();
+		this.visibleCount = this.options.batchSize;
+		this.options.syncRootState();
+		this.options.onStateChanged?.();
+		void this.refreshRemoteResults(true, "view-scope-change");
+		if (options.focusInput === true) this.focusInputNow();
+		return true;
+	}
+
+	/** 仅清除移动搜索页内额外输入的关键词和日期，保留统计钻取等来源上下文。 */
+	clearAdditionalFilters(): boolean {
+		if (!this.open) return false;
+		const preservedRecordStats = this.recordStatsFilter;
+		this.cancelPendingRequest();
+		this.clearDebounce();
+		this.session.draft.composing = false;
+		this.session.reset();
+		this.recordStatsFilter = preservedRecordStats;
+		this.queryError = null;
+		if (this.inputEl !== null) {
+			this.inputEl.value = "";
+		}
+		this.syncDateButtons();
+		if (this.options.getScopedContext?.()) {
+			this.options.syncScopedSearch?.("", null);
+		}
+		this.visibleCount = this.options.batchSize;
+		this.options.syncRootState();
+		this.options.onStateChanged?.();
+		if (this.hasSearchConditions()) {
+			void this.refreshRemoteResults(true, "view-scope-change");
+		} else {
+			this.renderResults("view-scope-change");
+		}
+		return true;
+	}
+
+	/** 集合内（勾事记/拾星集）清除筛选并关闭移动搜索页：先保留图片缓存、彻底清空旧展示与错误态，再沿用 closePage 恢复主列表与滚动位置。 */
+	clearScopedSearchAndClosePage(): void {
+		if (!this.open) {
+			this.resetState();
+			return;
+		}
+		if (this.resultsEl) this.imageCache.capture(this.resultsEl, this.resultsEl);
+		this.resetState(true);
+		this.closePage();
+	}
+
+	/** 切换到新导航/内容范围时退出移动搜索页，不触发旧列表异步恢复。 */
+	dismissForNavigation(): void {
+		if (!this.open) {
+			this.resetState();
+			return;
+		}
+		this.open = false;
+		this.options.closeCardMenu();
+		this.resetState();
+		this.options.bindImageRoot?.(null);
+		this.options.setCardFlowPaused(false);
+		this.setPageActive(false);
+		this.options.getDocument().body.toggleClass("knomo-mobile-search-active", false);
+		this.options.onStateChanged?.();
 	}
 
 	ensurePage(): void {
@@ -376,6 +515,7 @@ export class MobileSearchController {
 		this.options.bindImageRoot?.(null);
 		this.options.setCardFlowPaused(false);
 		this.options.syncRootState();
+		this.options.onStateChanged?.();
 		this.options.restoreCardFlowScrollTop(scrollTop);
 		void this.options.restoreRemoteResults?.();
 	}
@@ -556,6 +696,7 @@ export class MobileSearchController {
 		}
 		this.resultsEl?.empty();
 		this.syncDateButtons();
+		this.options.onStateChanged?.();
 	}
 
 	flushQuery(): void {
@@ -678,6 +819,7 @@ export class MobileSearchController {
 		this.session.beginRequest();
 		this.queryError = null;
 		this.syncControls();
+		this.options.onStateChanged?.();
 		if (this.displayedMemos === null) this.renderResults();
 		try {
 			const acceptResults = this.options.prepareResultsAcceptance?.();
@@ -843,6 +985,7 @@ export class MobileSearchController {
 				this.syncControls();
 				this.renderResults(changeIntent, !reset, true);
 			}
+			this.options.onStateChanged?.();
 		}
 	}
 

@@ -28,6 +28,7 @@ import { ConfirmedMemoPresentation } from "./ConfirmedMemoPresentation";
 import { createCatalogCapabilities } from "../services/MemoCapabilityModel";
 import { CatalogQueryCancelledError, compareCatalogObservations, DEFAULT_CATALOG_COVERAGE } from "../services/MemoCatalogStore";
 import { DesktopDrawerFocus, getDrawerWidth, resolveLayout, type LayoutMode } from "./KnomoLayout";
+import { syncTabletPane } from "./TabletPaneLayout";
 import { getSearchSourceKey } from "./SearchSourceScope";
 import { registerComposerToolGesture } from "./ComposerToolGesture";
 import type { KnomoQuickCommand } from "./KnomoQuickCommands";
@@ -3332,6 +3333,7 @@ export class KnomoView extends ItemView {
 
 		const root = container.createDiv({ cls: "knomo-plugin knomo-view" });
 		this.rootEl = root;
+		if (Platform.isMobile) syncTabletPane(root);
 		this.renderScope.register(() => releaseNavigationFocus(root));
 		this.layoutObserver?.observe(root);
 
@@ -5380,6 +5382,7 @@ export class KnomoView extends ItemView {
 
 	private syncLayoutMeasurements(): void {
 		this.updateCurrentLayout();
+		if (this.currentLayout === "mobile" && this.rootEl) syncTabletPane(this.rootEl);
 		this.syncRootState();
 		this.updateMobileComposerMeasurements();
 		this.resizeInput();

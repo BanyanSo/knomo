@@ -16,6 +16,7 @@ import {
 	hasRoomForMobileSuggestionRow,
 	isSuggestionRowVisible,
 	mobileSuggestionPosition,
+	suggestionHorizontalBounds,
 	measureSuggestionContentHeight,
 	measureSuggestionContentWidth,
 } from "./composerSuggestPosition";
@@ -491,12 +492,12 @@ export class KnomoTagSuggest {
 			const viewport = win?.visualViewport ?? null;
 			const viewportTop = viewport ? Math.max(0, viewport.offsetTop) : 0;
 			const inputRect = this.inputEl.getBoundingClientRect();
-			const viewportLeft = viewport ? Math.max(0, viewport.offsetLeft) : 0;
-			const viewportRight = viewport
-				? viewport.offsetLeft + viewport.width
-				: win?.innerWidth ?? this.inputEl.ownerDocument.documentElement.clientWidth;
+			const { left: viewportLeft, right: viewportRight } = suggestionHorizontalBounds(this.inputEl,
+				viewport ? Math.max(0, viewport.offsetLeft) : 0,
+				viewport ? viewport.offsetLeft + viewport.width : win?.innerWidth ?? this.inputEl.ownerDocument.documentElement.clientWidth);
 			const viewportMargin = 12;
 			const availableWidth = Math.max(0, viewportRight - viewportLeft - viewportMargin * 2);
+			if (!availableWidth && this.inputEl.closest(".is-tablet-composer")) { this.setPopoverVisible(container, list, false); return; }
 			const contentWidth = measureSuggestionContentWidth(this.inputEl, container, ".suggestion-item");
 			const targetWidth = contentWidth > 0 ? contentWidth + 44 : inputRect.width - 24;
 			const width = Math.max(0, Math.min(targetWidth, availableWidth));

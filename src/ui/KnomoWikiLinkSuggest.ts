@@ -20,6 +20,7 @@ import {
 	hasRoomForMobileSuggestionRow,
 	isSuggestionRowVisible,
 	mobileSuggestionPosition,
+	suggestionHorizontalBounds,
 	measureSuggestionContentHeight,
 	measureSuggestionContentWidth,
 } from "./composerSuggestPosition";
@@ -662,12 +663,13 @@ export class KnomoWikiLinkSuggest {
 		const inputRect = this.inputEl.getBoundingClientRect();
 		const viewport = win?.visualViewport ?? null;
 		const viewportTop = viewport ? Math.max(0, viewport.offsetTop) : 0;
-		const viewportLeft = viewport ? Math.max(0, viewport.offsetLeft) : 0;
+		const offsetLeft = viewport ? Math.max(0, viewport.offsetLeft) : 0;
 		const viewportWidth = viewport ? viewport.width : win?.innerWidth ?? doc.documentElement.clientWidth;
 		const viewportHeight = viewport ? viewport.height : win?.innerHeight ?? doc.documentElement.clientHeight;
-		const viewportRight = viewportLeft + viewportWidth;
+		const { left: viewportLeft, right: viewportRight } = suggestionHorizontalBounds(this.inputEl, offsetLeft, offsetLeft + viewportWidth);
 		const viewportBottom = viewportTop + viewportHeight;
-		const availableWidth = Math.max(0, viewportWidth - VIEWPORT_MARGIN * 2);
+		const availableWidth = Math.max(0, viewportRight - viewportLeft - VIEWPORT_MARGIN * 2);
+		if (!availableWidth && this.inputEl.closest(".is-tablet-composer")) { this.setPopoverVisible(false); return; }
 		const contentWidth = measureSuggestionContentWidth(this.inputEl, popover, ".knomo-link-suggest-item", {
 			includeScrollbarWidth: true,
 			extraWidth: 12,

@@ -696,6 +696,15 @@ test("移动端 # 与 [[ 候选框共用跟随光标定位、手柄重叠命中�
 				metadataCache: { fileToLinktext: (file: any) => file.basename, getFirstLinkpathDest: (name: string) => files.find(file => file.basename === name) },
 			};
 			(window as any).positionFixture = {
+				movePane(left: number, width: number) {
+					document.body.classList.toggle("is-tablet", width > 0);
+					root.classList.toggle("is-tablet-pane", width > 0);
+					root.style.marginLeft = left + "px";
+					root.style.width = width ? width + "px" : "";
+					root.style.marginTop = width ? "88px" : "";
+					root.style.height = width ? "calc(100vh - 88px)" : "";
+					controller.updateMeasurements();
+				},
 				open(kind: "tag" | "link", text: string, cursor: number) {
 					releaseSuggest?.();
 					suggest?.destroy?.();
@@ -991,6 +1000,58 @@ test("移动端 # 与 [[ 候选框共用跟随光标定位、手柄重叠命中�
 				}
 			});
 		}
+		await t.test("Tablet panel and active suggestions stay inside a moving pane with the keyboard open", async () => {
+			await page.setViewportSize({ width: 1133, height: 844 });
+			await waitFrames();
+			const move = async (left: number, width: number) => {
+				await page.evaluate(([x, w]: number[]) => (window as any).positionFixture.movePane(x, w), [left, width]);
+				await waitFrames();
+			};
+			for (const kind of ["tag", "link"]) {
+				await page.evaluate((native: boolean) => {
+					document.body.classList.toggle("has-native-chrome", native);
+					document.querySelector(".knomo-mobile-composer-layer")!.classList.toggle("is-native-mobile", native);
+				}, kind === "link");
+				await move(0, 1133);
+				const prefix = "测试输入保持光标位置 ";
+				const text = prefix + (kind === "tag" ? "# suffix" : "[[]] suffix");
+				const cursor = prefix.length + (kind === "tag" ? 1 : 2);
+				await page.evaluate((args: [string, string, number]) => {
+					const fixture = (window as any).positionFixture;
+					fixture.setKeyboard(300);
+					fixture.open(...args);
+				}, [kind, text, cursor]);
+				await page.waitForTimeout(180);
+				for (const [left, width] of [[0, 1133], [240, 834], [240, 360], [0, 360], [220, 640]]) {
+					await move(left, width);
+					const m = await page.evaluate(() => (window as any).positionFixture.metrics());
+					assert.equal(m.panelRect.width, Math.min(width, 720));
+					assert.equal(m.panelRect.left, left + (width - m.panelRect.width) / 2);
+					assert.ok(m.focused && m.value === text && m.cursor === cursor);
+					assert.ok(m.popupVisible && m.popupRect.left >= m.panelRect.left && m.popupRect.right <= m.panelRect.right, JSON.stringify(m));
+					assert.ok(m.popupRect.top >= 88 && m.popupRect.bottom <= 544);
+					const send = await page.locator(".knomo-send-button").boundingBox();
+					assert.ok(send && send.x >= m.panelRect.left && send.x + send.width <= m.panelRect.right && send.y + send.height <= 550);
+				}
+				await page.locator(".knomo-suggest-list .suggestion-item").first().tap();
+				const selected = await page.evaluate(() => (window as any).positionFixture.metrics());
+				assert.ok(selected.value.includes("alpha") && selected.focused);
+				assert.equal(selected.inputChanges, 1);
+			}
+			await page.locator(".knomo-height-toggle").tap();
+			await page.waitForTimeout(250);
+			const expanded = await page.evaluate(() => (window as any).positionFixture.metrics());
+			assert.equal(expanded.expanded, "true");
+			assert.ok(expanded.panelRect.top >= 88 && expanded.panelRect.top < 120);
+			await page.evaluate(() => window.dispatchEvent(new Event("keyboardDidHide")));
+			await page.waitForTimeout(300);
+			const restored = await page.evaluate(() => (window as any).positionFixture.metrics());
+			assert.equal(restored.value, expanded.value);
+			assert.equal(restored.cursor, expanded.cursor);
+			assert.equal(restored.panelRect.bottom, 844);
+			await move(0, 0);
+			assert.equal((await page.locator(".knomo-mobile-composer-content").boundingBox()).width, 1133);
+		});
 		assert.deepEqual(errors, []);
 	} finally { await browser.close(); }
 });

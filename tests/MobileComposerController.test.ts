@@ -799,7 +799,7 @@ async function createRootView(h: ReturnType<typeof createHarness>) {
 function createHarness(layout: "mobile" | "desktop-wide" = "mobile", options: { onKeyboardTrackingChange?: (busy: boolean) => void; onFocusInput?: (moveToEnd?: boolean) => void } = {}) {
 	const win = new FakeWindow();
 	const doc = new FakeDocument();
-	const root = new FakeElement("div");
+	const root = Object.assign(new FakeElement("div"), { ownerDocument: doc });
 	const container = new FakeElement("div");
 	container.top = 12;
 	const home = new FakeElement("div");
@@ -945,6 +945,7 @@ class FakeElement {
 
 	readonly children: FakeElement[] = [];
 	readonly classes = new Set<string>();
+	readonly classList = { contains: (name: string) => this.classes.has(name) };
 	readonly attrs = new Map<string, string>();
 	readonly style = new FakeStyle();
 	parentElement: FakeElement | null = null;

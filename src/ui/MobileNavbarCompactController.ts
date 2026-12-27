@@ -641,7 +641,9 @@ export class MobileNavbarCompactController {
 		if (this.createButtonEl === null) {
 			return;
 		}
-		const bottom = floating ? this.getFloatingCreateButtonBottom(navbarEl) : this.getFixedCreateButtonBottom(navbarEl);
+		// 平板的按钮跟随阅读列，不能再假定它位于悬浮导航条右侧的预留位。
+		const tablet = this.doc.body.classList.contains("is-tablet") && !this.doc.body.classList.contains("is-phone");
+		const bottom = floating && !tablet ? this.getFloatingCreateButtonBottom(navbarEl) : this.getFixedCreateButtonBottom(navbarEl);
 		this.setStyleProperty(this.createButtonEl, CREATE_BUTTON_RIGHT_VAR, `${edgeInsets.right}px`);
 		this.setStyleProperty(this.createButtonEl, CREATE_BUTTON_BOTTOM_VAR, `${bottom}px`);
 		const occlusion = getMobileContentBottomOcclusion(

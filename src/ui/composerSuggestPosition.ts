@@ -134,6 +134,13 @@ function measureScrollbarWidth(doc: Document): number {
 	return Math.max(0, scrollbarWidth);
 }
 
+// 候选挂在外层时仍取编辑面板与可见视口的交集，避免越过固定侧栏。
+export function suggestionHorizontalBounds(input: HTMLElement, left: number, right: number) {
+	const panel = input.closest(".is-tablet-composer .knomo-mobile-composer-content")?.getBoundingClientRect();
+	if (!panel) return { left, right };
+	return { left: Math.max(left, panel.left), right: Math.min(right, panel.right) };
+}
+
 // 移动端候选框由光标决定位置：优先贴光标上方，仅在可见区或键盘空间不足时翻到下方、缩短或隐藏，不为高度手柄挪位。
 export function mobileSuggestionPosition(input: HTMLElement, anchor: DOMRect, contentHeight: number, viewportTop: number, row: HTMLElement) {
 	const scroll = input.closest(".cm-scroller")?.getBoundingClientRect();
@@ -144,7 +151,9 @@ export function mobileSuggestionPosition(input: HTMLElement, anchor: DOMRect, co
 		? viewport.offsetTop + viewport.height
 		: win.innerHeight || input.ownerDocument.documentElement.clientHeight;
 	if (viewportBottom > viewportTop && (anchor.bottom < viewportTop || anchor.top > viewportBottom)) return null;
-	const topLimit = viewportTop + getMobileNativeTopGuard(input.ownerDocument, 52);
+	const layer = input.closest<HTMLElement>(".is-tablet-composer");
+	const paneTop = layer ? parseCssPixels(layer.style.getPropertyValue("--knomo-pane-top")) + 8 : 0;
+	const topLimit = Math.max(paneTop, viewportTop + getMobileNativeTopGuard(input.ownerDocument, 52));
 	const viewportLower = viewportBottom > viewportTop ? viewportBottom - 8 : Infinity;
 	const bottomLimit = scroll ? Math.min(scroll.bottom, viewportLower) : viewportLower;
 	// 长标题和路径允许在列表内滚动，按一行文字和实际内边距判断可操作高度。

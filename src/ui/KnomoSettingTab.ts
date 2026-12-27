@@ -1,6 +1,6 @@
 import { normalizeComposerToolbar, type ComposerAction } from "../settings/composerToolbar";
 import { composerActionLabels } from "./KnomoComposer";
-import { Notice, requireApiVersion, PluginSettingTab, Setting, SettingGroup } from "obsidian";
+import { Notice, Platform, requireApiVersion, PluginSettingTab, Setting, SettingGroup } from "obsidian";
 import type { App, ButtonComponent, Plugin, SettingDefinitionItem, ToggleComponent } from "obsidian";
 
 import {
@@ -35,7 +35,7 @@ import { getKnomoSettingAttentionKinds } from "./KnomoSettingAttention";
 import type { KnomoSettingAttentionKind } from "./KnomoSettingAttention";
 import { KnomoView } from "./KnomoView";
 
-type SettingTabId = "record" | "archive-data" | "about";
+type SettingTabId = "record" | "presentation" | "archive-data" | "about";
 
 const ABOUT_LINKS = {
 	releases: "https://github.com/BanyanSo/knomo/releases",
@@ -121,7 +121,7 @@ export class KnomoSettingTab extends PluginSettingTab {
 				t("settings.timeFormat.name"), t("settings.timeBuoy.name"),
 				t("settings.toolbar.name"), t("settings.recentTimeFlow.name"),
 				t("settings.reduceGlass.name"), t("settings.autoFoldLongCards.name"),
-				t("settings.hideMobileNativeCreateFab.name"),
+				...(Platform.isPhone ? [t("settings.hideMobileNativeCreateFab.name")] : []),
 				t("settings.dateOrder.name"), t("settings.monthlyFileFormat.name"),
 				t("settings.dateHeadingFormat.name"), t("settings.excludeMonthly.name"),
 				t("settings.monthlyFolder.name"), t("settings.tab.about"),
@@ -167,7 +167,9 @@ export class KnomoSettingTab extends PluginSettingTab {
 		this.settingsVisible = true;
 		const page = parent.createDiv({ cls: "knomo-settings-page" });
 		this.pageEl = page;
-		const navigation = new SettingGroup(page).addClass("knomo-settings-navigation");
+		const tablist = page.createDiv({ cls: "knomo-settings-tabs", attr: {
+			role: "tablist", "aria-label": t("settings.tabs.label"),
+		} });
 		this.attentionEl = page.createDiv({ cls: "knomo-settings-attention" });
 		this.refreshAttentionRegion();
 		this.attentionResultEl = page.createDiv({ cls: "knomo-setting-operation-result", attr: { role: "status", "aria-live": "off" } });
@@ -179,12 +181,10 @@ export class KnomoSettingTab extends PluginSettingTab {
 
 		const tabs = [
 			{ id: "record", label: t("settings.tab.record") },
+			{ id: "presentation", label: t("settings.presentation.heading") },
 			{ id: "archive-data", label: t("settings.tab.archiveData") },
 			{ id: "about", label: t("settings.tab.about") },
 		] as const;
-		const tablist = navigation.listEl.createDiv({ cls: "knomo-settings-tabs", attr: {
-			role: "tablist", "aria-label": t("settings.tabs.label"),
-		} });
 		const buttons = new Map<SettingTabId, HTMLButtonElement>();
 		const panels = new Map<SettingTabId, HTMLElement>();
 		for (const tab of tabs) {
@@ -201,6 +201,7 @@ export class KnomoSettingTab extends PluginSettingTab {
 			button.addEventListener("click", () => {
 				this.selectedTab = tab.id;
 				activate();
+				this.revealTab(tablist, button);
 			});
 			button.addEventListener("keydown", (event) => {
 				const index = tabs.findIndex(item => item.id === tab.id);
@@ -224,9 +225,21 @@ export class KnomoSettingTab extends PluginSettingTab {
 			}
 		};
 		this.renderRecordSettings(panels.get("record")!);
+		this.renderPresentationSettings(panels.get("presentation")!);
 		this.renderArchiveSettings(panels.get("archive-data")!);
 		this.renderAboutSettings(panels.get("about")!);
 		activate();
+	}
+
+	private revealTab(tablist: HTMLElement, button: HTMLElement): void {
+		// 仅滚动标签栏，避免 scrollIntoView 带动外层设置页。
+		const viewport = tablist.getBoundingClientRect();
+		const target = button.getBoundingClientRect();
+		if (target.left < viewport.left && target.right <= viewport.right) {
+			tablist.scrollLeft += target.left - viewport.left;
+		} else if (target.right > viewport.right && target.left >= viewport.left) {
+			tablist.scrollLeft += target.right - viewport.right;
+		}
 	}
 
 	private refreshAttentionRegion(): void {
@@ -254,7 +267,7 @@ export class KnomoSettingTab extends PluginSettingTab {
 		return new SettingGroup(parent).setHeading(t(headingKey)).listEl;
 	}
 	private renderRecordSettings(parent: HTMLElement): void {
-		let card = this.createSettingCard(parent, "settings.capture.heading");
+		const card = this.createSettingCard(parent, "settings.capture.heading");
 		this.renderDailyHeadingSetting(new Setting(card).setName(t("settings.dailyHeading.name"))
 			.setDesc(t("settings.dailyHeading.desc", { heading: DEFAULT_DAILY_HEADING })));
 		this.renderInsertPositionSetting(new Setting(card).setName(t("settings.insertPosition.name"))
@@ -265,15 +278,20 @@ export class KnomoSettingTab extends PluginSettingTab {
 			.setDesc(t("settings.timeBuoy.desc")));
 		this.renderToolbarSetting(new Setting(card).setName(t("settings.toolbar.name"))
 			.setDesc(t("settings.toolbar.desc")));
-		card = this.createSettingCard(parent, "settings.presentation.heading");
+	}
+
+	private renderPresentationSettings(parent: HTMLElement): void {
+		const card = new SettingGroup(parent).listEl;
 		this.renderRecentTimeFlowSetting(new Setting(card).setName(t("settings.recentTimeFlow.name"))
 			.setDesc(t("settings.recentTimeFlow.desc")));
 		this.renderAutoFoldLongCardsSetting(new Setting(card).setName(t("settings.autoFoldLongCards.name"))
 			.setDesc(t("settings.autoFoldLongCards.desc")));
 		this.renderReduceGlassSetting(new Setting(card).setName(t("settings.reduceGlass.name"))
 			.setDesc(t("settings.reduceGlass.desc")));
-		this.renderHideMobileNativeCreateFabSetting(new Setting(card).setName(t("settings.hideMobileNativeCreateFab.name"))
-			.setDesc(t("settings.hideMobileNativeCreateFab.desc")));
+		if (Platform.isPhone) {
+			this.renderHideMobileNativeCreateFabSetting(new Setting(card).setName(t("settings.hideMobileNativeCreateFab.name"))
+				.setDesc(t("settings.hideMobileNativeCreateFab.desc")));
+		}
 	}
 
 	private renderArchiveSettings(parent: HTMLElement): void {
@@ -1428,6 +1446,7 @@ export class KnomoSettingTab extends PluginSettingTab {
 			const selectionEnd = input?.selectionEnd;
 			const tabId = focused?.getAttribute("role") === "tab" && this.pageEl.contains(focused)
 				? focused.id : null;
+			const tabScrollLeft = this.pageEl.querySelector<HTMLElement>('[role="tablist"]')?.scrollLeft ?? 0;
 			const parent = this.pageEl.parentElement;
 			// 重建页面会暂时缩短滚动容器，保留各层位置以避免跳回顶部。
 			const scrollPositions: { element: HTMLElement; top: number; left: number }[] = [];
@@ -1445,7 +1464,16 @@ export class KnomoSettingTab extends PluginSettingTab {
 					&& selectionEnd !== null && selectionEnd !== undefined) {
 					restored.setSelectionRange(selectionStart, selectionEnd);
 				}
-			} else if (tabId) this.pageEl?.querySelector<HTMLElement>(`#${tabId}`)?.focus({ preventScroll: true });
+			}
+			const tablist = this.pageEl.querySelector<HTMLElement>('[role="tablist"]');
+			if (tablist) {
+				tablist.scrollLeft = tabScrollLeft;
+				// 方向键可只移动焦点而不切页，刷新后优先保留键盘正在操作的标签。
+				const focusedTab = tabId ? tablist.querySelector<HTMLElement>(`#${tabId}`) : null;
+				focusedTab?.focus({ preventScroll: true });
+				const target = focusedTab ?? tablist.querySelector<HTMLElement>('[aria-selected="true"]');
+				if (target) this.revealTab(tablist, target);
+			}
 			for (const { element, top, left } of scrollPositions) {
 				element.scrollTop = top;
 				element.scrollLeft = left;

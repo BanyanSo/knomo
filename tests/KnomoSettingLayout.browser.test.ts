@@ -57,6 +57,14 @@ test("settings geometry across host directions, widths and font sizes", { skip: 
 						const retry = row.querySelector(":scope > button");
 						if (retry && rect(retry).top < rect(toggle).bottom) errors.push("retry overlaps toggle");
 					}
+					const tabs = document.querySelector<HTMLElement>('[role="tablist"]')!;
+					const buttons = tabs.querySelectorAll<HTMLElement>('[role="tab"]');
+					if (buttons.length !== 4 || rect(tabs).right > window.innerWidth) errors.push("tab bar overflow");
+					for (const button of buttons) {
+						if (rect(button).top !== rect(buttons[0]).top || button.scrollWidth > button.clientWidth + 1) errors.push("clipped tab");
+						if (window.innerWidth <= 600 && rect(button).height < 44) errors.push("short tab");
+						if (getComputedStyle(button).backgroundColor !== "rgba(0, 0, 0, 0)") errors.push("tab background");
+					}
 					let previous: number[] | undefined;
 					for (const row of document.querySelectorAll(".knomo-toolbar-item")) {
 						const controls = row.querySelector(".setting-item-control")!;

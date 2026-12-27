@@ -60,7 +60,7 @@ test("实际 Monthly 文件名设置流程只在全部完成时提示成功，�
 	}
 });
 
-test("legacy and declarative entry points render the same three-tab page", async () => {
+test("legacy and declarative entry points render the same four-tab page", async () => {
 	await ensureObsidianStub();
 	const { KnomoSettingTab } = await import("../src/ui/KnomoSettingTab");
 	for (const declarative of [false, true]) {
@@ -69,6 +69,7 @@ test("legacy and declarative entry points render the same three-tab page", async
 		const tab = Object.create(KnomoSettingTab.prototype) as InstanceType<typeof KnomoSettingTab>;
 		Object.assign(tab, {
 			containerEl: container, selectedTab: "record", settingsVisible: false,
+			renderPresentationSettings: () => {},
 			renderRecordSettings: (el: HTMLElement) => { el.textContent = "record content"; },
 			renderArchiveSettings: (el: HTMLElement) => { el.textContent = "archive content"; },
 			renderAboutSettings: (el: HTMLElement) => { el.textContent = "about content"; },
@@ -78,9 +79,9 @@ test("legacy and declarative entry points render the same three-tab page", async
 			const definition = tab.getSettingDefinitions()[0] as unknown as { render(setting: { settingEl: HTMLElement }): void };
 			definition.render({ settingEl: container });
 		} else tab.display();
-		assert.equal(container.querySelectorAll('[role="tab"]').length, 3);
-		assert.equal(container.querySelectorAll('[role="tabpanel"]').length, 3);
-		assert.ok(container.querySelector(".knomo-settings-navigation [role='tablist']"));
+		assert.equal(container.querySelectorAll('[role="tab"]').length, 4);
+		assert.equal(container.querySelectorAll('[role="tabpanel"]').length, 4);
+		assert.ok(container.querySelector(".knomo-settings-page > [role='tablist']"));
 		assert.equal(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent?.length !== 0, true);
 		assert.equal(container.querySelectorAll('[role="tabpanel"]:not([hidden])').length, 1);
 		assert.equal(container.querySelector(".knomo-settings-attention")?.hasAttribute("hidden"), true);
@@ -169,6 +170,7 @@ test("重建与 Monthly 重试结果在需要处理区域消失及重绘后仍�
 		const dom = setupDom(); const root = dom.window.document.getElementById("settings")!;
 		const tab = Object.create(KnomoSettingTab.prototype) as InstanceType<typeof KnomoSettingTab>;
 		Object.assign(tab, { containerEl: root, settingsSession: 0, selectedTab: "record", getAttentionKinds: () => [],
+			renderPresentationSettings: () => {},
 			renderRecordSettings: () => {}, renderArchiveSettings: () => {}, renderAboutSettings: () => {},
 			memoCommandService: { rebuildLocalCatalog: async () => {} },
 			catalogReadService: { getLibraryIndexStatus: async () => ({ complete: action !== "rebuild-incomplete", invalidated: false }) },
@@ -198,6 +200,7 @@ test("manual tab navigation keeps panels mounted and hides inactive controls", a
 	const tab = Object.create(KnomoSettingTab.prototype) as InstanceType<typeof KnomoSettingTab>;
 	Object.assign(tab, {
 		containerEl: container, selectedTab: "record", settingsVisible: false,
+		renderPresentationSettings: () => {},
 		renderRecordSettings: (el: HTMLElement) => { el.innerHTML = "<input data-knomo-setting-input='dailyHeading' value='draft'>"; },
 		renderArchiveSettings: (el: HTMLElement) => { el.textContent = "archive content"; },
 		renderAboutSettings: (el: HTMLElement) => { el.textContent = "about content"; },
@@ -214,6 +217,7 @@ test("manual tab navigation keeps panels mounted and hides inactive controls", a
 	buttons[1].click();
 	assert.equal(buttons[1].getAttribute("aria-selected"), "true");
 	assert.equal(buttons[1].tabIndex, 0);
+	assert.equal(buttons[1].id, "knomo-settings-tab-presentation");
 	assert.equal(buttons[0].tabIndex, -1);
 	assert.equal(input.closest('[role="tabpanel"]')?.hasAttribute("hidden"), true);
 	buttons[0].click();
@@ -229,6 +233,47 @@ test("manual tab navigation keeps panels mounted and hides inactive controls", a
 	dom.window.close();
 });
 
+test("refresh preserves horizontal tab scroll and reveals a clipped archive tab without scrolling the page", async () => {
+	await ensureObsidianStub();
+	const { KnomoSettingTab } = await import("../src/ui/KnomoSettingTab");
+	const dom = setupDom();
+	const container = dom.window.document.getElementById("settings")!;
+	const tab = Object.create(KnomoSettingTab.prototype);
+	Object.assign(tab, {
+		containerEl: container, selectedTab: "record", getAttentionKinds: () => [],
+		renderRecordSettings: () => {}, renderPresentationSettings: () => {},
+		renderArchiveSettings: () => {}, renderAboutSettings: () => {},
+	});
+	// 模拟窄屏标签栏，归档标签位于内容横坐标 260 到 400。
+	const bar = () => container.querySelector<HTMLElement>('[role="tablist"]')!;
+	const archive = () => container.querySelector<HTMLButtonElement>("#knomo-settings-tab-archive-data")!;
+	dom.window.HTMLElement.prototype.getBoundingClientRect = function () {
+		if (this === bar()) return new dom.window.DOMRect(16, 0, 240, 44);
+		if (this === archive()) return new dom.window.DOMRect(16 + 260 - bar().scrollLeft, 0, 140, 44);
+		return new dom.window.DOMRect();
+	};
+	tab.display();
+	bar().scrollLeft = 120;
+	archive().focus();
+	tab.refreshSettingTab();
+	assert.equal(dom.window.document.activeElement, archive());
+	assert.equal(archive().getAttribute("aria-selected"), "false");
+	assert.equal(bar().scrollLeft, 160);
+	bar().scrollLeft = 120;
+	archive().click();
+	assert.equal(bar().scrollLeft, 160);
+	archive().blur();
+	container.scrollTop = 320;
+	for (const [before, after] of [[190, 190], [120, 160], [280, 260]]) {
+		bar().scrollLeft = before;
+		tab.refreshSettingTab();
+		assert.equal(bar().scrollLeft, after);
+		assert.equal(archive().getAttribute("aria-selected"), "true");
+		assert.equal(container.scrollTop, 320);
+	}
+	dom.window.close();
+});
+
 test("page refresh restores ancestor scroll positions after content collapses", async () => {
 	await ensureObsidianStub();
 	const { KnomoSettingTab } = await import("../src/ui/KnomoSettingTab");
@@ -237,6 +282,7 @@ test("page refresh restores ancestor scroll positions after content collapses", 
 	const tab = Object.create(KnomoSettingTab.prototype) as InstanceType<typeof KnomoSettingTab>;
 	Object.assign(tab, {
 		containerEl: container, selectedTab: "archive-data", settingsVisible: false,
+		renderPresentationSettings: () => {},
 		renderRecordSettings: () => undefined,
 		renderArchiveSettings: (el: HTMLElement) => { el.textContent = "file location controls"; },
 		renderAboutSettings: () => undefined,
@@ -270,6 +316,7 @@ test("attention refresh preserves the active tab and its input", async () => {
 	const tab = Object.create(KnomoSettingTab.prototype) as InstanceType<typeof KnomoSettingTab>;
 	Object.assign(tab, {
 		containerEl: container, selectedTab: "record", settingsVisible: false,
+		renderPresentationSettings: () => {},
 		renderRecordSettings: (el: HTMLElement) => { el.innerHTML = "<input value='draft'>"; },
 		renderArchiveSettings: () => undefined, renderAboutSettings: () => undefined,
 		getAttentionKinds: () => attention ? ["catalog"] : [],
@@ -387,9 +434,10 @@ test("a close batch cannot overwrite a newer setting after reopening during a de
 	} finally { releaseDaily?.(); dom.window.close(); }
 });
 
-test("设置页使用 Knomo 品牌图标，真实渲染三个标签页且重复进入旧版与新版入口不产生重复控件或多余写入并保留待提交草稿", async () => {
+test("settings keep drafts across both entry points and expose the native button preference only on phones", async () => {
 	await ensureObsidianStub();
-	const { Setting } = await import("obsidian");
+	const { Setting, Platform } = await import("obsidian");
+	const originalPhone = Platform.isPhone;
 	const { KnomoSettingTab } = await import("../src/ui/KnomoSettingTab");
 	const { KNOMO_LOGO_ICON } = await import("../src/icons");
 	const { DEFAULT_KNOMO_SETTINGS } = await import("../src/settings/defaults");
@@ -508,16 +556,28 @@ test("设置页使用 Knomo 品牌图标，真实渲染三个标签页且重复�
 		const initialInput = findDailyHeadingInput(container);
 		assert.ok(initialInput, "应真实渲染记录页每日笔记标题输入框");
 		assert.equal(initialInput.value, "## Memos");
-		const hideFabToggle = findHideFabToggle(container);
+		assert.equal(findHideFabToggle(container), null);
+		const hasFabAlias = () => (tab.getSettingDefinitions()[0] as { aliases: string[] }).aliases.includes(t("settings.hideMobileNativeCreateFab.name"));
+		assert.equal(hasFabAlias(), false);
+		Platform.isPhone = true;
+		tab.display();
+		assert.equal(hasFabAlias(), true);
+		const panel = container.querySelector<HTMLElement>("#knomo-settings-panel-presentation")!;
+		assert.deepEqual(Array.from(panel.querySelectorAll(".setting-item-name"), el => el.textContent), [
+			t("settings.recentTimeFlow.name"), t("settings.autoFoldLongCards.name"),
+			t("settings.reduceGlass.name"), t("settings.hideMobileNativeCreateFab.name"),
+		]);
+		const hideFabToggle = findHideFabToggle(panel);
 		assert.ok(hideFabToggle, "应真实渲染隐藏移动端悬浮新建按钮开关");
 		assert.equal(hideFabToggle.classList.contains("is-enabled"), false);
 
 		// 修改输入框产生未提交草稿，重复进入旧版 display() 不丢失草稿、不产生重复控件、不额外写入
-		initialInput.value = "## Pending";
-		initialInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+		const phoneInput = findDailyHeadingInput(container)!;
+		phoneInput.value = "## Pending";
+		phoneInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
 		tab.display();
 		assert.equal(container.querySelectorAll(".knomo-settings-page").length, 1);
-		assert.equal(container.querySelectorAll('[role="tab"]').length, 3);
+		assert.equal(container.querySelectorAll('[role="tab"]').length, 4);
 		assert.equal(findDailyHeadingInput(container)?.value, "## Pending");
 		assert.equal(updates.length, 0);
 
@@ -529,7 +589,7 @@ test("设置页使用 Knomo 品牌图标，真实渲染三个标签页且重复�
 		definition.render({ settingEl: hostRow }, { listEl: dom.window.document.createElement("div") });
 		definition.render({ settingEl: hostRow }, { listEl: dom.window.document.createElement("div") });
 		assert.equal(hostRow.querySelectorAll(".knomo-settings-page").length, 1);
-		assert.equal(hostRow.querySelectorAll('[role="tab"]').length, 3);
+		assert.equal(hostRow.querySelectorAll('[role="tab"]').length, 4);
 		assert.equal(findDailyHeadingInput(hostRow)?.value, "## Pending");
 		assert.equal(updates.length, 0);
 
@@ -540,6 +600,7 @@ test("设置页使用 Knomo 品牌图标，真实渲染三个标签页且重复�
 		assert.deepEqual(updates, [{ hideMobileNativeCreateFab: true }]);
 		assert.equal(settings.hideMobileNativeCreateFab, true);
 	} finally {
+		Platform.isPhone = originalPhone;
 		for (const [key, descriptor] of descriptors) {
 			if (descriptor) Object.defineProperty(Setting.prototype, key, descriptor);
 			else Reflect.deleteProperty(Setting.prototype, key);

@@ -5,12 +5,13 @@ import { DEFAULT_KNOMO_SETTINGS } from "../../src/settings/defaults";
 
 export async function renderSettings(locale: "zh-CN" | "en") {
 	await ensureObsidianStub();
-	const { Setting } = await import("obsidian");
+	const { Setting, Platform } = await import("obsidian");
 	const { KnomoSettingTab } = await import("../../src/ui/KnomoSettingTab");
 	const i18n = await import("../../src/i18n");
+	const originalPhone = Platform.isPhone;
 	const originalTranslate = i18n.t;
 	i18n.t = (key, params) => i18n.translate(locale, key, params);
-	const dom = new JSDOM("<div class='knomo-settings-page'></div>");
+	const dom = new JSDOM();
 	const proto = dom.window.HTMLElement.prototype;
 	Object.assign(proto, {
 		createEl(this: HTMLElement, tag: string, options: { cls?: string; text?: string; attr?: Record<string, string> } = {}) {
@@ -83,10 +84,11 @@ export async function renderSettings(locale: "zh-CN" | "en") {
 				hasMonthlyExcludeInitializationFailure: () => excludeFailure,
 			},
 		});
-		const page = dom.window.document.querySelector<HTMLElement>(".knomo-settings-page")!;
-		for (const method of ["renderRecordSettings", "renderArchiveSettings", "renderAboutSettings"]) {
-			tab[method](page.createDiv({ cls: "knomo-settings-panel" }));
-		}
+		Platform.isPhone = true;
+		Object.assign(tab, { selectedTab: "record", getAttentionKinds: () => [] });
+		tab.mountPage(dom.window.document.body);
+		const page: HTMLElement = tab.pageEl;
+		for (const panel of page.querySelectorAll<HTMLElement>('[role="tabpanel"]')) panel.hidden = false;
 		const attention = page.createDiv({ cls: "knomo-settings-attention" });
 		tab.renderAttentionSetting("catalog", new Setting(attention));
 		excludeFailure = true;
@@ -105,6 +107,7 @@ export async function renderSettings(locale: "zh-CN" | "en") {
 		assert.equal(attention.querySelectorAll("button").length, 2);
 		return page.outerHTML;
 	} finally {
+		Platform.isPhone = originalPhone;
 		i18n.t = originalTranslate;
 		for (const [key, descriptor] of descriptors) {
 			if (descriptor) Object.defineProperty(Setting.prototype, key, descriptor);

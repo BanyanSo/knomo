@@ -6103,33 +6103,32 @@ body.is-mobile .workspace-leaf-content[data-type="knomo-view"] .view-header-titl
 .knomo-settings-panel {
 	margin-top: var(--size-4-6);
 }
-.setting-group.knomo-settings-navigation > .setting-items {
-	border: 0;
-	box-shadow: none;
-}
 .knomo-settings-tabs {
 	display: flex;
 	width: 100%;
-	margin: 0;
-	padding: var(--size-4-2) 0;
-	gap: var(--size-4-1);
-	border-radius: var(--radius-m);
-	overflow: hidden;
+	overflow-x: auto;
+	background: transparent;
+	border-bottom: 1px solid var(--background-modifier-border);
 }
 .knomo-settings-tabs > .knomo-settings-tab {
-	flex: 1 1 auto;
-	min-width: 0;
+	flex: 1 0 auto;
 	min-height: 36px;
-	padding: var(--size-4-2);
+	padding: 0 var(--size-4-2);
 	border: 0;
 	box-shadow: none;
-	border-radius: var(--radius-s);
+	border-radius: 0;
 	background: transparent;
-	color: var(--text-normal);
-	white-space: normal;
+	color: var(--text-muted);
+	white-space: nowrap;
+}
+@media (hover: hover) {
+	.knomo-settings-tabs > .knomo-settings-tab:hover {
+		background: var(--background-modifier-hover);
+		color: var(--text-normal);
+	}
 }
 .knomo-settings-tabs > .knomo-settings-tab[aria-selected="true"] {
-	background: var(--background-primary);
+	color: var(--text-normal);
 	box-shadow: inset 0 -2px var(--interactive-accent);
 	font-weight: var(--font-semibold, 600);
 }
@@ -6366,7 +6365,7 @@ body.is-mobile .knomo-settings-panel .knomo-settings-text-row > .setting-item-co
 	border-radius: 8px;
 	margin-top: var(--size-4-2);
 }
-@media (max-width: 600px) {
+@media (max-width: 600px), (pointer: coarse) {
 	.knomo-settings-tabs > .knomo-settings-tab {
 		min-height: 44px;
 	}

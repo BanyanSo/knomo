@@ -153,9 +153,7 @@ export function createMemoRenderPlaceholders(entries: readonly { memo: MemoViewI
 			? favoriteBadges.get(exactKey) ?? getUniqueAnchor(favoriteBadgesByAnchor, memo) : undefined;
 		if (previousFavorite && !card.querySelector(":scope > .knomo-card-status-icons > .knomo-card-favorite")) {
 			const existingIcons = card.querySelector<HTMLElement>(":scope > .knomo-card-status-icons");
-			const icons = existingIcons ?? (typeof card.createSpan === "function"
-				? card.createSpan({ cls: "knomo-card-status-icons" })
-				: card.appendChild(Object.assign(card.ownerDocument.createElement("span"), { className: "knomo-card-status-icons" })));
+			const icons = existingIcons ?? card.createSpan({ cls: "knomo-card-status-icons" });
 			const snapshot = previousFavorite.cloneNode(true) as HTMLElement;
 			snapshot.setAttribute("data-knomo-render-placeholder", "");
 			snapshot.setAttribute("inert", "");

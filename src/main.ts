@@ -495,7 +495,8 @@ export default class KnomoPlugin extends Plugin {
 			},
 			markdownMutationService,
 		);
-		this.catalogReadService = this.memoCommandService.getReadService();
+		const catalogReadService = this.memoCommandService.getReadService();
+		this.catalogReadService = catalogReadService;
 		const runDailyMutation = this.memoCommandService.runDailyMutation.bind(this.memoCommandService);
 		const dailyAnchors = {
 			getFileIdentity: (path: string) => {
@@ -733,7 +734,7 @@ export default class KnomoPlugin extends Plugin {
 			KNOMO_NAVIGATOR_VIEW_TYPE,
 			(leaf: WorkspaceLeaf) => new KnomoNavigatorView(leaf, {
 				settingsService: this.settingsService,
-				catalogReadService: this.catalogReadService!,
+				catalogReadService,
 				vaultTagIndex: this.vaultTagIndex,
 				trashStore,
 				getDailyScope,
@@ -772,7 +773,7 @@ export default class KnomoPlugin extends Plugin {
 				() => this.runRefreshOpenViews(true),
 				() => this.runManualRefresh(),
 				this.memoCommandService!,
-				this.catalogReadService!,
+				catalogReadService,
 				trashStore,
 				clearTrash,
 				() => dailyNoteService.getStatus(),

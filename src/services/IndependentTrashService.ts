@@ -151,7 +151,8 @@ export class IndependentTrashService {
 	}
 
 	private async finishRestore(snapshotId: string, store: TrashOperationStore): Promise<TrashWriteResult> {
-		let pending = this.cleanupOnly.get(snapshotId)!;
+		let pending = this.cleanupOnly.get(snapshotId);
+		if (!pending) throw new Error("Missing pending restore state.");
 		if (pending.stage === "unconfirmed") {
 			const state = await this.readDailyState(pending.prepared);
 			if (state !== "after") throw new TrashDailyWriteError(pending.snapshot.snapshotId, state, "Restored content is not confirmed on disk; cleanup only.");

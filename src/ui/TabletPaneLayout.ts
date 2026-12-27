@@ -90,4 +90,3 @@ function coveredReadingPoint(flow: HTMLElement, y: number): Element | Range | un
 		return card;
 	}
 }
-

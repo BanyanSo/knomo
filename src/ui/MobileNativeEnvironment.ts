@@ -69,14 +69,12 @@ export function resolveCssLengthProperty(doc: Document | null | undefined, prope
 	if (!win || typeof win.getComputedStyle !== "function") return 0;
 	const raw = win.getComputedStyle(doc.body).getPropertyValue(property).trim()
 		|| win.getComputedStyle(doc.documentElement).getPropertyValue(property).trim();
-	if (!raw || PLAIN_PIXEL_LENGTH.test(raw) || typeof doc.createElement !== "function") return 0;
+	if (!raw || PLAIN_PIXEL_LENGTH.test(raw) || typeof doc.body.createDiv !== "function") return 0;
 	// 自定义属性为 calc()/env()/var() 表达式时，借助计算后的 paddingTop 获取真实像素值。
-	const probe = doc.createElement("div");
-	probe.className = "knomo-css-length-probe";
-	probe.setAttribute("data-knomo-probe-prop", property);
-	probe.setCssProps?.({ "--knomo-css-length-probe": `var(${property}, 0px)` });
-	doc.body.appendChild(probe);
+	const probe = doc.body.createDiv({ cls: "knomo-css-length-probe" });
 	try {
+		probe.setAttribute("data-knomo-probe-prop", property);
+		probe.setCssProps?.({ "--knomo-css-length-probe": `var(${property}, 0px)` });
 		const computed = win.getComputedStyle(probe).paddingTop.trim();
 		if (!PLAIN_PIXEL_LENGTH.test(computed)) return 0;
 		const parsed = Number.parseFloat(computed);

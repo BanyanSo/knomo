@@ -180,10 +180,10 @@ export class KnomoSettingTab extends PluginSettingTab {
 		}
 
 		const tabs = [
-			{ id: "record", label: t("settings.tab.record") },
-			{ id: "presentation", label: t("settings.presentation.heading") },
-			{ id: "archive-data", label: t("settings.tab.archiveData") },
-			{ id: "about", label: t("settings.tab.about") },
+			{ id: "record", label: t("settings.tab.record"), render: this.renderRecordSettings },
+			{ id: "presentation", label: t("settings.presentation.heading"), render: this.renderPresentationSettings },
+			{ id: "archive-data", label: t("settings.tab.archiveData"), render: this.renderArchiveSettings },
+			{ id: "about", label: t("settings.tab.about"), render: this.renderAboutSettings },
 		] as const;
 		const buttons = new Map<SettingTabId, HTMLButtonElement>();
 		const panels = new Map<SettingTabId, HTMLElement>();
@@ -198,6 +198,7 @@ export class KnomoSettingTab extends PluginSettingTab {
 				"aria-labelledby": button.id,
 			} });
 			panels.set(tab.id, panel);
+			tab.render.call(this, panel);
 			button.addEventListener("click", () => {
 				this.selectedTab = tab.id;
 				activate();
@@ -224,10 +225,6 @@ export class KnomoSettingTab extends PluginSettingTab {
 				panel.hidden = !active;
 			}
 		};
-		this.renderRecordSettings(panels.get("record")!);
-		this.renderPresentationSettings(panels.get("presentation")!);
-		this.renderArchiveSettings(panels.get("archive-data")!);
-		this.renderAboutSettings(panels.get("about")!);
 		activate();
 	}
 

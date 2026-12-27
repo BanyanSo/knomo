@@ -146,6 +146,8 @@ export function buildQuickFilterState(input: KnomoQuickFilterSnapshotInput): Kno
 		? input.session.applied.input
 		: effectiveSearch.input;
 	const separator = t("filterSummary.separator");
+	const tagText = input.activeTagKey === null ? "" : input.activeTag?.trim() || input.activeTagKey;
+	const hasTag = tagText.length > 0;
 
 	// 1. 移动端已打开移动搜索页：以移动搜索会话及其来源为准
 	if (input.mobileSearchOpen) {
@@ -168,13 +170,12 @@ export function buildQuickFilterState(input: KnomoQuickFilterSnapshotInput): Kno
 
 		if (input.mobileSearchCollection === "things" || input.mobileSearchCollection === "favorites") {
 			const contextLabel = input.mobileSearchCollection === "things" ? t("nav.things") : t("favorite.title");
-			const hasTag = input.activeTagKey !== null && (input.activeTag?.trim() || input.activeTagKey).length > 0;
 			const hasAdditional = hasSearchCondition || hasTag;
 			const hasEffectiveOrUnsettled = hasAdditional || hasUnsettledAppliedCondition;
 			const parts: string[] = [];
 			if (hasAdditional) {
 				parts.push(contextLabel);
-				if (hasTag) parts.push(formatTagFilterText(input.activeTag?.trim() || input.activeTagKey!));
+				if (hasTag) parts.push(formatTagFilterText(tagText));
 				if (hasSearchKeyword) parts.push(t("filterSummary.searchCondition", { query: keyword }));
 				const dateText = formatDateCondition(effectiveSearch, input.mobileSearchCollection === "favorites" && input.favoriteStarredSort === true);
 				if (dateText !== null) parts.push(dateText);
@@ -246,13 +247,12 @@ export function buildQuickFilterState(input: KnomoQuickFilterSnapshotInput): Kno
 	// 3. 勾事记 / 拾星集集合内
 	if (input.activeNav === "things" || input.activeNav === "favorites") {
 		const contextLabel = input.activeNav === "things" ? t("nav.things") : t("favorite.title");
-		const hasTag = input.activeTagKey !== null && (input.activeTag?.trim() || input.activeTagKey).length > 0;
 		const hasAdditional = hasSearchCondition || hasTag;
 		const hasEffectiveOrUnsettled = hasAdditional || hasUnsettledAppliedCondition;
 		const parts: string[] = [];
 		if (hasAdditional) {
 			parts.push(contextLabel);
-			if (hasTag) parts.push(formatTagFilterText(input.activeTag?.trim() || input.activeTagKey!));
+			if (hasTag) parts.push(formatTagFilterText(tagText));
 			if (hasSearchKeyword) parts.push(t("filterSummary.searchCondition", { query: keyword }));
 			const dateText = formatDateCondition(effectiveSearch, input.activeNav === "favorites" && input.favoriteStarredSort === true);
 			if (dateText !== null) parts.push(dateText);
@@ -270,7 +270,6 @@ export function buildQuickFilterState(input: KnomoQuickFilterSnapshotInput): Kno
 
 	// 4. 全部笔记常规范围
 	if (input.activeNav === "all") {
-		const hasTag = input.activeTagKey !== null && (input.activeTag?.trim() || input.activeTagKey).length > 0;
 		const activeScope = isQuickFilterContentScope(input.scopeFilter)
 			? input.scopeFilter
 			: input.scopeFilter === "anniversary"
@@ -282,7 +281,7 @@ export function buildQuickFilterState(input: KnomoQuickFilterSnapshotInput): Kno
 		const parts: string[] = [];
 		if (hasAdditional) {
 			if (!hasTag && !hasScope) parts.push(t("nav.allNotes"));
-			if (hasTag) parts.push(formatTagFilterText(input.activeTag?.trim() || input.activeTagKey!));
+			if (hasTag) parts.push(formatTagFilterText(tagText));
 			if (hasScope) parts.push(getScopeLabel(input.scopeFilter));
 			if (hasSearchKeyword) parts.push(t("filterSummary.searchCondition", { query: keyword }));
 			const dateText = formatDateCondition(effectiveSearch, false);
@@ -444,7 +443,7 @@ export class KnomoQuickFilterView extends ItemView {
 			if (pending) this.currentSectionEl.setAttr("aria-busy", "true");
 			else this.currentSectionEl.removeAttribute("aria-busy");
 
-			this.summaryTextEl.setText(hasSummary ? state.summaryText! : "");
+			this.summaryTextEl.setText(state.summaryText ?? "");
 			this.summaryTextEl.toggleAttribute("hidden", !hasSummary);
 
 			const statusText = pending ? t("quickFilter.loading") : failed ? t("quickFilter.failed") : "";

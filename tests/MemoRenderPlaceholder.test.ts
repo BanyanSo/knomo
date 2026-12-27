@@ -224,6 +224,7 @@ test("视觉裁剪卡片在只读交接与重建占位期间保留渐隐裁剪�
 
 test("anchor-based static placeholders survive line shifts and body edits while rejecting ambiguity", () => {
 	const dom = new JSDOM("<body></body>");
+	installObsidianDomHelpers(dom);
 	const doc = dom.window.document;
 	const makeMemo = (id: string, content: string, line: number, blockId: string | null, rawBlockHash = `hash-${id}`) => ({
 		id,

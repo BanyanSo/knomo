@@ -460,9 +460,17 @@ test("原生手机基础布局与左栏在多尺寸、横竖屏与亮暗主题�
 		</style><body class="is-mobile has-native-chrome"></body>`);
 		await page.addScriptTag({ content: envBundle.outputFiles[0].text });
 		const resolvedTopGuard = await page.evaluate(() => {
+			Object.assign(document.body, {
+				createDiv({ cls }: { cls: string }) {
+					const el = document.createElement("div");
+					el.className = cls;
+					return document.body.appendChild(el);
+				},
+			});
 			return (window as unknown as { NativeEnvFixture: { getMobileNativeTopGuard(doc: Document, fallback: number): number } })
 				.NativeEnvFixture.getMobileNativeTopGuard(document, 52);
 		});
+		assert.equal(await page.locator(".knomo-css-length-probe").count(), 0);
 		assert.equal(resolvedTopGuard, 92, "calc() 形式的 --native-header-inset 应解析为真实像素值");
 
 		// 验证原生设置页（body.is-native-sheet）末项底部避开底部安全区

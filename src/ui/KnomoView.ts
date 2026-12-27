@@ -410,7 +410,7 @@ interface OpenTimeBuoyPickerState {
 	mobile: boolean;
 }
 
-let nextA11yId = 0;
+let nextViewId = 0;
 
 interface HistoryBrowsePosition {
 	scrollTop: number;
@@ -419,7 +419,7 @@ interface HistoryBrowsePosition {
 }
 
 export class KnomoView extends ItemView {
-	private readonly a11yIdPrefix = `knomo-view-${nextA11yId += 1}`;
+	private readonly viewInstanceId = `knomo-view-${nextViewId += 1}`;
 	hoverPopover: HoverPopover | null = null;
 	private rootEl: HTMLElement | null = null;
 	private renderScope: Component | null = null;
@@ -1364,22 +1364,48 @@ export class KnomoView extends ItemView {
 		if (source !== "more-options" || !isNativeMobileChrome(this.containerEl.doc, Platform.isMobile)) {
 			return;
 		}
-		const mode = getCurrentTitleMode(this.getTitleState());
+		const mode = this.getMobileMenuMode();
+		const isCurrent = () => !this.trashViewClosed && isNativeMobileChrome(this.containerEl.doc, Platform.isMobile)
+			&& this.app.workspace.getActiveViewOfType(KnomoView) === this;
 		for (const option of TITLE_MODE_OPTIONS) {
 			menu.addItem((item) => item
 				.setSection(`knomo-scope-${option.group}`)
 				.setTitle(option.label)
 				.setIcon(option.icon)
 				.setChecked(option.mode === mode)
-				.onClick(() => this.selectMobilePaneTitleMode(option.mode)));
+				.onClick(() => {
+					if (isCurrent()) this.selectMobilePaneTitleMode(option.mode);
+				}));
 		}
 		menu.addItem((item) => item
 			.setSection("knomo-pane-left-sidebar")
 			.setTitle(t("menu.leftSidebar"))
 			.setIcon("panel-left")
 			.onClick(() => {
-				void this.openLeftSidebarFromMenu();
+				if (isCurrent()) void this.openLeftSidebarFromMenu(isCurrent);
 			}));
+	}
+
+	private getMobileMenuMode(): string {
+		return this.relationsPage?.isOpen ? "" : getCurrentTitleMode(this.getTitleState());
+	}
+
+	private syncNativePaneMenu(): void {
+		if (this.trashViewClosed || !isNativeMobileChrome(this.containerEl.doc, Platform.isMobile)) return;
+		// Obsidian 1.16 按视图类型和菜单版本复用原生菜单。内部切页不会触发宿主的 setState。
+		// 仅在宿主提供此非公开接口时更新，版本区分同类型的多个窗格，不包含搜索词或标签。
+		const button = (this as unknown as {
+			moreButton?: { menuVersion?: string; setMenuVersion?: (version: string) => void };
+		}).moreButton;
+		if (typeof button?.setMenuVersion !== "function") return;
+		const page = this.relationsPage?.isOpen ? "relations" : this.mobileSearchPageOpen ? "search" : this.activeNav;
+		const version = `${this.viewInstanceId}:${page}:${this.getMobileMenuMode()}`;
+		if (button.menuVersion === version) return;
+		try {
+			button.setMenuVersion(version);
+		} catch (error) {
+			logContinuationFailure("view", "native-menu-version", error);
+		}
 	}
 
 	requestMobileNavbarSync(): void {
@@ -1691,6 +1717,8 @@ export class KnomoView extends ItemView {
 			this.recoverMobileViewFocus();
 		} else this.mobileViewFocusRecovery?.cancel();
 		if (this.app.workspace.getActiveViewOfType(KnomoView) !== this) {
+			// 离开后即使很快切回，也不能恢复旧菜单发起的侧栏请求。
+			this.leftSidebarOpenRun += 1;
 			this.mobileComposerController.clearFocus();
 			this.mobileComposerController.interruptHeightGesture();
 			this.mobileReferenceRequest?.interrupt();
@@ -3659,7 +3687,7 @@ export class KnomoView extends ItemView {
 	}
 
 	private getA11yId(name: string): string {
-		return `${this.a11yIdPrefix}-${name}`;
+		return `${this.viewInstanceId}-${name}`;
 	}
 
 	private createHiddenText(container: HTMLElement, name: string, text: string): string {
@@ -5121,6 +5149,7 @@ export class KnomoView extends ItemView {
 			this.removeMobileHeaderTitle();
 			return;
 		}
+		this.syncNativePaneMenu();
 		const headerEl = this.findMobileViewHeader();
 		if (headerEl === null) {
 			return;
@@ -8708,10 +8737,10 @@ export class KnomoView extends ItemView {
 		this.recoverMobileViewFocus(() => !this.trashViewClosed, true);
 	}
 
-	private async openLeftSidebarFromMenu(): Promise<void> {
+	private async openLeftSidebarFromMenu(isViewCurrent: () => boolean): Promise<void> {
 		if (this.trashViewClosed || this.isBusyForCommand()) return;
 		const run = (this.leftSidebarOpenRun = (this.leftSidebarOpenRun ?? 0) + 1);
-		const isCurrent = () => !this.trashViewClosed && run === this.leftSidebarOpenRun;
+		const isCurrent = () => !this.trashViewClosed && run === this.leftSidebarOpenRun && isViewCurrent();
 		this.closeCardMenu();
 		if (this.composerOpen) {
 			this.closeComposerKeepingDraft();
@@ -10347,7 +10376,7 @@ export class KnomoView extends ItemView {
 		if (!trigger?.isConnected) return;
 		this.closeCardMenu();
 		this.scopeMenuOpen = true;
-		const mode = getCurrentTitleMode(this.getTitleState());
+		const mode = this.getMobileMenuMode();
 		this.mobileMenuController ??= new KnomoMobileMenu();
 		this.mobileMenuController.open({
 			kind: "scope", trigger,

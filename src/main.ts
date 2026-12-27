@@ -802,7 +802,7 @@ export default class KnomoPlugin extends Plugin {
 							KNOMO_NAVIGATOR_VIEW_TYPE,
 							(type, side) => {
 								if (!controller || !checkCurrent()) return Promise.resolve(null);
-								const task = controller.openPanel(type, side);
+								const task = controller.openPanel(type, side, checkCurrent);
 								expectedGeneration = controller.getOpenGeneration();
 								return task;
 							},

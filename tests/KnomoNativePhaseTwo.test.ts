@@ -619,8 +619,11 @@ test("原生移动端 onPaneMenu 仅在 more-options 注入全部笔记 11 项�
 	try {
 		const trace: string[] = [];
 		let openLeftSidebarResult = true;
-		let mobileSearchOpen = true;
-		let relationsOpen = true;
+		let mobileSearchOpen = false;
+		let relationsOpen = false;
+		let active = true;
+		let scopeFilter = "all";
+		let activeTagKey: string | null = null;
 		let composerOpen = true;
 		let activeNav = "favorites";
 		let isSaving = false;
@@ -628,6 +631,7 @@ test("原生移动端 onPaneMenu 仅在 more-options 注入全部笔记 11 项�
 		let pendingSidebarResolve: ((value: boolean) => void) | null = null;
 		let useDeferredSidebar = false;
 		const view = Object.assign(f.view as unknown as Record<string, unknown>, {
+			app: { workspace: { getActiveViewOfType: (): unknown => active ? f.view : null } },
 			containerEl: Object.assign(f.root, { doc, win }),
 			trashViewClosed: false,
 			composerOpen: true,
@@ -651,8 +655,8 @@ test("原生移动端 onPaneMenu 仅在 more-options 注入全部笔记 11 项�
 			getTitleState: () => ({
 				activeNav,
 				activeTag: null,
-				activeTagKey: null,
-				scopeFilter: "all",
+				activeTagKey,
+				scopeFilter,
 				searchQuery: "",
 				searchDateFilter: null,
 				recordStatsSearchFilter: null,
@@ -677,6 +681,7 @@ test("原生移动端 onPaneMenu 仅在 more-options 注入全部笔记 11 项�
 			recoverMobileViewFocus: () => { trace.push("recover-focus"); },
 			toggleSidebar: () => { trace.push("fallback-toggle-sidebar"); },
 		});
+		Object.defineProperty(view, "activeNav", { configurable: true, get: () => activeNav });
 		Object.defineProperty(view, "isSaving", { configurable: true, get: () => isSaving });
 		Object.defineProperty(view, "composerIsComposing", { configurable: true, get: () => composerIsComposing });
 		Object.defineProperty(view, "mobileSearchPageOpen", { configurable: true, get: () => mobileSearchOpen });
@@ -714,6 +719,68 @@ test("原生移动端 onPaneMenu 仅在 more-options 注入全部笔记 11 项�
 		assert.equal(sidebarItem.title, t("menu.leftSidebar"));
 		assert.equal(sidebarItem.icon, "panel-left");
 		assert.equal(sidebarItem.checked, null);
+
+		// 模拟宿主按版本复用菜单，切页后的第一次打开就必须看到新勾选。
+		let cached = items;
+		let cachedVersion: string | undefined;
+		let rebuilds = 0;
+		const button = {
+			menuVersion: undefined as string | undefined,
+			setMenuVersion(version: string) { this.menuVersion = version; },
+		};
+		view.moreButton = button;
+		view.findMobileViewHeader = () => null;
+		const sync = () => (view as unknown as PhaseTwoView).syncMobileHeaderTitle();
+		doc.body.classList.remove("has-native-chrome");
+		sync();
+		assert.equal(button.menuVersion, undefined);
+		doc.body.classList.add("has-native-chrome");
+		const checkedModes = () => {
+			sync();
+			if (cachedVersion !== button.menuVersion) {
+				cachedVersion = button.menuVersion;
+				cached = invokePaneMenu("more-options");
+				rebuilds++;
+			}
+			return TITLE_MODE_OPTIONS.filter((_, i) => cached[i].checked).map(option => option.mode);
+		};
+		assert.deepEqual(checkedModes(), ["favorites"]);
+		activeNav = "things";
+		assert.deepEqual(checkedModes(), ["things"]);
+		const count = rebuilds;
+		assert.deepEqual(checkedModes(), ["things"]);
+		assert.equal(rebuilds, count);
+		activeNav = "all";
+		scopeFilter = "with-image";
+		assert.deepEqual(checkedModes(), ["with-image"]);
+		activeTagKey = "tag";
+		assert.deepEqual(checkedModes(), []);
+		activeTagKey = null;
+		for (const nav of ["record-stats", "time-buoy", "trash"]) {
+			activeNav = nav;
+			assert.deepEqual(checkedModes(), []);
+		}
+		activeNav = "review";
+		sync();
+		activeNav = "favorites";
+		scopeFilter = "all";
+		assert.deepEqual(checkedModes(), ["favorites"]);
+		const listVersion = button.menuVersion;
+		mobileSearchOpen = true;
+		assert.deepEqual(checkedModes(), ["favorites"]);
+		assert.notEqual(button.menuVersion, listVersion);
+		relationsOpen = true;
+		assert.deepEqual(checkedModes(), []);
+		relationsOpen = false;
+		assert.deepEqual(checkedModes(), ["favorites"]);
+		active = false;
+		cached[0].onClick?.();
+		cached.at(-1)?.onClick?.();
+		assert.deepEqual(trace, []);
+		active = true;
+		relationsOpen = true;
+		delete view.moreButton;
+		sync();
 
 		// 3. 保存中或输入法组词期间，点击范围项和「左侧边栏」均不得中断当前编辑会话
 		isSaving = true;
@@ -768,6 +835,14 @@ test("原生移动端 onPaneMenu 仅在 more-options 注入全部笔记 11 项�
 		staleResolve?.(false);
 		await new Promise((resolve) => setTimeout(resolve, 0));
 		assert.deepEqual(trace, ["close-card-menu", "open-left-sidebar", "close-card-menu", "open-left-sidebar"], "被新请求取代的陈旧侧栏打开不得再回退打开内部侧栏");
+
+		trace.length = 0;
+		useDeferredSidebar = true;
+		sidebarItem.onClick?.();
+		active = false;
+		(pendingSidebarResolve as ((value: boolean) => void) | null)?.(false);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		assert.deepEqual(trace, ["close-card-menu", "open-left-sidebar"]);
 	} finally {
 		platform.isMobile = wasMobile;
 		doc.body.classList.remove("is-mobile", "has-native-chrome");
@@ -890,7 +965,7 @@ test("openFixedLeftSidebar 固定打开左边侧边栏：左侧激活、缺失�
 	assert.equal(leftDrawer6.collapsed, true, "取消或销毁后不得继续强行展开左侧边栏");
 });
 
-test("回归（Bug 1）：openLeftSidebarFromMenu 在异步等待期间被新侧栏命令抢占取消时，不得误回退弹出内部抽屉", async () => {
+test("native sidebar requests stop on command takeover or view change and allow a fresh retry", async () => {
 	const { WorkspaceMobileDrawer } = await import("obsidian");
 	const { KnomoSidePanelController, openFixedLeftSidebar } = await import("../src/ui/KnomoSidePanelController");
 	const { KnomoView } = await import("../src/ui/KnomoView");
@@ -899,7 +974,8 @@ test("回归（Bug 1）：openLeftSidebarFromMenu 在异步等待期间被新侧
 
 	const leftDrawer = new WorkspaceMobileDrawer();
 	const rightDrawer = new WorkspaceMobileDrawer();
-	const leftEnsureGate = createDeferred<{ id: string }>();
+	let leftEnsureGate = createDeferred<{ id: string }>();
+	const revealed: string[] = [];
 	const controller = new KnomoSidePanelController<{ id: string }>({
 		panels: [
 			{ type: KNOMO_NAVIGATOR_VIEW_TYPE, side: "left" },
@@ -916,7 +992,7 @@ test("回归（Bug 1）：openLeftSidebarFromMenu 在异步等待期间被新侧
 			if (type === KNOMO_NAVIGATOR_VIEW_TYPE) return leftEnsureGate.promise;
 			return { id: "right-panel" };
 		},
-		revealLeaf: async () => undefined,
+		revealLeaf: async leaf => { revealed.push(leaf.id); },
 	});
 
 	let fallbackToggled = 0;
@@ -943,7 +1019,7 @@ test("回归（Bug 1）：openLeftSidebarFromMenu 在异步等待期间被新侧
 					KNOMO_NAVIGATOR_VIEW_TYPE,
 					(type, side) => {
 						if (!checkCurrent()) return Promise.resolve(null);
-						const task = controller.openPanel(type, side);
+						const task = controller.openPanel(type, side, checkCurrent);
 						expectedGeneration = controller.getOpenGeneration();
 						return task as Promise<import("obsidian").WorkspaceLeaf | null>;
 					},
@@ -953,7 +1029,9 @@ test("回归（Bug 1）：openLeftSidebarFromMenu 在异步等待期间被新侧
 		},
 	});
 
-	const menuTask = (KnomoView.prototype as unknown as { openLeftSidebarFromMenu(): Promise<void> }).openLeftSidebarFromMenu.call(view);
+	let active = true;
+	const open = () => view.openLeftSidebarFromMenu(() => active) as Promise<void>;
+	const menuTask = open();
 	await Promise.resolve();
 	// 异步等待期间触发另一侧栏命令，使 controller.openGeneration 递增抢占前次请求
 	await controller.openPanel(KNOMO_QUICK_FILTER_VIEW_TYPE, "right");
@@ -962,6 +1040,49 @@ test("回归（Bug 1）：openLeftSidebarFromMenu 在异步等待期间被新侧
 
 	assert.equal(fallbackToggled, 0, "被新侧栏命令抢占取消时不得误判不可用而回退打开内部侧栏");
 	assert.equal(leftDrawer.collapsed, true, "取消后不得强行展开左侧抽屉");
+	assert.deepEqual(revealed, ["right-panel"]);
+
+	// 补建还未完成时切到普通笔记，成功和失败都不能在新页面展开侧栏。
+	for (const success of [true, false]) {
+		leftEnsureGate = createDeferred<{ id: string }>();
+		const pending = open();
+		await Promise.resolve();
+		active = false;
+		if (success) leftEnsureGate.resolve({ id: "stale-left" });
+		else leftEnsureGate.reject(new Error("mount failed"));
+		await pending;
+		assert.deepEqual(revealed, ["right-panel"]);
+		assert.equal(leftDrawer.collapsed, true);
+		assert.equal(fallbackToggled, 0);
+		assert.equal(controller.isPanelUnavailable(KNOMO_NAVIGATOR_VIEW_TYPE), false);
+		active = true;
+	}
+	// 切回同一窗格后，原请求仍须失效。
+	Object.assign(view, {
+		app: { workspace: { getActiveViewOfType: () => active ? view : null } },
+		mobileComposerController: { clearFocus() {}, interruptHeightGesture() {} },
+		mobileSearchController: { suspendLoadingFeedback() {} },
+		closeDesktopFavoriteSort() {}, syncPresentationVisibility() {}, isPresentationHidden: () => true,
+		clearLoadingIndicators() {}, syncTagIndexInteraction() {}, recoverMobileViewFocus() {},
+	});
+	leftEnsureGate = createDeferred<{ id: string }>();
+	const interrupted = open();
+	await Promise.resolve();
+	active = false;
+	view.handleActiveLeafChange();
+	active = true;
+	view.handleActiveLeafChange();
+	leftEnsureGate.resolve({ id: "interrupted-left" });
+	await interrupted;
+	assert.deepEqual(revealed, ["right-panel"]);
+	assert.equal(leftDrawer.collapsed, true);
+	assert.equal(fallbackToggled, 0);
+
+	leftEnsureGate = createDeferred<{ id: string }>();
+	const retry = open();
+	leftEnsureGate.resolve({ id: "fresh-left" });
+	await retry;
+	assert.deepEqual(revealed, ["right-panel", "fresh-left"]);
 });
 
 test("回归（Bug 2）：从左栏点击标签时关闭前景引用详情页，并清理时光浮标与记录统计在途状态", async () => {

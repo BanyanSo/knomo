@@ -99,10 +99,10 @@ export class KnomoSidePanelController<Leaf = WorkspaceLeaf> {
 	}
 
 	/** 主动打开目标侧栏面板（命令触发）：复用或补建并等待 revealLeaf 完成。 */
-	async openPanel(type: string, side: Side): Promise<Leaf | null> {
+	async openPanel(type: string, side: Side, isOriginCurrent: () => boolean = () => true): Promise<Leaf | null> {
 		if (this.disposed || !this.options.isLayoutReady()) return null;
 		const request = ++this.openGeneration;
-		const isCurrent = () => !this.disposed && request === this.openGeneration;
+		const isCurrent = () => !this.disposed && request === this.openGeneration && isOriginCurrent();
 		try {
 			const leaf = await this.getOrCreateSideLeaf(type, side);
 			if (!isCurrent()) return null;
@@ -280,8 +280,9 @@ export async function openFixedLeftSidebar(
 	if (leftLeaf !== null) {
 		try {
 			await workspace.revealLeaf(leftLeaf);
+			if (!isCurrent()) return "cancelled";
 			onLeftLeafRevealed?.();
-			return isCurrent() ? "opened" : "cancelled";
+			return "opened";
 		} catch {
 			if (!isCurrent()) return "cancelled";
 			// 揭示失败且当前仍有效时继续尝试直接展开左侧边栏

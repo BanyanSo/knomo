@@ -3,14 +3,18 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 
-test("record and archive groups retain the existing setting order", () => {
+test("record, presentation and archive groups retain the existing setting order", () => {
 	const source = readSettingTabSource();
-	const record = getSourceBetween(source, "\tprivate renderRecordSettings(", "\n\tprivate renderArchiveSettings(");
+	const record = getSourceBetween(source, "\tprivate renderRecordSettings(", "\n\tprivate renderPresentationSettings(");
+	const presentation = getSourceBetween(source, "\tprivate renderPresentationSettings(", "\n\tprivate renderArchiveSettings(");
 	const archive = getSourceBetween(source, "\tprivate renderArchiveSettings(", "\n\tprivate renderAboutSettings(");
 	assert.deepEqual(extractRenderCalls(record), [
 		"renderDailyHeadingSetting", "renderInsertPositionSetting", "renderTimeFormatSetting",
-		"renderTimeBuoySetting", "renderToolbarSetting", "renderRecentTimeFlowSetting",
-		"renderAutoFoldLongCardsSetting", "renderReduceGlassSetting",
+		"renderTimeBuoySetting", "renderToolbarSetting",
+	]);
+	assert.deepEqual(extractRenderCalls(presentation), [
+		"renderRecentTimeFlowSetting",
+		"renderAutoFoldLongCardsSetting", "renderReduceGlassSetting", "renderHideMobileNativeCreateFabSetting",
 	]);
 	assert.deepEqual(extractRenderCalls(archive), [
 		"renderDateOrderSetting", "renderMonthlyFileFormatSetting",
@@ -18,11 +22,11 @@ test("record and archive groups retain the existing setting order", () => {
 	]);
 });
 
-test("attention remains outside the three panels and hides when empty", () => {
+test("attention remains outside the tab panels and hides when empty", () => {
 	const source = readSettingTabSource();
 	const page = getSourceBetween(source, "\tprivate mountPage(", "\n\tprivate refreshAttentionRegion(");
 	const attention = getSourceBetween(source, "\tprivate refreshAttentionRegion(", "\n\tprivate renderRecordSettings(");
-	assert.ok(page.indexOf("this.refreshAttentionRegion()") < page.indexOf("const tablist"));
+	assert.ok(page.indexOf("this.refreshAttentionRegion()") < page.indexOf("this.renderRecordSettings"));
 	assert.match(attention, /parent\.hidden = kinds\.length === 0/u);
 	assert.match(attention, /this\.renderAttentionSetting\(kind, new Setting\(card\)\)/u);
 });

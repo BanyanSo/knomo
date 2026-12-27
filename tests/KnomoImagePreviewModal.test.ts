@@ -124,7 +124,10 @@ test("桌面双击可放大再缩回，只有实际拖动才抑制后续点击",
 	} finally { f.modal.onClose(); f.dom.window.close(); }
 });
 
-async function previewFixture(count: number) {
+async function previewFixture(
+	count: number,
+	customImages?: readonly { raw: string; path: string; url: string; isRemote: boolean; invert?: boolean }[],
+) {
 	const { KnomoImagePreviewModal } = await loadImagePreviewModule();
 	type Request = Parameters<ConstructorParameters<typeof KnomoImagePreviewModal>[1]["loadImage"]>[0];
 	const dom = new JSDOM("<div class='modal-container'><div class='modal'><div class='modal-title'></div><div class='modal-content'></div></div></div>");
@@ -152,7 +155,7 @@ async function previewFixture(count: number) {
 	const pending = new Set<Request>();
 	let unlocks = 0;
 	const modal = new KnomoImagePreviewModal({} as App, {
-		images: Array.from({ length: count }, (_, index) => ({ raw: "", path: `${index}.png`, url: `https://example.test/${index}.png`, isRemote: true })),
+		images: customImages ?? Array.from({ length: count }, (_, index) => ({ raw: "", path: `${index}.png`, url: `https://example.test/${index}.png`, isRemote: true })),
 		initialIndex: 0, lockCardFlowScroll: () => undefined, unlockCardFlowScroll: () => { unlocks++; },
 		loadImage: request => {
 			requests.push(request); pending.add(request); request.imageEl.src = request.image.url!;
@@ -223,6 +226,30 @@ test("image preview loading state toggles class and aria busy", async () => {
 	setImagePreviewLoadingState(stage.asHtml(), false);
 	assert.equal(stage.hasClass("is-loading"), false);
 	assert.equal(stage.getAttr("aria-busy"), null);
+});
+
+test("大图预览翻页复用同一资源节点时按当前引用同步反色状态不串色", async () => {
+	const f = await previewFixture(0, [
+		{ raw: "![[a.png]]", path: "a.png", url: "app://a.png", isRemote: false },
+		{ raw: "![[a.png#invert]]", path: "a.png", url: "app://a.png", isRemote: false, invert: true },
+		{ raw: "![[a.png#invert|300]]", path: "a.png", url: "app://a.png", isRemote: false, invert: true },
+		{ raw: "![](a.png#invert)", path: "a.png", url: "app://a.png", isRemote: false, invert: true },
+	]);
+	try {
+		f.complete(f.requests[0]);
+		assert.equal(f.stage.querySelector("img")?.classList.contains("is-inverted"), false);
+		f.next();
+		assert.equal(f.stage.querySelector("img")?.classList.contains("is-inverted"), true);
+		f.next();
+		assert.equal(f.stage.querySelector("img")?.classList.contains("is-inverted"), true);
+		f.next();
+		assert.equal(f.stage.querySelector("img")?.classList.contains("is-inverted"), true);
+		// 回到第 0 张原图，不能残留反色类
+		f.next();
+		assert.equal(f.stage.querySelector("img")?.classList.contains("is-inverted"), false);
+		assert.equal(f.requests.length, 1, "同一 URL 翻页复用已解码图片且不重复加载");
+		f.modal.onClose();
+	} finally { f.dom.window.close(); }
 });
 
 async function loadImagePreviewModule(): Promise<typeof import("../src/ui/KnomoImagePreviewModal")> {

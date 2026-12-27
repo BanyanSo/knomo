@@ -1,5 +1,6 @@
-import { TFile, TFolder, normalizePath } from "obsidian";
-import type { App } from "obsidian";
+import { TFolder, normalizePath } from "obsidian";
+import type { App, TFile } from "obsidian";
+import { isExternalFile, isVaultFile } from "../utils/vault";
 
 import type { CatalogInventoryEntry, MemoObservation } from "../types/catalog";
 import { formatDatePart } from "../utils/date";
@@ -113,7 +114,7 @@ export class MonthlyProjectionInputBuilder {
 			assertCurrent();
 			if (unconfirmed) return null;
 			const file = this.app.vault.getAbstractFileByPath(sourcePath);
-			if (!(file instanceof TFile)) return null;
+			if (!isVaultFile(file)) return null;
 			const { mtime, size } = file.stat;
 			const bytes = new Uint8Array(await this.app.vault.readBinary(file));
 			const sourceRevision = await sha256Bytes(bytes);
@@ -150,7 +151,7 @@ export class MonthlyProjectionInputBuilder {
 		}
 		for (const { sourcePath, logicalDate } of inventory) {
 			const file = this.app.vault.getAbstractFileByPath(sourcePath);
-			if (!(file instanceof TFile)) {
+			if (!isVaultFile(file)) {
 				return { status: "incomplete", reason: "source-unavailable", period, unavailableSourcePaths: [sourcePath] };
 			}
 			const { mtime, size } = file.stat;
@@ -252,6 +253,7 @@ export class MonthlyProjectionInputBuilder {
 		const entries: CatalogInventoryEntry[] = [];
 		const yieldController = runtime === undefined ? null : new CooperativeYieldController(runtime);
 		for (const file of this.app.vault.getMarkdownFiles()) {
+			if (isExternalFile(file)) continue;
 			const date = parseDailyNoteDateFromPath(file.path, dailyConfig);
 			if (date !== null) entries.push(toInventoryEntry(file, formatDatePart(date)));
 			if (yieldController?.shouldYield()) await yieldController.yieldNow();
@@ -267,7 +269,7 @@ export class MonthlyProjectionInputBuilder {
 		const folderPath = separatorIndex === -1 ? "" : examplePath.slice(0, separatorIndex);
 		const folder = this.app.vault.getAbstractFileByPath(normalizePath(folderPath));
 		return folder instanceof TFolder
-			? folder.children.filter((child): child is TFile => child instanceof TFile)
+			? folder.children.filter((child): child is TFile => isVaultFile(child))
 			: [];
 	}
 

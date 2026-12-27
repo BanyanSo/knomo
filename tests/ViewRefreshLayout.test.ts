@@ -143,9 +143,11 @@ test("灯标设置和移出保留阅读位置，浮标状态改变时接续图�
 			assert.equal(result.disabled.buoy, undefined, evidence);
 			assert.deepEqual(result.retained, { card: true, layer: true, tower: true, image: true, animation: true }, evidence);
 			assert.equal(result.visual.position, "relative", evidence);
-			assert.equal(result.deferred.hidden, true, evidence); assert.equal(result.deferred.inert, true, evidence);
+			assert.equal(result.deferred.visible, true, evidence); assert.equal(result.deferred.inert, true, evidence);
 			assert.equal(result.deferred.focused, true, evidence); assert.equal(result.deferred.heightChange, 0, evidence);
 			assert.equal(result.deferred.animating, 0, evidence);
+			assert.equal(result.deferredSwitch.hidden, true, evidence); assert.equal(result.deferredSwitch.inert, true, evidence);
+			assert.equal(result.deferredSwitch.heightChange, 0, evidence);
 			assert.equal(result.removed.topCount, 0, evidence);
 			assert.equal(result.removed.selectedCount, loaded ? 1 : 0, evidence);
 			assert.deepEqual(result.released, { wave: loaded && today, buoy: loaded ? today ? "today" : "past" : undefined, decoration: false }, evidence);
@@ -183,7 +185,8 @@ test("真实灯标服务刷新保留撤权占位、输入焦点，确认后一�
 			const result = await h.page.evaluate(options => window.refreshFixture.beaconSourceRefresh(options), { mobile, loaded });
 			const evidence = JSON.stringify({ mobile, loaded, result });
 			assert.equal(result.waiting.state, "locating", evidence); assert.equal(result.waiting.count, 1, evidence);
-			assert.equal(result.waiting.hidden, true, evidence); assert.equal(result.waiting.inert, true, evidence);
+			assert.equal(result.waiting.visible, true, evidence); assert.equal(result.waiting.placeholder, 0, evidence);
+			assert.equal(result.waiting.inert, true, evidence);
 			assert.equal(result.waiting.status, undefined, evidence);
 			assert.equal(result.waiting.heightChange, 0, evidence); assert.equal(result.waiting.focused, true, evidence);
 			assert.equal(result.ready.state, "ready", evidence); assert.equal(result.ready.count, 1, evidence);

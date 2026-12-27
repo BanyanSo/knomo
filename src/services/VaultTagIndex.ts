@@ -1,7 +1,9 @@
-import { Component, getAllTags, TAbstractFile, TFile, TFolder } from "obsidian";
-import type { App, CachedMetadata } from "obsidian";
+import { Component, getAllTags, TAbstractFile, TFolder } from "obsidian";
+import type { App, CachedMetadata, TFile } from "obsidian";
+import { isVaultFile } from "../utils/vault";
 import { buildTagDisplayMapCooperatively, normalizeTagDisplay, normalizeTagKey } from "../utils/tags";
 import type { TagDisplaySource } from "../utils/tags";
+import { logContinuationFailure } from "../utils/continuationDiagnostics";
 import { CooperativeYieldController, stableSortCooperatively, type CooperativeTaskRuntime } from "./CooperativeTask";
 import { ObsidianExcludeService, type TagCandidatePolicy } from "./ObsidianExcludeService";
 
@@ -51,11 +53,13 @@ export class VaultTagIndex extends Component {
 	onload(): void {
 		this.register(this.exclusions.subscribe(() => this.refreshExclusions()));
 		this.registerEvent(this.app.metadataCache.on("changed", (file, _data, cache) => {
-			if (!this.stopped) this.setFileSnapshot(file, cache, true);
+			if (!this.stopped && isVaultFile(file)) this.setFileSnapshot(file, cache, true);
 		}));
-		this.registerEvent(this.app.metadataCache.on("deleted", file => this.removePath(file.path)));
+		this.registerEvent(this.app.metadataCache.on("deleted", file => {
+			if (isVaultFile(file)) this.removePath(file.path);
+		}));
 		this.registerEvent(this.app.metadataCache.on("resolve", file => {
-			if (this.missingCachePaths.has(file.path)) this.readFile(file, true);
+			if (isVaultFile(file) && this.missingCachePaths.has(file.path)) this.readFile(file, true);
 		}));
 		this.registerEvent(this.app.metadataCache.on("resolved", () => this.retryMissingCaches()));
 		this.registerEvent(this.app.vault.on("rename", (file, oldPath) => this.handleRename(file, oldPath)));
@@ -87,7 +91,7 @@ export class VaultTagIndex extends Component {
 		const message = error instanceof Error ? error.message : String(error);
 		if (this.diagnostics.has(kind)) return;
 		this.diagnostics.set(kind, message);
-		console.error(`[Knomo] Tag index ${kind} unavailable; retaining usable tags`, error);
+		logContinuationFailure("tag-index", kind, error);
 	}
 
 	watchSuggestions(listener: () => void, doc: Document): () => void {
@@ -191,7 +195,7 @@ export class VaultTagIndex extends Component {
 				this.yieldOverride = undefined;
 				this.snapshot = { ...this.snapshot, status: "idle" };
 				for (const waiter of this.waiters.splice(0)) waiter.reject(error);
-				console.error("[Knomo] Vault tag index build failed", error);
+				logContinuationFailure("tag-index", "build", error, this.generation);
 			});
 			this.buildPromise = operation;
 		}, 0);
@@ -228,7 +232,7 @@ export class VaultTagIndex extends Component {
 		const controller = new CooperativeYieldController(runtime);
 		if (!this.scanned) {
 			// 扫描不得覆盖已经收到的事件；路径单独保存以隔离扫描中的重命名。
-			const files = this.app.vault.getMarkdownFiles().map(file => ({ file, path: file.path }));
+			const files = this.app.vault.getMarkdownFiles().filter(file => isVaultFile(file)).map(file => ({ file, path: file.path }));
 			for (const { file, path } of files) {
 				if (!this.pendingPaths.has(path)) this.readFile(file);
 				if (controller.shouldYield()) await controller.yieldNow();
@@ -358,7 +362,7 @@ export class VaultTagIndex extends Component {
 
 	private handleRename(file: TAbstractFile, oldPath: string): void {
 		if (this.stopped) return;
-		if (file instanceof TFile) {
+		if (isVaultFile(file)) {
 			const previous = this.fileSnapshots.get(oldPath);
 			this.removePath(oldPath);
 			if (file.extension === "md") {
@@ -390,7 +394,7 @@ export class VaultTagIndex extends Component {
 		const visit = (folder: TFolder): void => {
 			for (const child of folder.children) {
 				if (child instanceof TFolder) visit(child);
-				else if (child instanceof TFile && child.extension === "md") {
+				else if (isVaultFile(child) && child.extension === "md") {
 					this.removePath(`${oldPrefix}${child.path.slice(file.path.length + 1)}`);
 					this.readFile(child, true);
 				}
@@ -403,7 +407,7 @@ export class VaultTagIndex extends Component {
 		if (this.stopped) return;
 		for (const path of [...this.missingCachePaths]) {
 			const file = this.app.vault.getAbstractFileByPath(path);
-			if (file instanceof TFile) this.readFile(file, true);
+			if (isVaultFile(file)) this.readFile(file, true);
 			else this.removePath(path);
 		}
 	}

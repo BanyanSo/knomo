@@ -5,7 +5,7 @@ import { initializeCatalogRuntime } from "./services/CatalogStartup";
 import { getLanguage, Notice, Platform, Plugin, TFile, TFolder, Vault, View } from "obsidian";
 import type { WorkspaceLeaf } from "obsidian";
 
-import { KNOMO_VIEW_TYPE } from "./constants";
+import { KNOMO_NAVIGATOR_VIEW_TYPE, KNOMO_QUICK_FILTER_VIEW_TYPE, KNOMO_VIEW_TYPE } from "./constants";
 import { AttachmentService } from "./services/AttachmentService";
 import {
 	CATALOG_SCANNER_ENABLED,
@@ -51,12 +51,22 @@ import { ViewRefreshScheduler } from "./services/ViewRefreshScheduler";
 import { VaultTagIndex } from "./services/VaultTagIndex";
 import { KNOMO_LOGO_ICON, registerKnomoIcons } from "./icons";
 import { t } from "./i18n";
+import { isExternalFile, isVaultFile } from "./utils/vault";
 import { logContinuationFailure } from "./utils/continuationDiagnostics";
 import { KnomoSettingTab } from "./ui/KnomoSettingTab";
 import { MobileNavbarCompactController } from "./ui/MobileNavbarCompactController";
+import { isNativeMobileChrome, observeNativeMobileChrome } from "./ui/MobileNativeEnvironment";
+import { KnomoNavigatorView } from "./ui/KnomoNavigatorView";
+import { EMPTY_QUICK_FILTER_STATE, KnomoQuickFilterView } from "./ui/KnomoQuickFilterView";
+import {
+	isWorkspaceKnomoMainLeaf,
+	isWorkspaceSidePanelLeaf,
+	KnomoSidePanelController,
+	openFixedLeftSidebar,
+} from "./ui/KnomoSidePanelController";
 import { KnomoView } from "./ui/KnomoView";
 import { disposeLocalComposerDraftStores } from "./ui/LocalComposerDraftStore";
-import { createKnomoQuickCommands, KnomoQuickCommandController } from "./ui/KnomoQuickCommands";
+import { createKnomoAllCommands, KnomoQuickCommandController } from "./ui/KnomoQuickCommands";
 import { createKnomoProtocolHandler } from "./ui/KnomoProtocolHandler";
 import type { CatalogCoverage, CatalogRefreshResult } from "./types/catalog";
 import { formatDatePart } from "./utils/date";
@@ -77,7 +87,9 @@ export default class KnomoPlugin extends Plugin {
 	private monthlyProjectionCoordinator: MonthlyProjectionCoordinator | null = null;
 	private memoCatalogService: MemoCatalogService | null = null;
 	private runtimeInitializationPromise: Promise<boolean> | null = null;
+	private latestCatalogCoverage: CatalogCoverage | null = null;
 	private quickCommandController: KnomoQuickCommandController<WorkspaceLeaf> | null = null;
+	private sidePanelController: KnomoSidePanelController<WorkspaceLeaf> | null = null;
 	private cancelStartup: (() => void) | null = null;
 
 	async onload(): Promise<void> {
@@ -431,7 +443,7 @@ export default class KnomoPlugin extends Plugin {
 				if (folder !== "" && !(this.app.vault.getAbstractFileByPath(folder) instanceof TFolder)) throw new Error("Daily directory unavailable: " + folder);
 				const revision = dailyNotesProvider.getRevision();
 				const file = this.app.vault.getAbstractFileByPath(path);
-				if (!(file instanceof TFile)) {
+				if (!isVaultFile(file)) {
 					if (file === null && (await this.app.vault.adapter.exists(path) || this.app.vault.getAbstractFileByPath(path) !== null
 						|| getDailyScope() !== scope || dailyNotesProvider.getRevision() !== revision)) {
 						throw new Error("Original Daily is not yet confirmed: " + path);
@@ -483,24 +495,25 @@ export default class KnomoPlugin extends Plugin {
 			},
 			markdownMutationService,
 		);
-		this.catalogReadService = this.memoCommandService.getReadService();
+		const catalogReadService = this.memoCommandService.getReadService();
+		this.catalogReadService = catalogReadService;
 		const runDailyMutation = this.memoCommandService.runDailyMutation.bind(this.memoCommandService);
 		const dailyAnchors = {
 			getFileIdentity: (path: string) => {
 				const file = this.app.vault.getAbstractFileByPath(path);
-				return file instanceof TFile ? file : null;
+				return isVaultFile(file) ? file : null;
 			},
 			readSource: async (path: string) => {
 				// 灯标只依赖 Daily 范围和可读设置，不等待 Monthly 配置核验。
 				if (lowPriorityWorkQueue.signal.aborted || this.settingsService.getLoadStatus() !== "ready") throw new BeaconSourceUnavailableError();
 				const date = parseDailyNoteDateFromPath(path, getEffectiveDailyConfig());
-				if (date === null || !(this.app.vault.getAbstractFileByPath(path) instanceof TFile)) throw new BeaconSourceUnlocatedError();
+				if (date === null || !isVaultFile(this.app.vault.getAbstractFileByPath(path))) throw new BeaconSourceUnlocatedError();
 				return this.catalogIndexCoordinator!.readPresentationSource(path, formatDatePart(date));
 			},
 			isSourceCurrent: async (source: DailyAnchorSource) => {
 				if (lowPriorityWorkQueue.signal.aborted || this.settingsService.getLoadStatus() !== "ready") return false;
 				const file = this.app.vault.getAbstractFileByPath(source.path);
-				if (!(file instanceof TFile)) return false;
+				if (!isVaultFile(file)) return false;
 				const revision = await sha256Bytes(new Uint8Array(await this.app.vault.readBinary(file)));
 				if (revision !== source.sourceRevision || lowPriorityWorkQueue.signal.aborted
 					|| this.settingsService.getLoadStatus() !== "ready"
@@ -579,6 +592,9 @@ export default class KnomoPlugin extends Plugin {
 				try { leaf.view.updateSidebarDailyScope(scope); }
 				catch (error) { leaf.view.reportViewRefreshFailure(error, "sidebar-scope"); }
 			}
+			for (const leaf of this.app.workspace.getLeavesOfType(KNOMO_NAVIGATOR_VIEW_TYPE)) {
+				if (leaf.view instanceof KnomoNavigatorView) leaf.view.updateDailyScope(scope);
+			}
 		}));
 		this.app.workspace.onLayoutReady(() => {
 			if (lowPriorityWorkQueue.signal.aborted) return;
@@ -651,8 +667,10 @@ export default class KnomoPlugin extends Plugin {
 			void this.favoriteService?.retry();
 		};
 		this.quickCommandController = new KnomoQuickCommandController({
-			getLeaves: () => this.app.workspace.getLeavesOfType(KNOMO_VIEW_TYPE),
+			getLeaves: () => this.app.workspace.getLeavesOfType(KNOMO_VIEW_TYPE)
+				.filter((leaf) => !isWorkspaceSidePanelLeaf(this.app.workspace, leaf)),
 			getActiveLeaf: () => this.app.workspace.getActiveViewOfType(View)?.leaf ?? null,
+			isSidePanelLeaf: (leaf) => isWorkspaceSidePanelLeaf(this.app.workspace, leaf),
 			createLeaf: () => this.app.workspace.getLeaf("tab"),
 			openLeaf: async (leaf) => { await leaf.setViewState({ type: KNOMO_VIEW_TYPE, active: false }); },
 			loadLeaf: (leaf) => leaf.loadIfDeferred(),
@@ -665,7 +683,85 @@ export default class KnomoPlugin extends Plugin {
 			isTimeBuoyEnabled: () => this.settingsService.getSettings().timeBuoyEnabled,
 			showNotice: (message) => { new Notice(message); },
 		});
-		this.registerEvent(this.app.workspace.on("active-leaf-change", (leaf) => this.quickCommandController?.activeLeafChanged(leaf)));
+		const navigatorStateListeners = new Set<() => void>();
+		const notifyNavigatorSelectionChanged = () => {
+			for (const listener of navigatorStateListeners) listener();
+		};
+		const getTargetKnomoView = (): KnomoView | null => {
+			const leaf = this.quickCommandController?.selectTargetLeaf() ?? null;
+			return leaf?.view instanceof KnomoView ? leaf.view : null;
+		};
+		this.sidePanelController = new KnomoSidePanelController<WorkspaceLeaf>({
+			panels: [
+				{ type: KNOMO_NAVIGATOR_VIEW_TYPE, side: "left" },
+				{ type: KNOMO_QUICK_FILTER_VIEW_TYPE, side: "right" },
+			],
+			isLayoutReady: () => this.app.workspace.layoutReady === true,
+			isNativeMobile: () => isNativeMobileChrome(this.app.workspace.containerEl?.doc, Platform.isMobile),
+			getLeavesOfType: (type) => this.app.workspace.getLeavesOfType(type),
+			getActiveLeaf: () => typeof this.app.workspace.getActiveViewOfType === "function"
+				? (this.app.workspace.getActiveViewOfType(View)?.leaf ?? null)
+				: null,
+			isSidePanelLeaf: (leaf) => isWorkspaceSidePanelLeaf(this.app.workspace, leaf),
+			isKnomoMainLeaf: (leaf) => isWorkspaceKnomoMainLeaf(this.app.workspace, leaf),
+			hasVisibleKnomoMainLeaf: () => this.app.workspace.getLeavesOfType(KNOMO_VIEW_TYPE).some(
+				(leaf) => !isWorkspaceSidePanelLeaf(this.app.workspace, leaf)
+					&& (typeof leaf.view?.containerEl?.isShown === "function" ? leaf.view.containerEl.isShown() : true),
+			),
+			ensureSideLeaf: (type, side) => this.app.workspace.ensureSideLeaf(type, side, { active: false, reveal: false }),
+			revealLeaf: (leaf) => this.app.workspace.revealLeaf(leaf),
+			onMountFailed: (type) => {
+				if (type === KNOMO_NAVIGATOR_VIEW_TYPE) {
+					new Notice(t("navigator.mountFailed"));
+				} else if (type === KNOMO_QUICK_FILTER_VIEW_TYPE) {
+					new Notice(t("quickFilter.mountFailed"));
+				}
+			},
+		});
+		this.registerEvent(this.app.workspace.on("active-leaf-change", (leaf) => {
+			this.quickCommandController?.activeLeafChanged(leaf);
+			this.sidePanelController?.syncWorkspaceState(leaf);
+			notifyNavigatorSelectionChanged();
+		}));
+		this.registerEvent(this.app.workspace.on("layout-change", () => {
+			this.sidePanelController?.syncWorkspaceState();
+			notifyNavigatorSelectionChanged();
+		}));
+		this.register(observeNativeMobileChrome(this.app.workspace.containerEl?.doc, () => {
+			this.sidePanelController?.syncWorkspaceState();
+		}));
+		this.registerView(
+			KNOMO_NAVIGATOR_VIEW_TYPE,
+			(leaf: WorkspaceLeaf) => new KnomoNavigatorView(leaf, {
+				settingsService: this.settingsService,
+				catalogReadService,
+				vaultTagIndex: this.vaultTagIndex,
+				trashStore,
+				getDailyScope,
+				getDailyNotesStatus: () => dailyNoteService.getStatus(),
+				getCatalogCoverage: () => this.latestCatalogCoverage,
+				getSelectionState: () => getTargetKnomoView()?.getNavigatorSelectionState() ?? { activeNav: null, activeTagKey: null },
+				subscribeSelectionState: (listener) => {
+					navigatorStateListeners.add(listener);
+					return () => { navigatorStateListeners.delete(listener); };
+				},
+				executeNavigation: (command) => this.quickCommandController?.executeNavigatorCommand(command) ?? Promise.resolve(false),
+				onManualRefresh: () => this.runManualRefresh(),
+				refreshTrashIfActive: () => getTargetKnomoView()?.refreshTrashForNavigator() ?? Promise.resolve(false),
+				onOpenSettings: () => this.openCatalogDataSettings(),
+			}),
+		);
+		this.registerView(
+			KNOMO_QUICK_FILTER_VIEW_TYPE,
+			(leaf: WorkspaceLeaf) => new KnomoQuickFilterView(leaf, {
+				getFilterState: () => getTargetKnomoView()?.getQuickFilterState() ?? EMPTY_QUICK_FILTER_STATE,
+				subscribeFilterState: (listener) => {
+					navigatorStateListeners.add(listener);
+					return () => { navigatorStateListeners.delete(listener); };
+				},
+				executeFilter: (command) => this.quickCommandController?.executeQuickFilterCommand(command) ?? Promise.resolve(false),
+			}),
+		);
 		this.registerView(
 			KNOMO_VIEW_TYPE,
 			(leaf: WorkspaceLeaf) => new KnomoView(
@@ -677,7 +773,7 @@ export default class KnomoPlugin extends Plugin {
 				() => this.runRefreshOpenViews(true),
 				() => this.runManualRefresh(),
 				this.memoCommandService!,
-				this.catalogReadService!,
+				catalogReadService,
 				trashStore,
 				clearTrash,
 				() => dailyNoteService.getStatus(),
@@ -692,6 +788,34 @@ export default class KnomoPlugin extends Plugin {
 				this.beaconService,
 				this.favoriteService,
 				markdownMutationService,
+				{
+					onNavigationStateChanged: notifyNavigatorSelectionChanged,
+					isNavigatorSidebarUnavailable: () => this.sidePanelController?.isPanelUnavailable(KNOMO_NAVIGATOR_VIEW_TYPE) === true,
+					openLeftSidebar: (isCurrent?: () => boolean) => {
+						const controller = this.sidePanelController;
+						let expectedGeneration: number | null = null;
+						const checkCurrent = () => !lowPriorityWorkQueue.signal.aborted
+							&& controller?.isDisposed() !== true
+							&& (expectedGeneration === null || controller?.getOpenGeneration() === expectedGeneration)
+							&& (isCurrent?.() ?? true);
+						return openFixedLeftSidebar(
+							this.app.workspace,
+							KNOMO_NAVIGATOR_VIEW_TYPE,
+							(type, side) => {
+								if (!controller || !checkCurrent()) return Promise.resolve(null);
+								const task = controller.openPanel(type, side, checkCurrent);
+								expectedGeneration = controller.getOpenGeneration();
+								return task;
+							},
+							checkCurrent,
+							() => {
+								if (controller && !controller.isDisposed()) {
+									controller.markPanelAvailable(KNOMO_NAVIGATOR_VIEW_TYPE);
+								}
+							},
+						);
+					},
+				},
 			),
 		);
 		this.registerAttachmentEvents();
@@ -706,14 +830,17 @@ export default class KnomoPlugin extends Plugin {
 			void this.activateView();
 		});
 
-		this.addCommand({
-			id: "open-view",
-			name: t("app.openKnomo"),
-			callback: () => {
-				void this.activateView();
+		for (const command of createKnomoAllCommands({
+			openView: () => { void this.activateView(); },
+			openNavigatorSidebar: () => {
+				void this.sidePanelController?.openPanel(KNOMO_NAVIGATOR_VIEW_TYPE, "left");
 			},
-		});
-		for (const command of createKnomoQuickCommands(async (id) => { await this.quickCommandController?.execute(id); })) {
+			openQuickFilterSidebar: () => {
+				void this.sidePanelController?.openPanel(KNOMO_QUICK_FILTER_VIEW_TYPE, "right");
+			},
+			executeQuickCommand: async (id) => { await this.quickCommandController?.execute(id); },
+			clearTrash: () => clearTrash(),
+		})) {
 			this.addCommand(command);
 		}
 		this.registerObsidianProtocolHandler("knomo", createKnomoProtocolHandler({
@@ -723,11 +850,6 @@ export default class KnomoPlugin extends Plugin {
 			quickCommands: this.quickCommandController,
 			onError: (error) => { new Notice(t("command.openFailed", { error: String(error) })); },
 		}));
-		this.addCommand({
-			id: "clear-trash",
-			name: t("trash.clear"),
-			callback: () => clearTrash(),
-		});
 
 		settingTab = new KnomoSettingTab(
 			this.app,
@@ -764,6 +886,7 @@ export default class KnomoPlugin extends Plugin {
 
 		this.app.workspace.onLayoutReady(() => {
 			if (lowPriorityWorkQueue.signal.aborted) return;
+			this.sidePanelController?.syncWorkspaceState();
 			void this.initializeAfterLayoutWithCatalogSafely(lowPriorityWorkQueue.signal);
 		});
 	}
@@ -774,6 +897,8 @@ export default class KnomoPlugin extends Plugin {
 			if (leaf.view instanceof KnomoView) leaf.view.flushLocalDraft();
 		}
 		disposeLocalComposerDraftStores(this.app);
+		this.sidePanelController?.dispose();
+		this.sidePanelController = null;
 		this.quickCommandController?.dispose();
 		this.quickCommandController = null;
 		this.viewRefreshScheduler?.clear();
@@ -853,6 +978,11 @@ export default class KnomoPlugin extends Plugin {
 	}
 
 	private async runRefreshOpenViews(forceRebuild = false): Promise<void> {
+		for (const leaf of this.app.workspace.getLeavesOfType(KNOMO_NAVIGATOR_VIEW_TYPE)) {
+			if (leaf.view instanceof KnomoNavigatorView) {
+				void leaf.view.refreshCatalogData().catch((error: unknown) => logContinuationFailure("navigator", "refresh", error));
+			}
+		}
 		const refreshes = this.app.workspace.getLeavesOfType(KNOMO_VIEW_TYPE).map(async (leaf) => {
 			const view = leaf.view;
 			if (view instanceof KnomoView) {
@@ -865,10 +995,14 @@ export default class KnomoPlugin extends Plugin {
 	}
 
 	private updateOpenViewCatalogProgress(coverage: CatalogCoverage, scan: CatalogScanSnapshot, feedBoundary?: boolean): void {
+		this.latestCatalogCoverage = coverage;
 		for (const leaf of this.app.workspace.getLeavesOfType(KNOMO_VIEW_TYPE)) {
 			if (!(leaf.view instanceof KnomoView)) continue;
 			try { leaf.view.updateCatalogProgress(coverage, scan, feedBoundary); }
 			catch (error) { leaf.view.reportViewRefreshFailure(error, "catalog-progress"); }
+		}
+		for (const leaf of this.app.workspace.getLeavesOfType(KNOMO_NAVIGATOR_VIEW_TYPE)) {
+			if (leaf.view instanceof KnomoNavigatorView) leaf.view.handleCatalogProgress();
 		}
 	}
 
@@ -888,12 +1022,12 @@ export default class KnomoPlugin extends Plugin {
 		}, OPEN_VIEWS_REFRESH_DEBOUNCE_MS);
 		this.register(() => resolved.clear());
 		this.registerEvent(this.app.metadataCache.on("resolved", () => {
-			void resolved.queue().catch(error => console.error("Knomo attachment resolution refresh failed", error));
+			void resolved.queue().catch(error => logContinuationFailure("attachment", "resolution-refresh", error));
 		}));
 		const folderChanged = (folder: TFolder, oldPath?: string) => {
 			const paths: string[] = [];
 			Vault.recurseChildren(folder, child => {
-				if (!(child instanceof TFile) || !isSupportedImagePath(child.path)) return;
+				if (!isVaultFile(child) || !isSupportedImagePath(child.path)) return;
 				paths.push(child.path);
 				if (oldPath !== undefined && child.path.startsWith(`${folder.path}/`)) {
 					paths.push(oldPath + child.path.slice(folder.path.length));
@@ -905,12 +1039,12 @@ export default class KnomoPlugin extends Plugin {
 			}
 		};
 		this.registerEvent(this.app.vault.on("create", (file) => {
-			if (file instanceof TFile && isSupportedImagePath(file.path)) {
+			if (isVaultFile(file) && isSupportedImagePath(file.path)) {
 				this.broadcastAttachmentChanges([file.path], true);
 			}
 		}));
 		this.registerEvent(this.app.vault.on("modify", (file) => {
-			if (file instanceof TFile && isSupportedImagePath(file.path)) {
+			if (isVaultFile(file) && isSupportedImagePath(file.path)) {
 				this.broadcastAttachmentChanges([file.path]);
 			}
 		}));
@@ -919,7 +1053,7 @@ export default class KnomoPlugin extends Plugin {
 				folderChanged(file);
 				return;
 			}
-			if (file instanceof TFile && isSupportedImagePath(file.path)) {
+			if (isVaultFile(file) && isSupportedImagePath(file.path)) {
 				this.broadcastAttachmentChanges([file.path], true);
 			}
 		}));
@@ -930,7 +1064,7 @@ export default class KnomoPlugin extends Plugin {
 			}
 			const paths = [
 				isSupportedImagePath(oldPath) ? oldPath : null,
-				file instanceof TFile && isSupportedImagePath(file.path) ? file.path : null,
+				isVaultFile(file) && isSupportedImagePath(file.path) ? file.path : null,
 			].filter((path): path is string => path !== null);
 			if (paths.length > 0) {
 				this.broadcastAttachmentChanges(paths, true);
@@ -957,11 +1091,16 @@ export default class KnomoPlugin extends Plugin {
 			this.catalogReadService?.relations.invalidateResolution(path === undefined ? undefined : [path]);
 			if (path === undefined) pendingPaths = null;
 			else pendingPaths?.add(path);
-			void scheduler.queue().catch((error: unknown) => console.error("Knomo reference refresh failed", error));
+			void scheduler.queue().catch((error: unknown) => logContinuationFailure("reference", "refresh", error));
 		};
-		this.registerEvent(this.app.metadataCache.on("changed", file => refresh(file?.path)));
+		this.registerEvent(this.app.metadataCache.on("changed", file => {
+			if (isExternalFile(file)) return;
+			refresh(file?.path);
+		}));
 		this.registerEvent(this.app.metadataCache.on("resolved", () => this.catalogReadService?.relations.retryPendingResolution()));
-		this.registerEvent(this.app.vault.on("create", file => refresh(file.path)));
+		this.registerEvent(this.app.vault.on("create", file => {
+			if (!isExternalFile(file)) refresh(file.path);
+		}));
 		// 结构变化可能改变旧目标或嵌入的解析关系，继续保留全量保守刷新。
 		this.registerEvent(this.app.vault.on("rename", () => refresh()));
 		this.registerEvent(this.app.vault.on("delete", () => refresh()));
@@ -1011,13 +1150,13 @@ export default class KnomoPlugin extends Plugin {
 
 	private openCatalogDataSettings(): void {
 		const setting = (this.app as typeof this.app & {
-			setting: {
-				open: () => void;
+			setting?: {
+				open?: () => void;
 				openTabById?: (id: string) => void;
 			};
 		}).setting;
-		setting.open();
-		setting.openTabById?.(this.manifest.id);
+		setting?.open?.();
+		setting?.openTabById?.(this.manifest.id);
 	}
 
 	private async initializeAfterLayoutWithCatalogSafely(cancellationSignal?: AbortSignal): Promise<void> {

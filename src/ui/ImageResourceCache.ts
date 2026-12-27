@@ -1,4 +1,5 @@
 import { normalizeImagePath, getImagePathBasename } from "../utils/imagePath";
+import { isExternalFile } from "../utils/vault";
 import type { App, TFile } from "obsidian";
 
 export interface ImageResourceCacheValue {
@@ -28,7 +29,7 @@ export class ImageResourceCache {
 			return cached.value;
 		}
 		const file = app.metadataCache.getFirstLinkpathDest(rawPath, sourcePath);
-		const value = file === null
+		const value = file === null || isExternalFile(file)
 			? { missing: true }
 			: {
 				file,

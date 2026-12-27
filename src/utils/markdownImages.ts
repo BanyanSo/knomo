@@ -9,6 +9,7 @@ export interface ParsedMarkdownImage {
 	syntax: ParsedMarkdownImageSyntax;
 	start: number;
 	end: number;
+	invert?: boolean;
 }
 
 export function parseMarkdownImages(content: string): ParsedMarkdownImage[] {
@@ -48,6 +49,35 @@ export function decodePercentEncodedImagePath(path: string): string {
 	}
 }
 
+export function stripLocalImageFragment(value: string): string {
+	return splitImageTargetFragment(value).target;
+}
+
+function hasInvertImageFragment(fragment: string): boolean {
+	if (fragment.length === 0) {
+		return false;
+	}
+	return fragment.split("#").some((part) => part.trim().toLowerCase() === "invert");
+}
+
+function splitImageTargetFragment(value: string): { target: string; fragment: string } {
+	const fragmentIndex = findUnescapedCharacter(value, 0, "#");
+	if (fragmentIndex === -1) {
+		return { target: value, fragment: "" };
+	}
+	return {
+		target: value.slice(0, fragmentIndex),
+		fragment: value.slice(fragmentIndex + 1),
+	};
+}
+
+function stripInvertFragmentParts(fragment: string): string {
+	return fragment
+		.split("#")
+		.filter((part) => part.trim().toLowerCase() !== "invert")
+		.join("#");
+}
+
 function parseImageAt(content: string, index: number): ParsedMarkdownImage | null {
 	if (content.startsWith("![[", index)) {
 		return parseObsidianImageAt(content, index);
@@ -64,18 +94,19 @@ function parseObsidianImageAt(content: string, start: number): ParsedMarkdownIma
 		return null;
 	}
 	const target = content.slice(start + 3, closeIndex);
-	const path = normalizeObsidianImagePath(target);
-	if (path.length === 0) {
+	const parsed = parseObsidianImageTarget(target);
+	if (parsed.path.length === 0) {
 		return null;
 	}
 	const end = closeIndex + 2;
 	return {
 		raw: content.slice(start, end),
-		path,
+		path: parsed.path,
 		altText: "",
 		syntax: "obsidian_embed",
 		start,
 		end,
+		...(parsed.invert ? { invert: true } : {}),
 	};
 }
 
@@ -103,14 +134,15 @@ function parseMarkdownImageAt(content: string, start: number): ParsedMarkdownIma
 		syntax: "markdown_image",
 		start,
 		end: destination.end,
+		...(destination.invert ? { invert: true } : {}),
 	};
 }
 
 function isMarkdownImageSize(value: string): boolean {
-	return /^[1-9]\d*$/.test(value.trim());
+	return /^[1-9]\d*(?:x[1-9]\d*)?$/i.test(value.trim());
 }
 
-function parseMarkdownDestination(content: string, start: number): { path: string; end: number } | null {
+function parseMarkdownDestination(content: string, start: number): { path: string; end: number; invert: boolean } | null {
 	let index = skipWhitespace(content, start);
 	if (content.charAt(index) === "<") {
 		const closeAngle = findUnescapedCharacter(content, index + 1, ">");
@@ -121,8 +153,10 @@ function parseMarkdownDestination(content: string, start: number): { path: strin
 		if (end === null) {
 			return null;
 		}
+		const parsed = parseMarkdownImageTarget(content.slice(index + 1, closeAngle).trim());
 		return {
-			path: unescapeMarkdownText(content.slice(index + 1, closeAngle).trim()),
+			path: parsed.path,
+			invert: parsed.invert,
 			end,
 		};
 	}
@@ -142,8 +176,10 @@ function parseMarkdownDestination(content: string, start: number): { path: strin
 		}
 		if (char === ")") {
 			if (depth === 0) {
+				const parsed = parseMarkdownImageTarget(content.slice(pathStart, index).trim());
 				return {
-					path: unescapeMarkdownText(content.slice(pathStart, index).trim()),
+					path: parsed.path,
+					invert: parsed.invert,
 					end: index + 1,
 				};
 			}
@@ -156,8 +192,10 @@ function parseMarkdownDestination(content: string, start: number): { path: strin
 			if (end === null) {
 				return null;
 			}
+			const parsed = parseMarkdownImageTarget(content.slice(pathStart, index).trim());
 			return {
-				path: unescapeMarkdownText(content.slice(pathStart, index).trim()),
+				path: parsed.path,
+				invert: parsed.invert,
 				end,
 			};
 		}
@@ -259,12 +297,32 @@ function findInlineCodeEnd(content: string, start: number): number | null {
 	return null;
 }
 
-function normalizeObsidianImagePath(value: string): string {
+function parseObsidianImageTarget(value: string): { path: string; invert: boolean } {
 	const aliasIndex = findUnescapedCharacter(value, 0, "|");
 	const pathWithFragment = (aliasIndex === -1 ? value : value.slice(0, aliasIndex)).trim();
-	const fragmentIndex = findUnescapedCharacter(pathWithFragment, 0, "#");
-	const path = fragmentIndex === -1 ? pathWithFragment : pathWithFragment.slice(0, fragmentIndex);
-	return decodePercentEncodedImagePath(unescapeMarkdownText(path.trim()));
+	const { target, fragment } = splitImageTargetFragment(pathWithFragment);
+	return {
+		path: decodePercentEncodedImagePath(unescapeMarkdownText(target.trim())),
+		invert: hasInvertImageFragment(fragment),
+	};
+}
+
+function parseMarkdownImageTarget(value: string): { path: string; invert: boolean } {
+	const { target, fragment } = splitImageTargetFragment(value);
+	const invert = hasInvertImageFragment(fragment);
+	const cleanTarget = unescapeMarkdownText(target.trim());
+	if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(cleanTarget)) {
+		const remainingFragment = stripInvertFragmentParts(fragment);
+		return {
+			path: remainingFragment.length > 0 ? `${cleanTarget}#${remainingFragment}` : cleanTarget,
+			invert,
+		};
+	}
+	// 本地路径与反色片段解耦，避免 #invert 或其他片段污染 Vault 路径解析。
+	return {
+		path: cleanTarget,
+		invert,
+	};
 }
 
 function findUnescapedSequence(content: string, start: number, sequence: string): number {

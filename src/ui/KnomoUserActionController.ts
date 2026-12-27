@@ -333,6 +333,14 @@ export class KnomoUserActionController {
 			case "refresh":
 				await this.options.handleManualRefresh();
 				return;
+			case "open-settings":
+				if (this.options.isDrawerOpen()) {
+					this.options.closeDrawer();
+					this.options.syncUiChrome();
+					this.options.syncCardMenuState();
+				}
+				this.options.openCatalogSettings?.();
+				return;
 			case "record-stats-back":
 				this.options.returnFromRecordStats();
 				return;

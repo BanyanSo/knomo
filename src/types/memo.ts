@@ -7,6 +7,7 @@ export interface MemoImageRef {
 	path: string;
 	altText: string;
 	syntax: MemoImageSyntax;
+	invert?: boolean;
 }
 
 export interface MemoLinkRef {

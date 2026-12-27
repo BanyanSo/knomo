@@ -116,6 +116,32 @@ test("长卡片折叠默认关闭，仅本机保存并通知所有打开的窗�
 	assert.equal(service.getSettings().autoFoldLongCards, false);
 });
 
+test("隐藏原生手机新建悬浮按钮仅保存为本机偏好，忽略 Vault 配置且写入失败不发布", async () => {
+	const { SettingsService } = await loadSettingsService();
+	const plugin = await createPlugin({}, { settings: { ...createSettings(), hideMobileNativeCreateFab: true } });
+	let local: unknown = null;
+	Object.assign(plugin.app, {
+		loadLocalStorage: () => local,
+		saveLocalStorage: (_key: string, value: unknown) => { local = value; },
+	});
+	const service = new SettingsService(plugin as never);
+	await service.loadSettings();
+	assert.equal(service.getSettings().hideMobileNativeCreateFab, false);
+	let changes = 0;
+	service.onChanged(() => changes++);
+	await service.updateSettings({ hideMobileNativeCreateFab: true });
+	assert.equal(plugin.saveCalls, 0);
+	assert.equal(changes, 1);
+	await service.loadSettings();
+	assert.equal(service.getSettings().hideMobileNativeCreateFab, true);
+	Object.assign(plugin.app, { saveLocalStorage: () => { throw new Error("local write failed"); } });
+	await assert.rejects(service.updateSettings({ hideMobileNativeCreateFab: false }));
+	assert.equal(service.getSettings().hideMobileNativeCreateFab, true);
+	local = { hideMobileNativeCreateFab: "true" };
+	await service.loadSettings();
+	assert.equal(service.getSettings().hideMobileNativeCreateFab, false);
+});
+
 test("enables Time Buoy by default when no setting was persisted", async () => {
 	const { SettingsService } = await loadSettingsService();
 	const legacySettings = { ...createSettings() } as Partial<KnomoSettings>;
@@ -238,6 +264,80 @@ test("默认排除规则写入失败时保留开启意图并允许后续重试",
 	await service.initializeMonthlyExcludeDefault();
 	assert.equal(service.hasMonthlyExcludeInitializationFailure(), false);
 	assert.deepEqual(plugin.vault.config.userIgnoreFilters, ["Memos/"]);
+});
+
+test("宿主排除规则异常时初始化零写入并可重试，不认领已有用户规则", async () => {
+	const { SettingsService } = await loadSettingsService();
+	const legacySettings = { ...createSettings() } as Partial<KnomoSettings>;
+	delete legacySettings.excludeMonthlyMemosFromObsidian;
+	const plugin = await createPlugin({}, { settings: legacySettings });
+	let hostWrites = 0;
+	const setConfig = plugin.vault.setConfig.bind(plugin.vault);
+	plugin.vault.setConfig = async (key: string, value: unknown) => {
+		hostWrites += 1;
+		return setConfig(key, value);
+	};
+	(plugin.vault.config as Record<string, unknown>).userIgnoreFilters = ["Existing/", 42];
+	const service = new SettingsService(plugin as never);
+	await service.loadSettings();
+
+	await service.initializeMonthlyExcludeDefault();
+
+	assert.equal(hostWrites, 0);
+	assert.deepEqual(plugin.vault.config.userIgnoreFilters, ["Existing/", 42]);
+	assert.equal(service.hasMonthlyExcludeInitializationFailure(), true);
+	assert.equal(plugin.saveCalls, 0);
+
+	plugin.vault.config.userIgnoreFilters = ["Existing/", "Memos/"];
+	await service.initializeMonthlyExcludeDefault();
+	assert.equal(hostWrites, 0);
+	assert.equal(service.hasMonthlyExcludeInitializationFailure(), false);
+	assert.equal(service.getSettings().excludeMonthlyMemosFromObsidian, true);
+	assert.equal(service.getSettings().managedObsidianExcludeRule, "Memos/");
+	assert.equal(service.getSettings().managedObsidianExcludeRuleOwned, false);
+});
+
+test("已持久化排除配置在初始化失败后修复并重试时清除失败状态，配置不可用时零宿主写入", async () => {
+	const { SettingsService } = await loadSettingsService();
+	const persisted = {
+		...createSettings(),
+		excludeMonthlyMemosFromObsidian: true,
+		managedObsidianExcludeRule: "Memos/",
+		managedObsidianExcludeRuleOwned: true,
+	};
+	const plugin = await createPlugin({}, { settings: persisted });
+	let hostWrites = 0;
+	const setConfig = plugin.vault.setConfig.bind(plugin.vault);
+	plugin.vault.setConfig = async (key: string, value: unknown) => {
+		hostWrites += 1;
+		return setConfig(key, value);
+	};
+	(plugin.vault.config as Record<string, unknown>).userIgnoreFilters = ["Memos/", 42];
+	const service = new SettingsService(plugin as never);
+	await service.loadSettings();
+
+	await service.initializeMonthlyExcludeDefault();
+	assert.equal(hostWrites, 0);
+	assert.equal(service.hasMonthlyExcludeInitializationFailure(), true);
+
+	// 宿主规则修复且规则已存在时命中早退分支，也必须清除初始化失败标记。
+	plugin.vault.config.userIgnoreFilters = ["Existing/", "Memos/"];
+	await service.initializeMonthlyExcludeDefault();
+	assert.equal(hostWrites, 0);
+	assert.equal(plugin.saveCalls, 0);
+	assert.equal(service.hasMonthlyExcludeInitializationFailure(), false);
+	assert.equal(service.getSettings().managedObsidianExcludeRuleOwned, true);
+
+	// 配置不可用时拒绝初始化写入宿主规则。
+	const origSave = plugin.saveData;
+	plugin.saveData = async () => { throw new Error("save failed"); };
+	await assert.rejects(() => service.updateSettings({ dailyHeading: "## Other" }));
+	plugin.saveData = origSave;
+	plugin.vault.config.userIgnoreFilters = [];
+	await service.initializeMonthlyExcludeDefault();
+	assert.equal(hostWrites, 0);
+	assert.deepEqual(plugin.vault.config.userIgnoreFilters, []);
+	assert.equal(service.hasMonthlyExcludeInitializationFailure(), true);
 });
 
 test("设置读取失败可被识别并在重新读取后恢复", async () => {

@@ -1,13 +1,19 @@
 import { Platform, setIcon } from "obsidian";
 import type { EventRef, ItemView } from "obsidian";
 
-import { KNOMO_SIDEBAR_MENU_ICON } from "../icons";
+import { KNOMO_NEW_MEMO_ICON, KNOMO_SIDEBAR_MENU_ICON } from "../icons";
 import { t } from "../i18n";
+import {
+	hasNativeVerticalBar,
+	isNativeMobileChrome,
+	supportsCustomNativeBottomNav,
+} from "./MobileNativeEnvironment";
 
 interface MobileNavbarCompactControllerOptions {
 	isActive: () => boolean;
 	isComposerOpen: () => boolean;
 	isGlassReduced: () => boolean;
+	isNativeCreateFabHidden?: () => boolean;
 	toggleSidebar: () => void;
 	openComposer: (button?: HTMLElement) => void;
 }
@@ -58,6 +64,8 @@ const NAVBAR_REDUCED_GLASS_CLASS = "knomo-reduce-glass";
 const NATIVE_HIDDEN_CLASS = "knomo-mobile-navbar-hidden";
 const SIDEBAR_ACTION_CLASS = "knomo-mobile-navbar-sidebar-action";
 const CREATE_BUTTON_CLASS = "knomo-mobile-create-fab";
+const CREATE_BUTTON_NATIVE_CLASS = "is-native-mobile";
+const CREATE_BUTTON_NATIVE_BAR_CLASS = "is-native-bar";
 const CREATE_BUTTON_HIDDEN_CLASS = "is-hidden";
 const CREATE_BUTTON_SIZE = 60;
 const CREATE_BUTTON_GAP = 8;
@@ -105,6 +113,7 @@ export class MobileNavbarCompactController {
 	private suppressMutations = false;
 	private sidebarButtonEl: HTMLButtonElement | null = null;
 	private createButtonEl: HTMLButtonElement | null = null;
+	private createButtonIcon: "plus" | typeof KNOMO_NEW_MEMO_ICON | null = null;
 	private readonly eventRefs: EventRef[] = [];
 	private readonly delayedSyncTimerIds = new Map<number, number>();
 	private readonly debugMessages = new Set<string>();
@@ -143,7 +152,7 @@ export class MobileNavbarCompactController {
 	}
 
 	syncGlassPreference(): void {
-		if (!this.shouldEnable()) return;
+		if (!this.shouldEnable() || isNativeMobileChrome(this.doc, Platform.isMobile)) return;
 		const navbarEl = this.findNavbar();
 		const reduced = this.options.isGlassReduced();
 		if (!navbarEl?.hasClass(NAVBAR_COMPACT_CLASS) || navbarEl.hasClass(NAVBAR_REDUCED_GLASS_CLASS) === reduced) return;
@@ -176,6 +185,13 @@ export class MobileNavbarCompactController {
 		if (!this.shouldEnable()) {
 			this.disconnectObserver();
 			this.cleanupRenderedState();
+			return;
+		}
+
+		if (isNativeMobileChrome(this.doc, Platform.isMobile)) {
+			this.disconnectObserver();
+			this.cleanupLegacyNavbarState();
+			this.syncNativeCreateButton();
 			return;
 		}
 
@@ -412,10 +428,16 @@ export class MobileNavbarCompactController {
 		this.cleanupRenderedState();
 	}
 
-	private cleanupRenderedState(): void {
+	private cleanupLegacyNavbarState(): void {
 		this.removeSidebarButton();
-		this.removeCreateButton();
 		const body = this.doc.body;
+		if (!body) return;
+		const hasClass = (cls: string) => typeof body.hasClass === "function"
+			? body.hasClass(cls)
+			: body.classList ? body.classList.contains(cls) : true;
+		if (!hasClass(BODY_ACTIVE_CLASS) && !hasClass(BODY_FLOATING_CLASS) && !hasClass(BODY_FIXED_CLASS)) {
+			return;
+		}
 		body.removeClass(BODY_ACTIVE_CLASS);
 		body.removeClass(BODY_FLOATING_CLASS);
 		body.removeClass(BODY_FIXED_CLASS);
@@ -427,6 +449,11 @@ export class MobileNavbarCompactController {
 		for (const element of body.findAll(`.${NATIVE_HIDDEN_CLASS}`)) {
 			element.removeClass(NATIVE_HIDDEN_CLASS);
 		}
+	}
+
+	private cleanupRenderedState(): void {
+		this.removeCreateButton();
+		this.cleanupLegacyNavbarState();
 	}
 
 	private findNavbar(): HTMLElement | null {
@@ -530,7 +557,7 @@ export class MobileNavbarCompactController {
 		}
 	}
 
-	private syncCreateButton(navbarEl: HTMLElement, floating: boolean, edgeInsets: ChromeEdgeInsets): void {
+	private ensureCreateButton(icon: "plus" | typeof KNOMO_NEW_MEMO_ICON): HTMLButtonElement {
 		if (this.createButtonEl === null || !this.createButtonEl.isConnected) {
 			this.removeCreateButton();
 			this.createButtonEl = this.view.containerEl.createEl("button", {
@@ -541,21 +568,68 @@ export class MobileNavbarCompactController {
 					"aria-label": t("mobile.newMemo"),
 				},
 			});
-			setIcon(this.createButtonEl, "plus");
+			this.createButtonIcon = null;
 			this.createButtonEl.addEventListener("click", this.handleCreateButtonClick);
 		}
 		if (this.createButtonEl.parentElement !== this.view.containerEl) {
 			this.view.containerEl.appendChild(this.createButtonEl);
 		}
-		for (const duplicate of this.doc.body.findAll(`.${CREATE_BUTTON_CLASS}`)) {
+		if (this.createButtonIcon !== icon) {
+			setIcon(this.createButtonEl, icon);
+			this.createButtonIcon = icon;
+		}
+		// 仅清理本视图容器内的重复按钮，避免跨视图互相移除。
+		for (const duplicate of this.view.containerEl.findAll(`.${CREATE_BUTTON_CLASS}`)) {
 			if (duplicate !== this.createButtonEl) {
 				duplicate.remove();
 			}
 		}
+		return this.createButtonEl;
+	}
+
+	private syncNativeCreateButton(): void {
+		const hideByPreference = this.options.isNativeCreateFabHidden?.() === true
+			&& supportsCustomNativeBottomNav(this.doc, Platform.isMobile);
+		if (hideByPreference) {
+			this.removeCreateButton();
+			return;
+		}
+		const button = this.ensureCreateButton(KNOMO_NEW_MEMO_ICON);
+		button.toggleClass(CREATE_BUTTON_NATIVE_CLASS, true);
+		button.toggleClass(CREATE_BUTTON_NATIVE_BAR_CLASS, hasNativeVerticalBar(this.doc));
+		this.clearCreateButtonInlinePlacement(button);
 		const hidden = this.options.isComposerOpen();
-		this.createButtonEl.toggleClass(CREATE_BUTTON_HIDDEN_CLASS, hidden);
-		this.createButtonEl.setAttr("aria-hidden", hidden ? "true" : "false");
-		this.positionCreateButton(navbarEl, floating, edgeInsets, !hidden && this.createButtonEl.getClientRects().length > 0);
+		button.toggleClass(CREATE_BUTTON_HIDDEN_CLASS, hidden);
+		button.setAttr("aria-hidden", hidden ? "true" : "false");
+		const visible = !hidden && button.getClientRects().length > 0;
+		const occlusion = getMobileContentBottomOcclusion(
+			this.view.containerEl.getBoundingClientRect().bottom,
+			button.getBoundingClientRect().top,
+			visible,
+		);
+		if (occlusion !== null) {
+			this.view.containerEl.setCssProps({ [CREATE_BUTTON_OCCLUSION_VAR]: `${occlusion}px` });
+		}
+	}
+
+	private clearCreateButtonInlinePlacement(button: HTMLElement): void {
+		const styleProps = this.stylePropsByElement.get(button);
+		if (styleProps) {
+			styleProps.delete(CREATE_BUTTON_RIGHT_VAR);
+			styleProps.delete(CREATE_BUTTON_BOTTOM_VAR);
+		}
+		button.style?.removeProperty?.(CREATE_BUTTON_RIGHT_VAR);
+		button.style?.removeProperty?.(CREATE_BUTTON_BOTTOM_VAR);
+	}
+
+	private syncCreateButton(navbarEl: HTMLElement, floating: boolean, edgeInsets: ChromeEdgeInsets): void {
+		const button = this.ensureCreateButton("plus");
+		button.toggleClass(CREATE_BUTTON_NATIVE_CLASS, false);
+		button.toggleClass(CREATE_BUTTON_NATIVE_BAR_CLASS, false);
+		const hidden = this.options.isComposerOpen();
+		button.toggleClass(CREATE_BUTTON_HIDDEN_CLASS, hidden);
+		button.setAttr("aria-hidden", hidden ? "true" : "false");
+		this.positionCreateButton(navbarEl, floating, edgeInsets, !hidden && button.getClientRects().length > 0);
 	}
 
 	private positionCreateButton(
@@ -567,7 +641,9 @@ export class MobileNavbarCompactController {
 		if (this.createButtonEl === null) {
 			return;
 		}
-		const bottom = floating ? this.getFloatingCreateButtonBottom(navbarEl) : this.getFixedCreateButtonBottom(navbarEl);
+		// 平板的按钮跟随阅读列，不能再假定它位于悬浮导航条右侧的预留位。
+		const tablet = this.doc.body.classList.contains("is-tablet") && !this.doc.body.classList.contains("is-phone");
+		const bottom = floating && !tablet ? this.getFloatingCreateButtonBottom(navbarEl) : this.getFixedCreateButtonBottom(navbarEl);
 		this.setStyleProperty(this.createButtonEl, CREATE_BUTTON_RIGHT_VAR, `${edgeInsets.right}px`);
 		this.setStyleProperty(this.createButtonEl, CREATE_BUTTON_BOTTOM_VAR, `${bottom}px`);
 		const occlusion = getMobileContentBottomOcclusion(
@@ -730,10 +806,14 @@ export class MobileNavbarCompactController {
 		this.createButtonEl?.removeEventListener("click", this.handleCreateButtonClick);
 		this.createButtonEl?.remove();
 		this.createButtonEl = null;
-		for (const element of this.doc.body.findAll(`.${CREATE_BUTTON_CLASS}`)) {
+		this.createButtonIcon = null;
+		const existing = typeof this.view.containerEl?.findAll === "function"
+			? this.view.containerEl.findAll(`.${CREATE_BUTTON_CLASS}`)
+			: Array.from(this.view.containerEl?.querySelectorAll?.(`.${CREATE_BUTTON_CLASS}`) ?? []);
+		for (const element of existing) {
 			element.remove();
 		}
-		this.view.containerEl.setCssProps({ [CREATE_BUTTON_OCCLUSION_VAR]: "0px" });
+		this.view.containerEl?.setCssProps?.({ [CREATE_BUTTON_OCCLUSION_VAR]: "0px" });
 	}
 
 	private isFloatingNavbar(navbarEl: HTMLElement): boolean {

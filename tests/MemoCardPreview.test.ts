@@ -5,6 +5,7 @@ import type { App, TFile } from "obsidian";
 import { stripTrailingWikiLink } from "../src/utils/references";
 
 import { IMAGE_RESOURCE_CACHE_LIMIT, ImageResourceCache } from "../src/ui/ImageResourceCache";
+import { parseMemoImages } from "../src/utils/markdown";
 import {
 	parseMemoCardPreviewLite,
 	resolveMemoPreviewImages,
@@ -317,4 +318,44 @@ test("图片解析 LRU 淘汰最久未用项，保留热项并支持完整清理
 	cache.clear();
 	cache.get("Daily/hot.md", "photo.png", app);
 	assert.equal(getResolveCount(app), IMAGE_RESOURCE_CACHE_LIMIT + 3);
+});
+
+test("图片反色 #invert 与路径解析分离，保留原文尺寸与其他片段，同图并排仅解析一次", () => {
+	const app = createAppStub(["a.png"]);
+	const cache = new ImageResourceCache();
+	const content = [
+		"![[a.png]]",
+		"![[a.png#invert]]",
+		"![[a.png#invert|300]]",
+		"![](a.png#invert)",
+		"![[a.png#other]]",
+		"![300](a.png#invert)",
+		"![remote](https://example.com/a.png#invert)",
+		"![keep](https://example.com/b.png#section#invert)",
+	].join(" ");
+	const preview = parseMemoCardPreview(content, "Daily/2026-06-15.md", app, cache);
+	assert.equal(preview.text, "");
+	assert.deepEqual(preview.images.map(image => image.path), [
+		"a.png",
+		"a.png",
+		"a.png",
+		"a.png",
+		"a.png",
+		"a.png",
+		"https://example.com/a.png",
+		"https://example.com/b.png#section",
+	]);
+	assert.deepEqual(preview.images.map(image => image.invert === true), [
+		false, true, true, true, false, true, true, true,
+	]);
+	assert.equal(preview.images[2].raw, "![[a.png#invert|300]]");
+	assert.equal(preview.images[5].alt, "");
+	assert.equal(getResolveCount(app), 1, "同一本地图片不同反色引用应共享路径缓存");
+
+	const memoImages = parseMemoImages("![[a.png]] ![[a.png#invert|300]] ![](a.png#invert)");
+	assert.deepEqual(memoImages, [
+		{ path: "a.png", altText: "", syntax: "obsidian_embed" },
+		{ path: "a.png", altText: "", syntax: "obsidian_embed", invert: true },
+		{ path: "a.png", altText: "", syntax: "markdown_image", invert: true },
+	]);
 });

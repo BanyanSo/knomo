@@ -181,7 +181,7 @@ test("connects the Composer input to the active WikiLink listbox option", () => 
 	assert.equal(harness.input.getAttr("role"), null);
 	assert.equal(harness.input.getAttr("aria-autocomplete"), "list");
 	assert.equal(harness.input.getAttr("aria-haspopup"), "listbox");
-	assert.equal(harness.input.getAttr("aria-controls"), "wiki-link-suggestions-test");
+	assert.equal(harness.input.getAttr("aria-controls"), null);
 	assert.equal(harness.input.getAttr("aria-expanded"), "false");
 
 	harness.input.value = "[[]]";
@@ -191,6 +191,11 @@ test("connects the Composer input to the active WikiLink listbox option", () => 
 	const list = popover.querySelector(".knomo-suggest-list")!;
 	assert.equal(popover.getAttr("id"), "wiki-link-suggestions-test");
 	assert.equal(popover.getAttr("role"), "listbox");
+	assert.equal(harness.input.getAttr("aria-controls"), null);
+	assert.equal(harness.input.getAttr("aria-expanded"), "false");
+	assert.equal(harness.input.getAttr("aria-activedescendant"), null);
+	harness.win.flushAnimationFrames();
+	assert.equal(harness.input.getAttr("aria-controls"), "wiki-link-suggestions-test");
 	assert.equal(harness.input.getAttr("aria-expanded"), "true");
 	assert.equal(harness.input.getAttr("aria-activedescendant"), "wiki-link-suggestions-test-option-0");
 	assert.equal(list.children[0]?.getAttr("aria-selected"), "true");
@@ -202,6 +207,7 @@ test("connects the Composer input to the active WikiLink listbox option", () => 
 	assert.equal(list.children[1]?.getAttr("aria-selected"), "true");
 
 	harness.suggest.handleKeydown(createKeyboardEvent("Escape"));
+	assert.equal(harness.input.getAttr("aria-controls"), null);
 	assert.equal(harness.input.getAttr("aria-expanded"), "false");
 	assert.equal(harness.input.getAttr("aria-activedescendant"), null);
 	harness.suggest.destroy();
@@ -280,7 +286,7 @@ test("positions WikiLink popover at the current Composer input cursor", () => {
 	assert.notEqual(popover, null);
 	const style = (popover as unknown as FakeElement).style.values;
 	assert.equal(style.get("--knomo-suggest-left"), "52px");
-	assert.equal(style.get("--knomo-suggest-top"), "318px");
+	assert.equal(style.get("--knomo-suggest-top"), "326px");
 });
 
 test("文件事件后相同列表保留选择并更新文件对象", () => {
@@ -298,8 +304,220 @@ test("文件事件后相同列表保留选择并更新文件对象", () => {
 	harness.suggest.destroy();
 });
 
+test("falls back to full path when short link resolves to a same-name file or is unresolved", () => {
+	const oldNote = makeFile("Archive/Note.md");
+	const newNote = makeFile("Projects/Note.md");
+	const files = [oldNote, newNote];
+	const harness = createHarness(files, {
+		fileToLinktext: (file) => file.basename,
+		getFirstLinkpathDest: (linktext) => {
+			if (linktext === "Note") return oldNote;
+			if (linktext === "Projects/Note") return newNote;
+			return null;
+		},
+	});
+	harness.input.value = "[[Note]]";
+	harness.input.setSelectionRange(6, 6);
+	harness.suggest.openForCurrentRange();
+	harness.win.flushAnimationFrames();
+	harness.suggest.handleKeydown(createKeyboardEvent("ArrowDown"));
+	assert.equal(harness.suggest.handleKeydown(createKeyboardEvent("Enter")), true);
+	assert.equal(harness.input.value, "[[Projects/Note]]");
+	assert.equal(harness.input.selectionStart, "[[Projects/Note]]".length);
+	harness.suggest.destroy();
+
+	const unresolvedShort = createHarness(files, {
+		fileToLinktext: (file) => file.basename,
+		getFirstLinkpathDest: (linktext) => linktext === "Projects/Note" ? newNote : null,
+	});
+	unresolvedShort.input.value = "[[Note]]";
+	unresolvedShort.input.setSelectionRange(6, 6);
+	unresolvedShort.suggest.openForCurrentRange();
+	unresolvedShort.win.flushAnimationFrames();
+	unresolvedShort.suggest.handleKeydown(createKeyboardEvent("ArrowDown"));
+	assert.equal(unresolvedShort.suggest.handleKeydown(createKeyboardEvent("Tab")), true);
+	assert.equal(unresolvedShort.input.value, "[[Projects/Note]]");
+	assert.equal(unresolvedShort.input.selectionStart, "[[Projects/Note".length);
+	unresolvedShort.suggest.destroy();
+});
+
+test("aborts without inserting wrong target when same-name old file matches short link and full path is not yet resolved", () => {
+	const oldNote = makeFile("Archive/Note.md");
+	const newNote = makeFile("Projects/Note.md");
+	const files = [oldNote, newNote];
+	const harness = createHarness(files, {
+		fileToLinktext: (file) => file.basename,
+		getFirstLinkpathDest: (linktext) => linktext === "Note" ? oldNote : null,
+	});
+	harness.input.value = "[[Note]]";
+	harness.input.setSelectionRange(6, 6);
+	harness.suggest.openForCurrentRange();
+	harness.win.flushAnimationFrames();
+	harness.suggest.handleKeydown(createKeyboardEvent("ArrowDown"));
+	const beforeReads = harness.getMarkdownFilesCount;
+	assert.equal(harness.suggest.handleKeydown(createKeyboardEvent("Enter")), true);
+	assert.equal(harness.input.value, "[[Note]]", "不能插入指向同名旧文件的短链，也不能把未解析完整路径当成已确认");
+	assert.equal(harness.input.selectionStart, 6);
+	assert.ok(harness.getMarkdownFilesCount > beforeReads, "拒绝插入后刷新候选");
+	harness.suggest.destroy();
+
+	const reverseMismatch = createHarness(files, {
+		fileToLinktext: () => "Note alias",
+		getFirstLinkpathDest: (linktext) => linktext === "Projects/Note" ? oldNote : null,
+	});
+	reverseMismatch.input.value = "[[Note]]";
+	reverseMismatch.input.setSelectionRange(6, 6);
+	reverseMismatch.suggest.openForCurrentRange();
+	reverseMismatch.win.flushAnimationFrames();
+	reverseMismatch.suggest.handleKeydown(createKeyboardEvent("ArrowDown"));
+	assert.equal(reverseMismatch.suggest.handleKeydown(createKeyboardEvent("Enter")), true);
+	assert.equal(reverseMismatch.input.value, "[[Note]]");
+	reverseMismatch.suggest.destroy();
+});
+
+test("aborts when both linktext and full path resolve to other files without substituting another row", () => {
+	const oldNote = makeFile("Archive/Note.md");
+	const newNote = makeFile("Projects/Note.md");
+	const harness = createHarness([oldNote, newNote], {
+		fileToLinktext: (file) => file.basename,
+		getFirstLinkpathDest: () => oldNote,
+	});
+	harness.input.value = "[[Note]]";
+	harness.input.setSelectionRange(6, 6);
+	harness.suggest.openForCurrentRange();
+	harness.win.flushAnimationFrames();
+	harness.suggest.handleKeydown(createKeyboardEvent("ArrowDown"));
+	assert.equal(harness.suggest.handleKeydown(createKeyboardEvent("Enter")), true);
+	assert.equal(harness.input.value, "[[Note]]");
+	assert.equal(harness.suggest.isOpen(), true);
+	harness.suggest.destroy();
+});
+
+test("preserves compatible insertion when both resolutions are unresolved but target file still exists in Vault", () => {
+	const brandNew = makeFile("Projects/BrandNew.md");
+	const harness = createHarness([brandNew], {
+		fileToLinktext: () => "BrandNew",
+		getFirstLinkpathDest: () => null,
+	});
+	harness.input.value = "[[Brand]]";
+	harness.input.setSelectionRange(7, 7);
+	harness.suggest.openForCurrentRange();
+	harness.win.flushAnimationFrames();
+	assert.equal(harness.suggest.handleKeydown(createKeyboardEvent("Enter")), true);
+	assert.equal(harness.input.value, "[[BrandNew]]");
+	assert.equal(harness.input.selectionStart, "[[BrandNew]]".length);
+	harness.suggest.destroy();
+});
+
+test("rejects deleted, moved, or unrefreshed replaced file objects and refreshes candidates without substituting", () => {
+	// 1. 文件在事件到达前已被删除
+	const deletedFiles = [makeFile("Projects/Alpha.md"), makeFile("Projects/Beta.md")];
+	const deletedHarness = createHarness(deletedFiles);
+	deletedHarness.input.value = "[[]]";
+	deletedHarness.input.setSelectionRange(2, 2);
+	deletedHarness.suggest.openForCurrentRange();
+	deletedHarness.win.flushAnimationFrames();
+	deletedHarness.suggest.handleKeydown(createKeyboardEvent("ArrowDown"));
+	deletedFiles.splice(1, 1);
+	assert.equal(deletedHarness.suggest.handleKeydown(createKeyboardEvent("Enter")), true);
+	assert.equal(deletedHarness.input.value, "[[]]", "已消失的目标不能插入，也不能替选其他行");
+	assert.equal(deletedHarness.fileToLinktextCalls.length, 0);
+	assert.equal(deletedHarness.suggest.getSelectedIndex(), -1);
+	deletedHarness.win.flushAnimationFrames();
+	assert.equal(deletedHarness.suggest.handleKeydown(createKeyboardEvent("Enter")), true);
+	assert.equal(deletedHarness.input.value, "[[]]", "原目标消失后未经重新选择不得确认替代项");
+	deletedHarness.suggest.destroy();
+
+	// 2. 文件对象原地重命名更新了 path，仅查 file.path 会误以为仍在
+	const movedFile = makeFile("Projects/Beta.md");
+	const movedFiles = [makeFile("Projects/Alpha.md"), movedFile];
+	const movedHarness = createHarness(movedFiles);
+	movedHarness.input.value = "[[]]";
+	movedHarness.input.setSelectionRange(2, 2);
+	movedHarness.suggest.openForCurrentRange();
+	movedHarness.win.flushAnimationFrames();
+	movedHarness.suggest.handleKeydown(createKeyboardEvent("ArrowDown"));
+	(movedFile as unknown as { path: string }).path = "Archive/Beta.md";
+	assert.equal(movedHarness.suggest.handleKeydown(createKeyboardEvent("Enter")), true);
+	assert.equal(movedHarness.input.value, "[[]]", "已移动的目标不能按旧展示项插入");
+	assert.equal(movedHarness.fileToLinktextCalls.length, 0);
+	movedHarness.suggest.destroy();
+
+	// 3. 同路径被替换成新文件对象，但尚未经过 Vault 事件刷新
+	const staleFiles = [makeFile("Projects/Alpha.md"), makeFile("Projects/Beta.md")];
+	const staleHarness = createHarness(staleFiles);
+	staleHarness.input.value = "[[]]";
+	staleHarness.input.setSelectionRange(2, 2);
+	staleHarness.suggest.openForCurrentRange();
+	staleHarness.win.flushAnimationFrames();
+	staleHarness.suggest.handleKeydown(createKeyboardEvent("ArrowDown"));
+	const freshBeta = makeFile("Projects/Beta.md");
+	staleFiles[1] = freshBeta;
+	assert.equal(staleHarness.suggest.handleKeydown(createKeyboardEvent("Enter")), true);
+	assert.equal(staleHarness.input.value, "[[]]", "未刷新的过期对象必须拒绝确认并触发刷新");
+	assert.equal(staleHarness.fileToLinktextCalls.length, 0);
+	staleHarness.win.flushAnimationFrames();
+	assert.equal(staleHarness.suggest.handleKeydown(createKeyboardEvent("Enter")), true);
+	assert.equal(staleHarness.fileToLinktextCalls[0]?.file, freshBeta, "刷新后再次确认应命中新对象");
+	assert.equal(staleHarness.input.value, "[[Projects/Beta]]");
+	staleHarness.suggest.destroy();
+});
+
+test("does not swallow Enter, Tab, or navigation when selection becomes non-collapsed or readOnly, and closes on reposition", () => {
+	const files = [makeFile("Projects/Alpha.md"), makeFile("Projects/Beta.md")];
+	for (const key of ["Enter", "Tab", "ArrowDown"] as const) {
+		const harness = createHarness(files);
+		harness.input.value = "[[Al]]";
+		harness.input.setSelectionRange(4, 4);
+		harness.suggest.openForCurrentRange();
+		harness.win.flushAnimationFrames();
+		assert.equal(harness.suggest.isOpen(), true);
+
+		// 在双链内拖选形成非折叠选区，未触发 keyup 前直接按键，不应吞掉按键
+		harness.input.setSelectionRange(2, 4);
+		const event = createKeyboardEvent(key);
+		assert.equal(harness.suggest.handleKeydown(event), false, key);
+		assert.equal(event.prevented, false, key);
+		assert.equal(harness.suggest.isOpen(), false, key);
+		assert.equal(harness.input.value, "[[Al]]", key);
+		assert.equal(harness.input.getAttr("aria-controls"), null, key);
+		assert.equal(harness.input.getAttr("aria-expanded"), "false", key);
+		harness.suggest.destroy();
+	}
+
+	// 非折叠选区触发重定位时应立即关闭并清理读屏状态
+	const repositionHarness = createHarness(files);
+	repositionHarness.input.value = "[[Al]]";
+	repositionHarness.input.setSelectionRange(4, 4);
+	repositionHarness.suggest.openForCurrentRange();
+	repositionHarness.win.flushAnimationFrames();
+	repositionHarness.input.setSelectionRange(2, 4);
+	repositionHarness.suggest.repositionMobile();
+	repositionHarness.win.flushAnimationFrames();
+	assert.equal(repositionHarness.suggest.isOpen(), false);
+	assert.equal(repositionHarness.input.getAttr("aria-controls"), null);
+	assert.equal(repositionHarness.input.getAttr("aria-expanded"), "false");
+	repositionHarness.suggest.destroy();
+
+	// 只读状态下按 Enter / Tab 不吞键
+	const readOnlyHarness = createHarness(files);
+	readOnlyHarness.input.value = "[[Al]]";
+	readOnlyHarness.input.setSelectionRange(4, 4);
+	readOnlyHarness.suggest.openForCurrentRange();
+	readOnlyHarness.win.flushAnimationFrames();
+	readOnlyHarness.input.composer.readOnly = true;
+	for (const key of ["Enter", "Tab"] as const) {
+		const event = createKeyboardEvent(key);
+		assert.equal(readOnlyHarness.suggest.handleKeydown(event), false, key);
+		assert.equal(event.prevented, false, key);
+	}
+	readOnlyHarness.suggest.destroy();
+});
+
 interface HarnessOptions {
 	fileToLinktext?: (file: TFile, sourcePath: string, omitMdExtension?: boolean) => string;
+	getFirstLinkpathDest?: (linktext: string, sourcePath: string) => TFile | null;
+	getAbstractFileByPath?: (path: string) => TFile | null;
 	mobileLayer?: boolean;
 }
 
@@ -325,6 +543,10 @@ function createHarness(files: TFile[], options: HarnessOptions = {}) {
 				getMarkdownFilesCount += 1;
 				return files;
 			},
+			getAbstractFileByPath: (path: string) => {
+				if (options.getAbstractFileByPath) return options.getAbstractFileByPath(path);
+				return files.find((file) => file.path === path) ?? null;
+			},
 			on: (name: string, handler: () => void) => {
 				const handlers = vaultHandlers.get(name) ?? [];
 				handlers.push(handler);
@@ -337,7 +559,8 @@ function createHarness(files: TFile[], options: HarnessOptions = {}) {
 				fileToLinktextCalls.push({ file, sourcePath, omitMdExtension });
 				return options.fileToLinktext?.(file, sourcePath, omitMdExtension) ?? file.path.replace(/\.md$/i, "");
 			},
-			getFirstLinkpathDest: (linktext: string) => {
+			getFirstLinkpathDest: (linktext: string, sourcePath: string) => {
+				if (options.getFirstLinkpathDest) return options.getFirstLinkpathDest(linktext, sourcePath);
 				return files.find((file) => file.path.replace(/\.md$/i, "") === linktext || file.basename === linktext || linktext === "Alpha alias") ?? null;
 			},
 		},
@@ -523,6 +746,27 @@ class FakeElement {
 
 	getAttr(key: string): string | null {
 		return this.attrs.get(key) ?? null;
+	}
+
+	getAttribute(key: string): string | null {
+		return this.getAttr(key);
+	}
+
+	get id(): string {
+		return this.attrs.get("id") ?? "";
+	}
+
+	set id(value: string) {
+		this.attrs.set("id", value);
+	}
+
+	get isConnected(): boolean {
+		let current: FakeElement | null = this;
+		while (current !== null) {
+			if (current === this.ownerDocument.body) return true;
+			current = current.parentElement;
+		}
+		return false;
 	}
 
 	removeAttribute(key: string): void {

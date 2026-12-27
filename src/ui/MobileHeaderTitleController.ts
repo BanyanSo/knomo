@@ -17,6 +17,8 @@ interface MobileHeaderTitleSyncOptions {
 	headerEl: HTMLElement;
 	titleEl: HTMLElement;
 	isRecordStats: boolean;
+	interactive?: boolean;
+	showChevron?: boolean;
 	scopeMenuOpen: boolean;
 	label: string;
 }
@@ -97,13 +99,17 @@ export class MobileHeaderTitleController {
 
 	private renderTitle(options: MobileHeaderTitleSyncOptions): void {
 		const titleEl = options.titleEl;
+		const interactive = options.interactive ?? !options.isRecordStats;
 		titleEl.empty();
 		titleEl.addClass("knomo-mobile-title");
-		if (options.isRecordStats) {
+		if (!interactive) {
 			titleEl.removeAttribute("role");
 			titleEl.removeAttribute("aria-haspopup");
 			titleEl.removeAttribute("aria-expanded");
 			titleEl.removeAttribute("tabindex");
+			if (titleEl.ownerDocument?.activeElement === titleEl) {
+				titleEl.blur?.();
+			}
 			titleEl.createSpan({ cls: "knomo-mobile-title-label", text: options.label });
 			return;
 		}
@@ -112,6 +118,8 @@ export class MobileHeaderTitleController {
 		titleEl.setAttr("aria-expanded", options.scopeMenuOpen ? "true" : "false");
 		titleEl.setAttr("tabindex", "0");
 		titleEl.createSpan({ cls: "knomo-mobile-title-label", text: options.label });
-		this.options.renderChevron(titleEl);
+		if (options.showChevron !== false) {
+			this.options.renderChevron(titleEl);
+		}
 	}
 }

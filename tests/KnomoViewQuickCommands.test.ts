@@ -23,7 +23,12 @@ async function harness() {
 		composerOpen: false, currentLayout: "desktop-wide", inputEl: input,
 		editingMemo: null, quoteReferenceText: null, quoteMarkdownText: null,
 		draftContent: "unfinished draft", suspendedCreate: { content: "suspended" },
-		viewStateController: state, mobileSearchController: { isOpen: false }, popupState: new KnomoPopupState(() => { throw new Error("该测试不应注册弹层事件"); }),
+		viewStateController: state,
+		mobileSearchController: {
+			isOpen: false,
+			dismissForNavigation: () => { view.mobileSearchController.isOpen = false; events.push("dismiss-search"); },
+		},
+		popupState: new KnomoPopupState(() => { throw new Error("该测试不应注册弹层事件"); }),
 		settingsService: { getSettings: () => ({ timeBuoyEnabled: true }) },
 		randomReunionController: { cancelPending: () => {} },
 		shuffleDayController: { cancelPending: () => {} },
@@ -49,7 +54,12 @@ async function harness() {
 }
 
 interface ViewHarness {
+	isBusyForCommand(): boolean;
 	executeQuickCommand(command: KnomoQuickCommand): void;
+	executeNavigatorCommand(command: { type: "nav"; nav: string } | { type: "tag"; tag: string; tagKey: string }): void;
+	getNavigatorSelectionState(): { activeNav: string; activeTagKey: string | null };
+	resetToAllNotes(): void;
+	applySidebarTagFilter(tag: string, tagKey: string): void;
 	buildCatalogActiveQuery(all: boolean): CatalogFeatureFilter;
 	setSidebarNav(nav: string): void;
 	setTitleMode(mode: string): void;
@@ -114,14 +124,22 @@ test("从记录统计新建先通过现有返回入口恢复可见输入区，�
 	assert.deepEqual(h.events, ["return-from-stats", "focus"]);
 });
 
-test("保存或输入法组合期间的新建不重开或聚焦编辑器", async () => {
+test("保存或输入法组合期间所有全局快捷命令均不抢焦点、不切页且报告忙态", async () => {
 	for (const mode of ["saving", "view-composing", "editor-composing"]) {
 		const h = await harness();
+		h.view.composerOpen = true;
+		h.view.mobileSearchController.isOpen = true;
+		h.view.setSidebarNav = (nav) => { h.events.push(`nav:${nav}`); };
+		h.view.setTitleMode = (titleMode) => { h.events.push(`mode:${titleMode}`); };
 		h.view.isSaving = mode === "saving";
 		h.view.composerIsComposing = mode === "view-composing";
 		h.input.composer.composing = mode === "editor-composing";
-		h.view.executeQuickCommand("new-memo");
-		assert.deepEqual(h.events, []);
+		assert.equal(h.view.isBusyForCommand(), true, mode);
+		for (const command of ["new-memo", "favorites", "things", "on-this-day", "record-stats"] as const) {
+			h.view.executeQuickCommand(command);
+		}
+		assert.deepEqual(h.events, [], mode);
+		assert.equal(h.view.composerOpen, true, mode);
 		assert.equal(h.input.value, "unfinished draft");
 	}
 });
@@ -223,4 +241,144 @@ test("new memo reopens a closing mobile controller and ignores inactive views", 
 	active = true;
 	view.executeQuickCommand("new-memo");
 	assert.deepEqual(events, ["reopen"]);
+});
+
+test("左栏导航切页保护编辑句柄、引用上下文与选区，输入法组合或保存中不中断会话", async () => {
+	const h = await harness();
+	const editing = { observationHandle: { revision: "rev-1" } };
+	h.view.editingMemo = editing;
+	h.view.quoteReferenceText = "ref";
+	h.view.quoteMarkdownText = "[[daily#^id]]";
+	h.view.composerOpen = true;
+	h.view.mobileSearchController.isOpen = true;
+	h.view.setSidebarNav = (nav) => { h.events.push(`nav:${nav}`); };
+	h.view.resetToAllNotes = () => { h.events.push("reset-all"); };
+	h.view.applySidebarTagFilter = (tag, tagKey) => { h.events.push(`tag:${tag}:${tagKey}`); };
+
+	for (const mode of ["saving", "view-composing", "editor-composing"] as const) {
+		h.view.isSaving = mode === "saving";
+		h.view.composerIsComposing = mode === "view-composing";
+		h.input.composer.composing = mode === "editor-composing";
+		h.view.executeNavigatorCommand({ type: "nav", nav: "favorites" });
+		assert.deepEqual(h.events, [], mode);
+		assert.equal(h.view.composerOpen, true, mode);
+	}
+	h.view.isSaving = false;
+	h.view.composerIsComposing = false;
+	h.input.composer.composing = false;
+
+	h.view.executeNavigatorCommand({ type: "nav", nav: "all" });
+	assert.equal(h.view.composerOpen, false);
+	assert.equal(h.view.editingMemo, editing);
+	assert.equal(h.view.quoteReferenceText, "ref");
+	assert.equal(h.view.quoteMarkdownText, "[[daily#^id]]");
+	assert.deepEqual([h.editorState.selection.main.anchor, h.editorState.selection.main.head], [2, 5]);
+	assert.deepEqual(h.events, ["dismiss-search", "clear-focus", "reset-all"]);
+
+	h.events.length = 0;
+	h.view.executeNavigatorCommand({ type: "tag", tag: "Project/Sub", tagKey: "project/sub" });
+	assert.deepEqual(h.events, ["clear-focus", "tag:Project/Sub:project/sub"]);
+
+	h.events.length = 0;
+	h.view.settingsService.getSettings = () => ({ timeBuoyEnabled: false });
+	h.view.executeNavigatorCommand({ type: "nav", nav: "time-buoy" });
+	assert.deepEqual(h.events, []);
+});
+
+test("search-memos 命令在移动端与桌面端主动打开并聚焦搜索，且保留草稿与编辑上下文", async () => {
+	// 移动端：收起输入保留编辑与引用，关闭引用详情，以 focusInput: true 打开移动搜索
+	const mobile = await harness();
+	const editing = { observationHandle: { revision: "rev-search" } };
+	let mobileOpenOptions: Record<string, unknown> | null = null;
+	let relationsClosed = 0;
+	mobile.view.currentLayout = "mobile";
+	mobile.view.composerOpen = true;
+	mobile.view.editingMemo = editing;
+	mobile.view.quoteReferenceText = "ref";
+	Object.assign(mobile.view, {
+		relationsPage: { isOpen: true, close: () => { relationsClosed += 1; } },
+		openMobileSearchPage: (options: Record<string, unknown>) => {
+			mobileOpenOptions = options;
+			mobile.events.push("open-mobile-search");
+		},
+	});
+	mobile.view.executeQuickCommand("search-memos");
+	assert.equal(relationsClosed, 1);
+	assert.equal(mobile.view.composerOpen, false);
+	assert.equal(mobile.view.editingMemo, editing);
+	assert.equal(mobile.view.quoteReferenceText, "ref");
+	assert.deepEqual(mobileOpenOptions, { focusInput: true });
+	assert.deepEqual(mobile.events, ["clear-focus", "open-mobile-search"]);
+
+	// 桌面端（宽屏与窄屏）：若在记录统计先返回列表，再打开并聚焦可见搜索输入框
+	for (const layout of ["desktop-wide", "desktop-narrow"] as const) {
+		const desktop = await harness();
+		desktop.view.currentLayout = layout;
+		desktop.state.setSidebarNav("record-stats");
+		let focusedInput = "";
+		const makeInput = (name: string) => ({
+			isConnected: true,
+			focus: () => { focusedInput = name; },
+		});
+		Object.assign(desktop.view, {
+			desktopSearchInputEl: makeInput("desktop-wide"),
+			compactInlineSearchInputEl: makeInput("desktop-narrow"),
+			compactSearchInputEl: null,
+			returnFromRecordStats: () => {
+				desktop.state.returnFromRecordStats();
+				desktop.events.push("return-from-stats");
+			},
+			syncCardMenuState: () => {},
+		});
+		desktop.view.executeQuickCommand("search-memos");
+		assert.equal(desktop.state.activeNav, "all", layout);
+		assert.equal(desktop.state.desktopSearchOpen, true, layout);
+		assert.equal(focusedInput, layout, layout);
+		assert.deepEqual(desktop.events, ["clear-focus", "return-from-stats"]);
+	}
+
+	// 保存中或输入法组合时不中断当前会话
+	const busy = await harness();
+	busy.view.currentLayout = "mobile";
+	busy.view.composerOpen = true;
+	busy.view.isSaving = true;
+	Object.assign(busy.view, {
+		openMobileSearchPage: () => { busy.events.push("unexpected-search"); },
+	});
+	busy.view.executeQuickCommand("search-memos");
+	assert.deepEqual(busy.events, []);
+	assert.equal(busy.view.composerOpen, true);
+
+	// 勾事记/拾星集已打开移动搜索时再次执行 search-memos，不得覆写尚未提交的搜索草稿
+	for (const nav of ["things", "favorites"] as const) {
+		const scoped = await harness();
+		scoped.view.currentLayout = "mobile";
+		scoped.state.setSidebarNav(nav);
+		const syncCalls: Array<{ input: string; shortcut: unknown }> = [];
+		const openCalls: Array<Record<string, unknown>> = [];
+		let mobileOpen = false;
+		const controller = {
+			get isOpen() { return mobileOpen; },
+			syncFromExternalSession: (applied: { input: string; shortcut: unknown }) => { syncCalls.push(applied); },
+			searchRecordStatsFilter: null as unknown,
+			openPage: (options: Record<string, unknown>) => {
+				mobileOpen = true;
+				openCalls.push(options);
+			},
+		};
+		Object.assign(scoped.view, {
+			mobileSearchController: controller,
+			mobileMenuController: { close: () => {} },
+			recordStatsCountsController: { clear: () => {} },
+			getMainFavoriteSort: () => (nav === "favorites" ? "note" : undefined),
+		});
+		// 首次打开：通过 syncFromExternalSession 从视图同步初始条件
+		scoped.view.executeQuickCommand("search-memos");
+		assert.equal(syncCalls.length, 1, `${nav}: 首次打开应初始化搜索条件`);
+		assert.deepEqual(openCalls, [{ focusInput: true }], nav);
+		// 搜索已打开且用户正在输入未提交草稿：再次触发只聚焦不覆写
+		scoped.view.executeQuickCommand("search-memos");
+		assert.equal(syncCalls.length, 1, `${nav}: 已打开状态下重入不得覆写未提交搜索草稿`);
+		assert.deepEqual(openCalls, [{ focusInput: true }, { focusInput: true }], nav);
+	}
 });

@@ -2,7 +2,7 @@ import { moment as obsidianMoment, normalizePath, TFile } from "obsidian";
 import type { App } from "obsidian";
 
 import { KnomoError } from "../types/serviceError";
-import { ensureFolder, getParentFolderPath } from "../utils/vault";
+import { ensureFolder, getParentFolderPath, isVaultFile } from "../utils/vault";
 import { getDailyPathRules, normalizeDailyTemplatePath, parseDailyNoteDateFromPath } from "../utils/dailyNotes";
 import { formatDatePart } from "../utils/date";
 import { buildDailyInventoryScopeKey } from "./DailyInventoryIndex";
@@ -67,7 +67,7 @@ export class DailyNoteService {
 			assertCurrent();
 			const target = this.app.vault.getAbstractFileByPath(path);
 			if (target === null) return null;
-			if (!(target instanceof TFile)) throw new Error("Daily target is not a file: " + path);
+			if (!isVaultFile(target)) throw new Error("Daily target is not a file: " + path);
 			const { mtime, size } = target.stat;
 			const text = await this.app.vault.read(target);
 			assertCurrent();
@@ -81,7 +81,7 @@ export class DailyNoteService {
 		let content = "";
 		if (templatePath) {
 			const template = this.app.vault.getAbstractFileByPath(templatePath);
-			if (!(template instanceof TFile)) throw new Error(`Daily note template is unavailable: ${templatePath}`);
+			if (!isVaultFile(template)) throw new Error(`Daily note template is unavailable: ${templatePath}`);
 			const text = await this.app.vault.read(template);
 			const momentFactory = obsidianMoment as unknown as MomentFactory;
 			const now = new Date();

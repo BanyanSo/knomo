@@ -194,6 +194,7 @@ test("menu titles stay plain text and belong to the trigger document when helper
 		h.controller.open({ kind: "scope", trigger: h.trigger, onClose: () => undefined,
 			build(menu, _select, createTitle) {
 				const title = createTitle(text, true);
+				assert.ok(typeof title !== "string", "非原生模式应返回自定义 DocumentFragment 标题");
 				assert.equal(title.ownerDocument, doc);
 				assert.equal(title.firstChild?.ownerDocument, doc);
 				assert.equal(title.textContent, text);

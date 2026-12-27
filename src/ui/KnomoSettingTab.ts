@@ -1,6 +1,6 @@
 import { normalizeComposerToolbar, type ComposerAction } from "../settings/composerToolbar";
 import { composerActionLabels } from "./KnomoComposer";
-import { Notice, requireApiVersion, PluginSettingTab, Setting, SettingGroup } from "obsidian";
+import { Notice, Platform, requireApiVersion, PluginSettingTab, Setting, SettingGroup } from "obsidian";
 import type { App, ButtonComponent, Plugin, SettingDefinitionItem, ToggleComponent } from "obsidian";
 
 import {
@@ -10,11 +10,12 @@ import {
 	DEFAULT_MONTHLY_MEMO_FOLDER,
 	KNOMO_VIEW_TYPE,
 } from "../constants";
+import { KNOMO_LOGO_ICON } from "../icons";
 import { getKnomoLocale, t } from "../i18n";
 import type { TranslationKey } from "../i18n";
 import wechatQr from "../assets/Banyan-WeChat-Reward.png";
 import coffeeQr from "../assets/buymeacoffe-code.png";
-import { buildMonthlyFolderExcludeRule, type ObsidianExcludeService } from "../services/ObsidianExcludeService";
+import type { ObsidianExcludeService } from "../services/ObsidianExcludeService";
 import type { SettingsService } from "../services/SettingsService";
 import type { KnomoCurrentConfigService } from "../services/KnomoCurrentConfigService";
 import type {
@@ -34,7 +35,7 @@ import { getKnomoSettingAttentionKinds } from "./KnomoSettingAttention";
 import type { KnomoSettingAttentionKind } from "./KnomoSettingAttention";
 import { KnomoView } from "./KnomoView";
 
-type SettingTabId = "record" | "archive-data" | "about";
+type SettingTabId = "record" | "presentation" | "archive-data" | "about";
 
 const ABOUT_LINKS = {
 	releases: "https://github.com/BanyanSo/knomo/releases",
@@ -66,9 +67,17 @@ export class KnomoSettingTab extends PluginSettingTab {
 	private monthlyRetryRunning = false;
 	private currentConfigRetryRunning = false;
 	private monthlyFileFormatMigrationRunning = false;
+	private monthlyFolderMigrationRunning = false;
+	private monthlyExcludeOperationRunning = false;
 	private timeBuoyToggleRunning = false;
 	private monthlyFolderEditing = false;
 	private monthlyFolderDraft: string | null = null;
+	private monthlyExcludeToggle: ToggleComponent | null = null;
+	private monthlyExcludeRetryButton: ButtonComponent | null = null;
+	private monthlyFolderChangeButton: ButtonComponent | null = null;
+	private monthlyFolderInput: HTMLInputElement | null = null;
+	private monthlyFolderApplyButton: ButtonComponent | null = null;
+	private monthlyFolderCancelButton: ButtonComponent | null = null;
 	private settingsVisible = false;
 	private selectedTab: SettingTabId = "record";
 	private toolbarExpanded = true;
@@ -98,6 +107,7 @@ export class KnomoSettingTab extends PluginSettingTab {
 		private readonly retryRuntimeState: () => Promise<void>,
 	) {
 		super(app, plugin);
+		this.icon = KNOMO_LOGO_ICON;
 		this.pluginVersion = plugin.manifest.version;
 	}
 
@@ -111,6 +121,7 @@ export class KnomoSettingTab extends PluginSettingTab {
 				t("settings.timeFormat.name"), t("settings.timeBuoy.name"),
 				t("settings.toolbar.name"), t("settings.recentTimeFlow.name"),
 				t("settings.reduceGlass.name"), t("settings.autoFoldLongCards.name"),
+				...(Platform.isPhone ? [t("settings.hideMobileNativeCreateFab.name")] : []),
 				t("settings.dateOrder.name"), t("settings.monthlyFileFormat.name"),
 				t("settings.dateHeadingFormat.name"), t("settings.excludeMonthly.name"),
 				t("settings.monthlyFolder.name"), t("settings.tab.about"),
@@ -147,6 +158,7 @@ export class KnomoSettingTab extends PluginSettingTab {
 		this.toolbarExpanded = true;
 		this.monthlyFolderEditing = false;
 		this.monthlyFolderDraft = null;
+		this.clearMonthlyFolderExcludeControlRefs();
 		this.pendingSettingDrafts.clear();
 		this.pageEl = null;
 		this.attentionEl = null;
@@ -155,7 +167,9 @@ export class KnomoSettingTab extends PluginSettingTab {
 		this.settingsVisible = true;
 		const page = parent.createDiv({ cls: "knomo-settings-page" });
 		this.pageEl = page;
-		const navigation = new SettingGroup(page).addClass("knomo-settings-navigation");
+		const tablist = page.createDiv({ cls: "knomo-settings-tabs", attr: {
+			role: "tablist", "aria-label": t("settings.tabs.label"),
+		} });
 		this.attentionEl = page.createDiv({ cls: "knomo-settings-attention" });
 		this.refreshAttentionRegion();
 		this.attentionResultEl = page.createDiv({ cls: "knomo-setting-operation-result", attr: { role: "status", "aria-live": "off" } });
@@ -166,13 +180,11 @@ export class KnomoSettingTab extends PluginSettingTab {
 		}
 
 		const tabs = [
-			{ id: "record", label: t("settings.tab.record") },
-			{ id: "archive-data", label: t("settings.tab.archiveData") },
-			{ id: "about", label: t("settings.tab.about") },
+			{ id: "record", label: t("settings.tab.record"), render: this.renderRecordSettings },
+			{ id: "presentation", label: t("settings.presentation.heading"), render: this.renderPresentationSettings },
+			{ id: "archive-data", label: t("settings.tab.archiveData"), render: this.renderArchiveSettings },
+			{ id: "about", label: t("settings.tab.about"), render: this.renderAboutSettings },
 		] as const;
-		const tablist = navigation.listEl.createDiv({ cls: "knomo-settings-tabs", attr: {
-			role: "tablist", "aria-label": t("settings.tabs.label"),
-		} });
 		const buttons = new Map<SettingTabId, HTMLButtonElement>();
 		const panels = new Map<SettingTabId, HTMLElement>();
 		for (const tab of tabs) {
@@ -186,9 +198,11 @@ export class KnomoSettingTab extends PluginSettingTab {
 				"aria-labelledby": button.id,
 			} });
 			panels.set(tab.id, panel);
+			tab.render.call(this, panel);
 			button.addEventListener("click", () => {
 				this.selectedTab = tab.id;
 				activate();
+				this.revealTab(tablist, button);
 			});
 			button.addEventListener("keydown", (event) => {
 				const index = tabs.findIndex(item => item.id === tab.id);
@@ -211,10 +225,18 @@ export class KnomoSettingTab extends PluginSettingTab {
 				panel.hidden = !active;
 			}
 		};
-		this.renderRecordSettings(panels.get("record")!);
-		this.renderArchiveSettings(panels.get("archive-data")!);
-		this.renderAboutSettings(panels.get("about")!);
 		activate();
+	}
+
+	private revealTab(tablist: HTMLElement, button: HTMLElement): void {
+		// 仅滚动标签栏，避免 scrollIntoView 带动外层设置页。
+		const viewport = tablist.getBoundingClientRect();
+		const target = button.getBoundingClientRect();
+		if (target.left < viewport.left && target.right <= viewport.right) {
+			tablist.scrollLeft += target.left - viewport.left;
+		} else if (target.right > viewport.right && target.left >= viewport.left) {
+			tablist.scrollLeft += target.right - viewport.right;
+		}
 	}
 
 	private refreshAttentionRegion(): void {
@@ -242,7 +264,7 @@ export class KnomoSettingTab extends PluginSettingTab {
 		return new SettingGroup(parent).setHeading(t(headingKey)).listEl;
 	}
 	private renderRecordSettings(parent: HTMLElement): void {
-		let card = this.createSettingCard(parent, "settings.capture.heading");
+		const card = this.createSettingCard(parent, "settings.capture.heading");
 		this.renderDailyHeadingSetting(new Setting(card).setName(t("settings.dailyHeading.name"))
 			.setDesc(t("settings.dailyHeading.desc", { heading: DEFAULT_DAILY_HEADING })));
 		this.renderInsertPositionSetting(new Setting(card).setName(t("settings.insertPosition.name"))
@@ -253,13 +275,20 @@ export class KnomoSettingTab extends PluginSettingTab {
 			.setDesc(t("settings.timeBuoy.desc")));
 		this.renderToolbarSetting(new Setting(card).setName(t("settings.toolbar.name"))
 			.setDesc(t("settings.toolbar.desc")));
-		card = this.createSettingCard(parent, "settings.presentation.heading");
+	}
+
+	private renderPresentationSettings(parent: HTMLElement): void {
+		const card = new SettingGroup(parent).listEl;
 		this.renderRecentTimeFlowSetting(new Setting(card).setName(t("settings.recentTimeFlow.name"))
 			.setDesc(t("settings.recentTimeFlow.desc")));
 		this.renderAutoFoldLongCardsSetting(new Setting(card).setName(t("settings.autoFoldLongCards.name"))
 			.setDesc(t("settings.autoFoldLongCards.desc")));
 		this.renderReduceGlassSetting(new Setting(card).setName(t("settings.reduceGlass.name"))
 			.setDesc(t("settings.reduceGlass.desc")));
+		if (Platform.isPhone) {
+			this.renderHideMobileNativeCreateFabSetting(new Setting(card).setName(t("settings.hideMobileNativeCreateFab.name"))
+				.setDesc(t("settings.hideMobileNativeCreateFab.desc")));
+		}
 	}
 
 	private renderArchiveSettings(parent: HTMLElement): void {
@@ -508,6 +537,21 @@ export class KnomoSettingTab extends PluginSettingTab {
 		});
 	}
 
+	private renderHideMobileNativeCreateFabSetting(setting: Setting): void {
+		setting.settingEl.addClass("knomo-settings-toggle-row");
+		setting.addToggle((toggle) => {
+			toggle.setValue(this.settingsService.getSettings().hideMobileNativeCreateFab === true);
+			toggle.onChange(async (value) => {
+				try {
+					await this.settingsService.updateSettings({ hideMobileNativeCreateFab: value });
+				} catch {
+					toggle.setValue(this.settingsService.getSettings().hideMobileNativeCreateFab === true);
+					new Notice(t("error.saveFailed"));
+				}
+			});
+		});
+	}
+
 	private renderRecentTimeFlowSetting(setting: Setting): void {
 		setting.settingEl.addClass("knomo-settings-toggle-row");
 		setting.addToggle((toggle) => {
@@ -562,8 +606,12 @@ export class KnomoSettingTab extends PluginSettingTab {
 		setting.settingEl.addClass("knomo-settings-toggle-row");
 		const settings = this.settingsService.getSettings();
 		const statusEl = setting.infoEl.createDiv({ cls: "knomo-setting-help" });
+		const busy = this.isMonthlyFolderOrExcludeBusy();
+		this.monthlyExcludeRetryButton = null;
 		setting.addToggle((toggle) => {
+			this.monthlyExcludeToggle = toggle;
 			toggle.setValue(settings.excludeMonthlyMemosFromObsidian);
+			toggle.setDisabled(busy);
 			toggle.onChange((value) => {
 				void this.toggleMonthlyMemosExcludeRule(value, toggle, statusEl);
 			});
@@ -571,23 +619,42 @@ export class KnomoSettingTab extends PluginSettingTab {
 		if (this.settingsService.hasMonthlyExcludeInitializationFailure()) {
 			this.setExcludeStatus(statusEl, t("settings.excludeMonthly.autoFailed"), true);
 			setting.addButton((button) => {
+				this.monthlyExcludeRetryButton = button;
 				button.setButtonText(t("settings.excludeMonthly.retry"));
+				button.setDisabled(busy);
 				// 重试独占下一行，避免错误状态改变开关列的宽度。
 				button.buttonEl.addClass("knomo-settings-row-action");
 				setting.settingEl.appendChild(button.buttonEl);
 				button.onClick(() => { void this.retryMonthlyExcludeInitialization(button); });
 			});
+		} else if (
+			!settings.excludeMonthlyMemosFromObsidian
+			&& settings.managedObsidianExcludeRuleOwned === true
+			&& settings.managedObsidianExcludeRule !== undefined
+		) {
+			this.setExcludeStatus(
+				statusEl,
+				t("settings.excludeMonthly.removeManual", { rule: settings.managedObsidianExcludeRule }),
+				true,
+			);
 		}
 	}
 
 	private async retryMonthlyExcludeInitialization(
 		button: { setDisabled(disabled: boolean): void },
 	): Promise<void> {
+		if (this.isMonthlyFolderOrExcludeBusy()) {
+			return;
+		}
+		this.monthlyExcludeOperationRunning = true;
 		button.setDisabled(true);
+		this.syncMonthlyFolderExcludeControls();
 		try {
 			await this.settingsService.initializeMonthlyExcludeDefault();
 		} finally {
+			this.monthlyExcludeOperationRunning = false;
 			button.setDisabled(false);
+			this.syncMonthlyFolderExcludeControls();
 			this.refreshSettingTab();
 		}
 	}
@@ -672,7 +739,11 @@ export class KnomoSettingTab extends PluginSettingTab {
 	private renderMonthlyFolderSetting(setting: Setting): void {
 		setting.settingEl.addClass("knomo-settings-text-row");
 		const settings = this.settingsService.getSettings();
+		const busy = this.isMonthlyFolderOrExcludeBusy();
 		if (!this.monthlyFolderEditing) {
+			this.monthlyFolderInput = null;
+			this.monthlyFolderApplyButton = null;
+			this.monthlyFolderCancelButton = null;
 			setting
 				.addText((text) => {
 					text.inputEl.dataset.knomoSettingInput = "monthlyMemoFolder";
@@ -680,8 +751,11 @@ export class KnomoSettingTab extends PluginSettingTab {
 					text.inputEl.readOnly = true;
 				})
 				.addButton((button) => {
+					this.monthlyFolderChangeButton = button;
 					button.setButtonText(t("settings.monthlyFolder.change"));
+					button.setDisabled(busy);
 					button.onClick(() => {
+						if (this.isMonthlyFolderOrExcludeBusy()) return;
 						this.monthlyFolderEditing = true;
 						this.monthlyFolderDraft = settings.monthlyMemoFolder;
 						this.refreshSettingTab();
@@ -690,17 +764,22 @@ export class KnomoSettingTab extends PluginSettingTab {
 			return;
 		}
 
+		this.monthlyFolderChangeButton = null;
 		this.monthlyFolderDraft ??= settings.monthlyMemoFolder;
 		setting
 			.addText((text) => {
+				this.monthlyFolderInput = text.inputEl;
 				text.inputEl.dataset.knomoSettingInput = "monthlyMemoFolder";
 				text.setPlaceholder(DEFAULT_MONTHLY_MEMO_FOLDER);
 				text.setValue(this.monthlyFolderDraft ?? settings.monthlyMemoFolder);
+				text.inputEl.disabled = busy;
 				text.onChange((value) => { this.monthlyFolderDraft = value; });
 				new KnomoFolderSuggest(this.app, text.inputEl, (value) => { this.monthlyFolderDraft = value; });
 			})
 			.addButton((button) => {
-				button.setButtonText(t("settings.monthlyFolder.apply"));
+				this.monthlyFolderApplyButton = button;
+				button.setButtonText(t(this.monthlyFolderMigrationRunning ? "settings.monthlyFolder.saving" : "settings.monthlyFolder.apply"));
+				button.setDisabled(busy);
 				button.onClick(() => {
 					void (async () => {
 						const saved = await this.saveMonthlyFolder(this.monthlyFolderDraft ?? settings.monthlyMemoFolder, button);
@@ -712,13 +791,41 @@ export class KnomoSettingTab extends PluginSettingTab {
 				});
 			})
 			.addButton((button) => {
+				this.monthlyFolderCancelButton = button;
 				button.setButtonText(t("settings.monthlyFolder.cancel"));
+				button.setDisabled(busy);
 				button.onClick(() => {
+					if (this.isMonthlyFolderOrExcludeBusy()) return;
 					this.monthlyFolderEditing = false;
 					this.monthlyFolderDraft = null;
 					this.refreshSettingTab();
 				});
 			});
+	}
+
+	private isMonthlyFolderOrExcludeBusy(): boolean {
+		return Boolean(this.monthlyFolderMigrationRunning || this.monthlyExcludeOperationRunning);
+	}
+
+	private syncMonthlyFolderExcludeControls(): void {
+		const busy = this.isMonthlyFolderOrExcludeBusy();
+		this.monthlyExcludeToggle?.setDisabled(busy);
+		this.monthlyExcludeRetryButton?.setDisabled(busy);
+		this.monthlyFolderChangeButton?.setDisabled(busy);
+		if (this.monthlyFolderInput) {
+			this.monthlyFolderInput.disabled = busy;
+		}
+		this.monthlyFolderApplyButton?.setDisabled(busy);
+		this.monthlyFolderCancelButton?.setDisabled(busy);
+	}
+
+	private clearMonthlyFolderExcludeControlRefs(): void {
+		this.monthlyExcludeToggle = null;
+		this.monthlyExcludeRetryButton = null;
+		this.monthlyFolderChangeButton = null;
+		this.monthlyFolderInput = null;
+		this.monthlyFolderApplyButton = null;
+		this.monthlyFolderCancelButton = null;
 	}
 
 	private renderCatalogAttentionSetting(setting: Setting): void {
@@ -961,7 +1068,12 @@ export class KnomoSettingTab extends PluginSettingTab {
 	}
 
 	private async saveMonthlyFolder(value: string, button: ButtonComponent): Promise<boolean> {
+		if (this.isMonthlyFolderOrExcludeBusy()) {
+			return false;
+		}
+		this.monthlyFolderMigrationRunning = true;
 		button.setDisabled(true);
+		this.syncMonthlyFolderExcludeControls();
 		try {
 			const plan = await this.settingsService.planMonthlyMemoFolderMigration(value);
 			if (plan.status !== "unchanged" && !await showKnomoConfirmModal(this.app, {
@@ -982,6 +1094,10 @@ export class KnomoSettingTab extends PluginSettingTab {
 				logContinuationFailure("monthly-folder-setting", "trash-relocation", result.trashError);
 				notices.push(t("settings.monthlyFolder.trashFailed"));
 			}
+			if (result.excludeCleanupError && result.residualExcludeRule) {
+				logContinuationFailure("monthly-folder-setting", "exclude-cleanup", result.excludeCleanupError);
+				notices.push(t("settings.monthlyFolder.excludeCleanupFailed", { rule: result.residualExcludeRule }));
+			}
 			if (result.favorite?.error) {
 				notices.push(t("settings.monthlyFolder.favoriteIncomplete"));
 			}
@@ -993,26 +1109,34 @@ export class KnomoSettingTab extends PluginSettingTab {
 			return true;
 		} catch (error) {
 			const pathError = error instanceof KnomoError && (error.code === "monthly_folder_invalid_path" || error.code === "monthly_folder_protected_path");
+			const excludeAddedSaveError = error instanceof KnomoError && error.code === "monthly_folder_save_failed_exclude_added";
 			if (!pathError) logContinuationFailure("monthly-folder-setting", "apply", error);
-			new Notice(pathError ? formatServiceError(error) : t("settings.monthlyFolder.saveFailed"));
+			new Notice(pathError || excludeAddedSaveError ? formatServiceError(error) : t("settings.monthlyFolder.saveFailed"));
 			return false;
 		} finally {
+			this.monthlyFolderMigrationRunning = false;
 			button.setDisabled(false);
 			button.setButtonText(t("settings.monthlyFolder.apply"));
+			this.syncMonthlyFolderExcludeControls();
 		}
 	}
 
 	private async toggleMonthlyMemosExcludeRule(enabled: boolean, toggle: ToggleComponent, statusEl: HTMLElement): Promise<void> {
+		if (this.isMonthlyFolderOrExcludeBusy()) {
+			toggle.setValue(this.settingsService.getSettings().excludeMonthlyMemosFromObsidian);
+			return;
+		}
+		this.monthlyExcludeOperationRunning = true;
 		toggle.setDisabled(true);
+		this.syncMonthlyFolderExcludeControls();
 		try {
-			if (enabled) {
-				await this.enableMonthlyMemosExcludeRule(statusEl);
-			} else {
-				await this.disableMonthlyMemosExcludeRule(statusEl);
-			}
+			const result = await this.settingsService.setMonthlyMemosExcludeEnabled(enabled, this.obsidianExcludeService);
+			this.applyMonthlyExcludeToggleResult(result, statusEl);
 		} finally {
+			this.monthlyExcludeOperationRunning = false;
 			toggle.setDisabled(false);
 			toggle.setValue(this.settingsService.getSettings().excludeMonthlyMemosFromObsidian);
+			this.syncMonthlyFolderExcludeControls();
 		}
 	}
 
@@ -1063,58 +1187,67 @@ export class KnomoSettingTab extends PluginSettingTab {
 		statusEl.toggleClass("is-error", isError);
 	}
 
-	private async enableMonthlyMemosExcludeRule(statusEl: HTMLElement): Promise<void> {
-		const settings = this.settingsService.getSettings();
-		const rule = buildMonthlyFolderExcludeRule(settings.monthlyMemoFolder);
-		if (rule === null) {
-			await this.settingsService.updateSettings({
-				excludeMonthlyMemosFromObsidian: false,
-				managedObsidianExcludeRule: undefined,
-				managedObsidianExcludeRuleOwned: false,
-			});
-			this.setExcludeStatus(statusEl, t("settings.excludeMonthly.empty"), true);
-			return;
-		}
-		try {
-			const result = await this.obsidianExcludeService.ensureRule(rule);
-			await this.settingsService.updateSettings({
-				excludeMonthlyMemosFromObsidian: true,
-				managedObsidianExcludeRule: rule,
-				managedObsidianExcludeRuleOwned: result.addedByKnomo,
-			});
-			this.setExcludeStatus(statusEl, result.addedByKnomo
-				? t("settings.excludeMonthly.added")
-				: t("settings.excludeMonthly.existing"));
-		} catch {
-			await this.settingsService.updateSettings({
-				excludeMonthlyMemosFromObsidian: false,
-				managedObsidianExcludeRule: undefined,
-				managedObsidianExcludeRuleOwned: false,
-			});
-			new Notice(t("settings.excludeMonthly.addManual", { rule }));
-		}
-	}
-
-	private async disableMonthlyMemosExcludeRule(statusEl: HTMLElement): Promise<void> {
-		const settings = this.settingsService.getSettings();
-		const rule = settings.managedObsidianExcludeRule;
-		let removedRule = false;
-		if (settings.managedObsidianExcludeRuleOwned === true && rule !== undefined) {
-			try {
-				await this.obsidianExcludeService.removeRule(rule);
-				removedRule = true;
-			} catch {
-				new Notice(t("settings.excludeMonthly.removeManual", { rule }));
+	private applyMonthlyExcludeToggleResult(
+		result: Awaited<ReturnType<SettingsService["setMonthlyMemosExcludeEnabled"]>>,
+		statusEl: HTMLElement,
+	): void {
+		switch (result.status) {
+			case "unavailable": {
+				const message = t("settings.attention.settings.desc");
+				this.setExcludeStatus(statusEl, message, true);
+				new Notice(message);
+				return;
 			}
+			case "empty":
+				this.setExcludeStatus(statusEl, t("settings.excludeMonthly.empty"), true);
+				return;
+			case "added":
+				this.setExcludeStatus(statusEl, t("settings.excludeMonthly.added"));
+				return;
+			case "existing":
+				this.setExcludeStatus(statusEl, t("settings.excludeMonthly.existing"));
+				return;
+			case "add_failed": {
+				const message = t("settings.excludeMonthly.addManual", { rule: result.rule });
+				this.setExcludeStatus(statusEl, message, true);
+				new Notice(message);
+				return;
+			}
+			case "enable_save_failed": {
+				const message = t("settings.excludeMonthly.saveFailed", { rule: result.rule });
+				this.setExcludeStatus(statusEl, message, true);
+				new Notice(message);
+				return;
+			}
+			case "save_failed": {
+				const message = formatServiceError(result.error, t("error.saveFailed"));
+				this.setExcludeStatus(statusEl, message, true);
+				new Notice(message);
+				return;
+			}
+			case "disable_save_failed": {
+				const message = result.removeFailed && result.ownedRule !== undefined
+					? t("settings.excludeMonthly.removeManual", { rule: result.ownedRule })
+					: result.removedRule && result.ownedRule !== undefined
+						? t("settings.excludeMonthly.disableSaveFailed", { rule: result.ownedRule })
+						: formatServiceError(result.error, t("error.saveFailed"));
+				this.setExcludeStatus(statusEl, message, true);
+				new Notice(message);
+				return;
+			}
+			case "remove_failed": {
+				const message = t("settings.excludeMonthly.removeManual", { rule: result.rule });
+				this.setExcludeStatus(statusEl, message, true);
+				new Notice(message);
+				return;
+			}
+			case "removed":
+				this.setExcludeStatus(statusEl, t("settings.excludeMonthly.removed"));
+				return;
+			case "kept_existing":
+				this.setExcludeStatus(statusEl, t("settings.excludeMonthly.keepExisting"));
+				return;
 		}
-		await this.settingsService.updateSettings({
-			excludeMonthlyMemosFromObsidian: false,
-			managedObsidianExcludeRule: undefined,
-			managedObsidianExcludeRuleOwned: false,
-		});
-		this.setExcludeStatus(statusEl, removedRule
-			? t("settings.excludeMonthly.removed")
-			: t("settings.excludeMonthly.keepExisting"));
 	}
 
 	private async runRebuildIndex(
@@ -1310,6 +1443,7 @@ export class KnomoSettingTab extends PluginSettingTab {
 			const selectionEnd = input?.selectionEnd;
 			const tabId = focused?.getAttribute("role") === "tab" && this.pageEl.contains(focused)
 				? focused.id : null;
+			const tabScrollLeft = this.pageEl.querySelector<HTMLElement>('[role="tablist"]')?.scrollLeft ?? 0;
 			const parent = this.pageEl.parentElement;
 			// 重建页面会暂时缩短滚动容器，保留各层位置以避免跳回顶部。
 			const scrollPositions: { element: HTMLElement; top: number; left: number }[] = [];
@@ -1327,7 +1461,16 @@ export class KnomoSettingTab extends PluginSettingTab {
 					&& selectionEnd !== null && selectionEnd !== undefined) {
 					restored.setSelectionRange(selectionStart, selectionEnd);
 				}
-			} else if (tabId) this.pageEl?.querySelector<HTMLElement>(`#${tabId}`)?.focus({ preventScroll: true });
+			}
+			const tablist = this.pageEl.querySelector<HTMLElement>('[role="tablist"]');
+			if (tablist) {
+				tablist.scrollLeft = tabScrollLeft;
+				// 方向键可只移动焦点而不切页，刷新后优先保留键盘正在操作的标签。
+				const focusedTab = tabId ? tablist.querySelector<HTMLElement>(`#${tabId}`) : null;
+				focusedTab?.focus({ preventScroll: true });
+				const target = focusedTab ?? tablist.querySelector<HTMLElement>('[aria-selected="true"]');
+				if (target) this.revealTab(tablist, target);
+			}
 			for (const { element, top, left } of scrollPositions) {
 				element.scrollTop = top;
 				element.scrollLeft = left;

@@ -81,6 +81,23 @@ export class InMemoryVault {
 		file.stat = { ...file.stat, mtime: file.stat.mtime + 1, size: new TextEncoder().encode(content).byteLength };
 	}
 
+	rename(oldPath: string, newPath: string): TFile {
+		const file = this.files.get(oldPath);
+		if (!(file instanceof TFile)) throw new Error(`missing:${oldPath}`);
+		const content = this.contents.get(oldPath) ?? "";
+		this.remove(oldPath);
+		this.ensureParents(newPath);
+		const name = newPath.split("/").at(-1) ?? newPath;
+		file.path = newPath;
+		file.name = name;
+		file.basename = name.replace(/\.[^.]+$/u, "");
+		file.extension = name.includes(".") ? name.split(".").at(-1) ?? "" : "";
+		this.files.set(newPath, file);
+		this.contents.set(newPath, content);
+		this.addToParent(newPath, file);
+		return file;
+	}
+
 	private putFile(path: string, content: string): TFile {
 		this.ensureParents(path);
 		const name = path.split("/").at(-1) ?? path;

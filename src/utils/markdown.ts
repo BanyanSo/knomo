@@ -109,6 +109,7 @@ export function parseMemoImages(content: string): MemoImageRef[] {
 			path: normalizeMemoImagePath(image),
 			altText: image.altText,
 			syntax: image.syntax,
+			...(image.invert ? { invert: true } : {}),
 		}));
 }
 

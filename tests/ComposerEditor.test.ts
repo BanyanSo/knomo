@@ -1,5 +1,5 @@
 import { controlWindowClock } from "./helpers/windowClock";
-import { mockMobileSuggestionLayout } from "./helpers/mobilePopupFixture";
+import { mockDesktopSuggestionLayout, mockMobileSuggestionLayout } from "./helpers/mobilePopupFixture";
 import { LocalComposerDraftStore, type LocalComposerDraft } from "../src/ui/LocalComposerDraftStore";
 import test, { before } from "node:test";
 import assert from "node:assert/strict";
@@ -498,6 +498,7 @@ test("Tag Suggest uses the same editor transaction and preserves IME and save sh
 	prototype.removeClass = function(this: HTMLElement, name: string) { this.classList.remove(name); };
 	prototype.toggleClass = function(this: HTMLElement, name: string, enabled: boolean) { this.classList.toggle(name, enabled); };
 	prototype.scrollIntoView = () => undefined;
+	mockDesktopSuggestionLayout(editor.input);
 	let selections = 0;
 	const suggest = new KnomoTagSuggest({} as never, editor.input, () => { selections++; }, {
 		watchSuggestions: () => () => {}, getSnapshot: () => ({ revision: 1, suggestions: ["alpha", "beta"] }), ensureReady: async () => undefined,
@@ -557,6 +558,7 @@ test("Tag Suggest uses the same editor transaction and preserves IME and save sh
 		assert.equal(editor.input.value, "#");
 		for (const gesture of ["tap", "scroll", "cancel", "reset", "mouse"] as const) {
 			editor.reset("#"); editor.view.focus(); suggest.open();
+			await clock.advance(16);
 			const target = win.document.querySelectorAll<HTMLElement>(".suggestion-item")[1];
 			const before = selections;
 			const pointer = (type: string, y = 0) => {
@@ -609,6 +611,7 @@ test("Tag Suggest uses the same editor transaction and preserves IME and save sh
 		}
 		for (const release of ["next-pointer", "terminal-click", "reset", "timeout", "unregister"] as const) {
 			editor.reset("#"); editor.view.focus(); suggest.open();
+			await clock.advance(16);
 			const target = win.document.querySelectorAll<HTMLElement>(".suggestion-item")[1];
 			for (const type of ["pointerdown", "pointerup"]) {
 				const event = new win.MouseEvent(type, { bubbles: true, cancelable: true, clientX: 40, clientY: 80 });
@@ -1921,6 +1924,7 @@ test("Tag Suggest reuses calculations for unchanged candidates and query, includ
 		removeClass(this: HTMLElement, name: string) { this.classList.remove(name); },
 		toggleClass(this: HTMLElement, name: string, enabled: boolean) { this.classList.toggle(name, enabled); },
 	});
+	mockDesktopSuggestionLayout(editor.input);
 	let reads = 0;
 	const tags = new Proxy(["alpha", "beta", "gamma"], { get(target, key, receiver) {
 		if (typeof key === "string" && /^\d+$/.test(key)) reads++;

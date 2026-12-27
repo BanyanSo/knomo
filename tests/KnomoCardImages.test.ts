@@ -670,6 +670,11 @@ class TestElement {
 		return this.classes.has(cls);
 	}
 
+	toggleClass(cls: string, force: boolean): void {
+		if (force) this.classes.add(cls);
+		else this.classes.delete(cls);
+	}
+
 	find(selector: string): TestElement | null {
 		return this.findAll(selector)[0] ?? null;
 	}
@@ -712,3 +717,43 @@ function makeImage(overrides: Partial<MemoPreviewImage> = {}): MemoPreviewImage 
 function assertRendered(rendered: RenderedMemoCardImages | null): asserts rendered is RenderedMemoCardImages {
 	assert.notEqual(rendered, null);
 }
+
+test("同一资源并排普通与反色引用在渲染、重排与跨快照交接中均不串色", () => {
+	const root = new TestElement("div");
+	const normal = makeImage({ raw: "![[a.png]]", path: "a.png", resourcePath: "a.png", url: "app://a.png" });
+	const inverted = makeImage({ raw: "![[a.png#invert]]", path: "a.png", resourcePath: "a.png", url: "app://a.png", invert: true });
+	const first = renderMemoCardImages(root.asHtml(), makeMemo(), [normal, inverted], labels);
+	assertRendered(first);
+	assert.deepEqual(root.findAll(".knomo-card-image-item").map(item => item.hasClass("is-inverted")), [false, true]);
+	assert.deepEqual(root.findAll("img").map(img => img.hasClass("is-inverted")), [false, true]);
+	for (const item of first.loadItems) {
+		item.imageEl.setAttr("src", item.src);
+		Object.assign(item.imageEl, { complete: true, naturalWidth: 100 });
+		item.onLoad?.();
+	}
+	const [normalImg, invertedImg] = root.findAll("img");
+
+	// 重排后节点应按反色标记精确匹配，不把反色节点错配给普通图
+	const swapped = renderMemoCardImages(root.asHtml(), makeMemo(), [inverted, normal], labels, first.imagesEl);
+	assertRendered(swapped);
+	assert.equal(swapped.loadItems.length, 0);
+	assert.deepEqual(root.findAll(".knomo-card-image-item").map(item => item.hasClass("is-inverted")), [true, false]);
+	assert.deepEqual(root.findAll("img"), [invertedImg, normalImg]);
+
+	// 跨快照交接也必须按 invert 区分
+	const card = root.find(".knomo-card-images")!;
+	Object.assign(root, { getBoundingClientRect: () => ({ top: 0, bottom: 500 }) });
+	for (const item of root.findAll(".knomo-card-image-item")) {
+		Object.assign(item, {
+			contains: (node: unknown) => item.find("img") === node,
+			getBoundingClientRect: () => ({ top: 0, bottom: 100 }),
+		});
+	}
+	const handoff = new ReadyCardImageHandoff([card.asHtml()], root.asHtml());
+	const nextContainer = new TestElement("div");
+	const handed = renderMemoCardImages(nextContainer.asHtml(), makeMemo(), [normal, inverted], labels, null, handoff);
+	assertRendered(handed);
+	assert.equal(handed.loadItems.length, 0);
+	assert.deepEqual(nextContainer.findAll(".knomo-card-image-item").map(item => item.hasClass("is-inverted")), [false, true]);
+	assert.deepEqual(nextContainer.findAll("img"), [normalImg, invertedImg]);
+});

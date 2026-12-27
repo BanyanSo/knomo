@@ -77,6 +77,20 @@ test("sidebar layer interactions keep underlying popup chrome open", async () =>
 			cls: "knomo-drawer-backdrop",
 		})));
 		assert.deepEqual(drawerBackdrop.calls, []);
+
+		const desktopSettings = createHarness();
+		await desktopSettings.controller.handleRootClick(createMouseEvent(new TestElement("button", {
+			attr: { "data-action": "open-settings" },
+		})));
+		assert.deepEqual(desktopSettings.calls, ["open-settings"]);
+
+		const drawerSettings = createHarness({ drawerOpen: true, outsideHandled: true });
+		const drawerSidebarEl = new TestElement("aside", { cls: "knomo-sidebar" });
+		const drawerSettingsBtn = drawerSidebarEl.createChild("button", {
+			attr: { "data-action": "open-settings" },
+		});
+		await drawerSettings.controller.handleRootClick(createMouseEvent(drawerSettingsBtn));
+		assert.deepEqual(drawerSettings.calls, ["close-drawer", "sync-chrome", "sync-card-menu", "open-settings"]);
 	} finally {
 		cleanup();
 	}
@@ -279,6 +293,9 @@ test("handleAction dispatches every simple action to the expected view callbacks
 		},
 		refresh: {
 			expected: ["refresh"],
+		},
+		"open-settings": {
+			expected: ["open-settings"],
 		},
 		"record-stats-back": {
 			expected: ["record-back"],
@@ -583,6 +600,7 @@ function createHarness(overrides: Partial<HarnessState> = {}): {
 				calls.push("cancel-composer-mode");
 			},
 			closeOpenChromeFromEscape: () => calls.push("close-open-chrome"),
+			openCatalogSettings: () => calls.push("open-settings"),
 		}),
 	};
 }

@@ -17,6 +17,7 @@ import {
 	calculateMobileKeyboardMetrics,
 	type MobileComposerDockTop,
 } from "./mobileComposerMetrics";
+import { getMobileNativeEnvironment, getMobileNativeTopGuard } from "./MobileNativeEnvironment";
 
 const MOBILE_COMPOSER_TOP_GUARD = 52;
 const MOBILE_COMPOSER_TOOLBAR_KEYBOARD_GAP = 4;
@@ -281,7 +282,8 @@ export class MobileComposerController {
 		if (this.mobileComposerLayerEl) this.mobileComposerLayerEl.inert = false;
 		this.mobileComposerLayerEl?.toggleClass("is-reduced-motion", prefersReducedPopupMotion(win));
 		if (reopening) this.motion?.resume();
-		else this.motion?.start(button);
+		// 平板新建按钮可位于限宽面板外，使用底部入场，避免按窗口原点裁切。
+		else this.motion?.start(this.options.getRootEl()?.hasClass("is-tablet-pane") ? undefined : button);
 		this.height?.observe();
 		this.mobileComposerLayerEl?.toggleClass("is-open", false);
 		this.mobileComposerLayerEl?.toggleClass("is-closing", false);
@@ -669,10 +671,40 @@ export class MobileComposerController {
 		this.mobileKeyboardViewportFallbackTimerId = null;
 	}
 
+	private syncTabletComposer(): DOMRect | undefined {
+		const layer = this.mobileComposerLayerEl;
+		if (!layer) return;
+		const root = this.options.getRootEl();
+		const pane = root?.hasClass("is-tablet-pane") ? root.getBoundingClientRect() : null;
+		if (!pane || pane.width <= 0 || pane.height <= 0) {
+			if (layer.hasClass("is-tablet-composer")) {
+				layer.toggleClass("is-tablet-composer", false);
+				this.options.onGeometryChange?.();
+			}
+			return;
+		}
+		// 遮罩仍覆盖整个窗口，只有输入面板跟随所属窗格。换边时宽度可能不变。
+		const left = Math.max(0, pane.left);
+		const right = Math.max(0, this.options.getWindow().innerWidth - pane.right);
+		const props = {
+			"--knomo-pane-left": left + "px",
+			"--knomo-pane-right": right + "px",
+			"--knomo-pane-top": pane.top + "px",
+			"--knomo-pane-bottom": pane.bottom + "px",
+		};
+		if (!layer.hasClass("is-tablet-composer") || Object.entries(props).some(([name, value]) => layer.style.getPropertyValue(name) !== value)) {
+			layer.toggleClass("is-tablet-composer", true);
+			layer.setCssProps(props);
+			this.options.onGeometryChange?.();
+		}
+		return pane;
+	}
+
 	updateMeasurements(): number {
 		const win = this.options.getWindow();
 		const viewport = this.mobileVisualViewport ?? win.visualViewport;
-		const containerTop = Math.max(0, this.options.getContainerEl().getBoundingClientRect().top);
+		const pane = this.syncTabletComposer();
+		const containerTop = Math.max(0, pane?.top ?? this.options.getContainerEl().getBoundingClientRect().top);
 		const baselineHeight = this.mobileComposerViewportBaselineHeight ?? win.innerHeight;
 		const toolbarHeight = this.options.getComposerBarEl()?.offsetHeight ?? 52;
 		const referencePreviewEl = this.options.getReferencePreviewEl();
@@ -688,10 +720,11 @@ export class MobileComposerController {
 			viewportOffsetTop: viewport === undefined || viewport === null ? null : viewport.offsetTop,
 			viewportHeight: viewport === undefined || viewport === null ? null : viewport.height,
 			containerTop,
-			composerDockTop: this.mobileComposerDockTop ?? this.getComposerDockTop(win, baselineHeight, viewport).dockTop,
+			composerDockTop: Math.min(pane?.bottom ?? Infinity,
+				this.mobileComposerDockTop ?? this.getComposerDockTop(win, baselineHeight, viewport).dockTop),
 			toolbarHeight,
 			referenceHeight,
-			topGuard: MOBILE_COMPOSER_TOP_GUARD,
+			topGuard: getMobileNativeTopGuard(this.options.getDocument(), MOBILE_COMPOSER_TOP_GUARD),
 		});
 		const contentMaxHeightValue = `${measurements.contentMaxHeight}px`;
 		this.mobileComposerInputMaxHeight = this.height?.measure(measurements.contentMaxHeight) ?? measurements.inputMaxHeight;
@@ -732,6 +765,9 @@ export class MobileComposerController {
 		}
 		// body 浮层不能继承原页面的设备偏好，沿现有挂载流程同步样式状态。
 		this.mobileComposerLayerEl.toggleClass("knomo-reduce-glass", this.options.getRootEl()?.hasClass("knomo-reduce-glass") === true);
+		const nativeEnv = getMobileNativeEnvironment(this.options.getDocument());
+		this.mobileComposerLayerEl.toggleClass("is-native-mobile", nativeEnv.nativeChrome);
+		this.mobileComposerLayerEl.toggleClass("is-native-bar", nativeEnv.nativeBar);
 		if (this.mobileComposerContentEl === null) {
 			return;
 		}
@@ -1075,8 +1111,16 @@ export class MobileComposerController {
 
 	private setKeyboardMetrics(keyboardHeight: number): void {
 		const keyboardHeightValue = `${Math.round(keyboardHeight)}px`;
+		const wasOpen = this.mobileComposerLayerEl?.hasClass("is-keyboard-open") === true;
+		const isOpen = keyboardHeight > 0;
 		this.mobileComposerLayerEl?.setCssProps({ "--knomo-keyboard-height": keyboardHeightValue });
-		this.mobileComposerLayerEl?.toggleClass("is-keyboard-open", keyboardHeight > 0);
+		this.mobileComposerLayerEl?.toggleClass("is-keyboard-open", isOpen);
+		if (wasOpen !== isOpen && this.mobileComposerPhase === "open") {
+			this.updateMeasurements();
+			this.options.resizeInput();
+			this.scheduleToolbarAnchorRefresh();
+			this.options.onGeometryChange?.();
+		}
 	}
 
 	private syncComposerDockOffset(composerDock: MobileComposerDockTop, baselineHeight: number): void {

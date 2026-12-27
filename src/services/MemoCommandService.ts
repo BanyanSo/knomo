@@ -1,9 +1,9 @@
 import type { TrashMemoItem } from "../types/trash";
 import type { IndependentTrashService } from "./IndependentTrashService";
 import { t } from "../i18n";
-import { TFile } from "obsidian";
-import type { App } from "obsidian";
+import type { App, TFile } from "obsidian";
 import { KnomoMutationBarrier } from "./KnomoMutationBarrier";
+import { isExternalFile, isVaultFile } from "../utils/vault";
 
 import type { CatalogRefreshResult, ObservationHandle } from "../types/catalog";
 import type {
@@ -80,12 +80,13 @@ export class MemoCommandService {
 			relations: {
 				resolvePath: (path, sourcePath) => {
 					const source = app.vault.getAbstractFileByPath(sourcePath);
-					return { path: app.metadataCache.getFirstLinkpathDest(path, sourcePath)?.path ?? null,
-						pending: !(source instanceof TFile) || app.metadataCache.getFileCache(source) === null };
+					const resolved = app.metadataCache.getFirstLinkpathDest(path, sourcePath);
+					return { path: resolved !== null && !isExternalFile(resolved) ? resolved.path : null,
+						pending: !isVaultFile(source) || app.metadataCache.getFileCache(source) === null };
 				},
 				isFileCurrent: file => {
 					const current = app.vault.getAbstractFileByPath(file.sourcePath);
-					return (options.isActiveDailyPath?.(file.sourcePath) ?? true) && current instanceof TFile && current.stat.mtime === file.mtime && current.stat.size === file.size;
+					return (options.isActiveDailyPath?.(file.sourcePath) ?? true) && isVaultFile(current) && current.stat.mtime === file.mtime && current.stat.size === file.size;
 				},
 			},
 			reviews: new LocalMemoReviewStore(app),
@@ -307,7 +308,7 @@ export class MemoCommandService {
 
 	private getFile(path: string): TFile {
 		const file = this.app.vault.getAbstractFileByPath(path);
-		if (!(file instanceof TFile)) throw new Error(`Daily file is unavailable: ${path}`);
+		if (!isVaultFile(file)) throw new Error(`Daily file is unavailable: ${path}`);
 		return file;
 	}
 }

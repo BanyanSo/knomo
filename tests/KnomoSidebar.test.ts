@@ -36,6 +36,8 @@ test("renders sidebar navigation, trash, stats, tags, and resizer structure", as
 		},
 	});
 
+	assert.equal(sidebar.find(".knomo-brand-title")?.getText(), "Knomo");
+	assert.ok((sidebar.find(".knomo-brand-subtitle")?.getText().length ?? 0) > 0);
 	assert.equal(elements.statsEl.getAttr("aria-labelledby"), "stats-label");
 	renderSidebarStat(elements.statsEl, "12", "Notes");
 	assert.equal(elements.statsEl.find(".knomo-stat-value")?.getText(), "12");
@@ -52,7 +54,19 @@ test("renders sidebar navigation, trash, stats, tags, and resizer structure", as
 		"trash",
 	]);
 	assert.equal(sidebar.find(".knomo-time-buoy-count"), null);
+	const trashSection = sidebar.find(".knomo-trash-section");
+	assert.notEqual(trashSection, null);
 	assert.equal(sidebar.find("[data-nav='trash']")?.hasClass("knomo-trash-nav-button"), true);
+	const settingsButton = trashSection?.find("[data-action='open-settings']") ?? null;
+	assert.notEqual(settingsButton, null);
+	assert.equal(settingsButton?.hasClass("knomo-nav-button"), true);
+	assert.equal(settingsButton?.hasClass("knomo-settings-nav-button"), true);
+	assert.equal(settingsButton?.find(".knomo-button-icon")?.getAttr("data-icon"), "settings");
+	assert.ok((settingsButton?.find(".knomo-button-label")?.getText().length ?? 0) > 0);
+	assert.deepEqual(
+		trashSection?.findAll(".knomo-nav-button").map((item) => item.getAttr("data-nav") ?? item.getAttr("data-action")),
+		["trash", "open-settings"],
+	);
 	assert.equal(elements.resizerEl.getAttr("role"), "separator");
 	assert.equal(elements.resizerEl.getAttr("aria-valuemin"), String(SIDEBAR_MIN_WIDTH));
 	assert.equal(elements.resizerEl.getAttr("aria-valuemax"), String(SIDEBAR_MAX_WIDTH));
@@ -91,6 +105,8 @@ test("renders sidebar navigation, trash, stats, tags, and resizer structure", as
 	assert.equal(sidebar.find("[data-nav='review']")?.hasClass("is-active"), true);
 	assert.equal(sidebar.find("[data-nav='review']")?.getAttr("aria-pressed"), "true");
 	assert.equal(sidebar.find("[data-nav='all']")?.getAttr("aria-pressed"), "false");
+	assert.equal(settingsButton?.hasClass("is-active"), false);
+	assert.equal(settingsButton?.getAttr("aria-pressed"), null);
 });
 
 test("renders sidebar tag empty state", async () => {

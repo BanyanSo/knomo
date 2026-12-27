@@ -41,6 +41,10 @@ export const KNOMO_ERROR_DEFINITIONS = {
 		messageKey: "settings.monthlyFolder.protectedPath",
 		fallbackMessage: "Monthly folder overlaps plugin configuration.",
 	},
+	monthly_folder_save_failed_exclude_added: {
+		messageKey: "settings.monthlyFolder.saveFailedExcludeAdded",
+		fallbackMessage: "Couldn't confirm whether the folder was updated, while the exclude rule ({{rule}}) was added to Obsidian. Check Knomo settings and Obsidian's Files and links exclusions.",
+	},
 } as const satisfies Record<string, KnomoErrorDefinition>;
 
 export type KnomoErrorCode = keyof typeof KNOMO_ERROR_DEFINITIONS;

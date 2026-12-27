@@ -227,13 +227,21 @@ export function syncMemoCardTimeBuoy(card: HTMLElement, timeBuoy: MemoCardTimeBu
 
 export function syncMemoCardFavorite(card: HTMLElement, state?: FavoriteCardState): void {
 	if (card.hasAttribute("inert") || card.hasAttribute("data-knomo-readonly-transition")) return;
-	const badge = card.querySelector(":scope > .knomo-card-status-icons > .knomo-card-favorite");
-	if (state?.favoriteId && !badge) {
-		const icons = getMemoCardStatusIcons(card);
-		const star = icons.createSpan({ cls: "knomo-card-favorite", attr: { role: "img", "aria-label": t("favorite.starred") } });
-		setIcon(star, "star");
-		icons.prepend(star);
-	} else if (!state?.favoriteId && !state?.checking) {
+	const checking = !state?.favoriteId && state?.checking === true;
+	if (checking) card.setAttr("data-knomo-favorite-checking", "");
+	else if (card.hasAttribute("data-knomo-favorite-checking")) card.removeAttribute("data-knomo-favorite-checking");
+	const badge = card.querySelector<HTMLElement>(":scope > .knomo-card-status-icons > .knomo-card-favorite");
+	if (state?.favoriteId) {
+		if (badge) {
+			if (badge.hasAttribute("data-knomo-render-placeholder")) badge.removeAttribute("data-knomo-render-placeholder");
+			if (badge.hasAttribute("inert")) badge.removeAttribute("inert");
+		} else {
+			const icons = getMemoCardStatusIcons(card);
+			const star = icons.createSpan({ cls: "knomo-card-favorite", attr: { role: "img", "aria-label": t("favorite.starred") } });
+			setIcon(star, "star");
+			icons.prepend(star);
+		}
+	} else if (!checking) {
 		badge?.remove();
 		removeEmptyStatusIcons(card);
 	}

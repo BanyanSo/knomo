@@ -15,6 +15,7 @@ import type {
 } from "../types/catalog";
 import { formatDatePart } from "../utils/date";
 import { getDailyPathRules, normalizeDailyFolder, parseDailyNoteDateFromPath } from "../utils/dailyNotes";
+import { isExternalFile, isVaultFile } from "../utils/vault";
 import { hasMonthlyArchiveMarkerInBytes, hasKnomoMonthlyArchiveMarker } from "./MonthlyProjection";
 import { hashText } from "../utils/hash";
 import { buildDailyInventoryScopeKey } from "./DailyInventoryIndex";
@@ -194,7 +195,7 @@ export class CatalogIndexCoordinator {
 			return;
 		}
 		owner.registerEvent(this.app.vault.on("modify", (file) => {
-			if (file instanceof TFile && this.deferSourceModify?.(file, confirmed =>
+			if (isVaultFile(file) && this.deferSourceModify?.(file, confirmed =>
 				this.handleFileChanged(file, confirmed ? "confirmed-modify" : "modify"))) return;
 			this.handleFileChanged(file);
 		}));
@@ -419,7 +420,7 @@ export class CatalogIndexCoordinator {
 	// 定向读取只核对文件对象。调用方按磁盘字节复核版本，索引重扫或迟到的文件时间通知不撤销读取。
 	async readPresentationSource(path: string, logicalDate: string): Promise<BeaconSource> {
 		const file = this.app.vault.getAbstractFileByPath(path);
-		if (!(file instanceof TFile) || this.isStopped()) throw new Error("Daily source is unavailable.");
+		if (!isVaultFile(file) || this.isStopped()) throw new Error("Daily source is unavailable.");
 		const scope = this.scopeController.signal;
 		const config = await this.getDailyConfig();
 		const date = parseDailyNoteDateFromPath(path, config);
@@ -601,7 +602,7 @@ export class CatalogIndexCoordinator {
 			if (this.app.workspace.layoutReady) this.handleDirectoryChange(null, file);
 			return;
 		}
-		if (!(file instanceof TFile) || !hasMarkdownExtension(file)) {
+		if (!isVaultFile(file) || !hasMarkdownExtension(file)) {
 			return;
 		}
 		if (event !== "confirmed-modify") this.onSourceEvent?.(file.path, "change");
@@ -621,7 +622,7 @@ export class CatalogIndexCoordinator {
 	}
 
 	private handleFileRenamed(file: unknown, oldPath: string): void {
-		if (this.isStopped() || !(file instanceof TFile || file instanceof TFolder)) return;
+		if (this.isStopped() || !(isVaultFile(file) || file instanceof TFolder)) return;
 		this.onSourceEvent?.(oldPath, "rename", file.path, target => findMovedDailyFile(file, target));
 		if (file instanceof TFolder) {
 			this.handleDirectoryChange(oldPath, file);
@@ -657,7 +658,7 @@ export class CatalogIndexCoordinator {
 	}
 
 	private handleFileDeleted(file: unknown): void {
-		if (this.isStopped() || !(file instanceof TFile || file instanceof TFolder)) return;
+		if (this.isStopped() || !(isVaultFile(file) || file instanceof TFolder)) return;
 		this.onSourceEvent?.(file.path, "delete");
 		if (file instanceof TFolder) {
 			this.handleDirectoryChange(file.path, null);
@@ -755,7 +756,7 @@ export class CatalogIndexCoordinator {
 			while (pending.length > 0) {
 				const child = pending.pop();
 				if (child instanceof TFolder) pending.push(...child.children);
-				else if (child instanceof TFile && hasMarkdownExtension(child)) {
+				else if (isVaultFile(child) && hasMarkdownExtension(child)) {
 					const entry = this.toInventoryEntry(child);
 					if (entry === null) continue;
 					if (!isInFolder(entry.sourcePath, folder.path) || this.app.vault.getAbstractFileByPath(entry.sourcePath) !== child) return false;
@@ -1187,7 +1188,7 @@ export class CatalogIndexCoordinator {
 		const inventory = this.inventoryByPath.get(sourcePath);
 		if (inventory?.unconfirmed) return;
 		const abstractFile = this.app.vault.getAbstractFileByPath(sourcePath);
-		if (inventory === undefined || !(abstractFile instanceof TFile) || !hasMarkdownExtension(abstractFile)
+		if (inventory === undefined || !isVaultFile(abstractFile) || !hasMarkdownExtension(abstractFile)
 			|| normalizePath(abstractFile.path) !== sourcePath) {
 			// 缺少删除事件时，让重新取样判定旧分区归属。
 			this.feedInventoryVerified = false;
@@ -1700,7 +1701,7 @@ export class CatalogIndexCoordinator {
 		while (folders.length > 0) {
 			for (const child of folders.pop()!.children) {
 				if (child instanceof TFolder && includeSubfolders) folders.push(child);
-				else if (child instanceof TFile && hasMarkdownExtension(child)) {
+				else if (isVaultFile(child) && hasMarkdownExtension(child)) {
 					const path = normalizePath(child.path);
 					const listed = enumerated.delete(path);
 					if (listed ? this.app.vault.getAbstractFileByPath(path) !== child : parseDailyNoteDateFromPath(path, config) !== null) {
@@ -1756,7 +1757,7 @@ export class CatalogIndexCoordinator {
 
 	private getCurrentInventoryEntry(sourcePath: string): CatalogInventoryEntry | null {
 		const abstractFile = this.app.vault.getAbstractFileByPath(sourcePath);
-		return abstractFile instanceof TFile && hasMarkdownExtension(abstractFile) && normalizePath(abstractFile.path) === sourcePath
+		return isVaultFile(abstractFile) && hasMarkdownExtension(abstractFile) && normalizePath(abstractFile.path) === sourcePath
 			? this.toInventoryEntry(abstractFile)
 			: null;
 	}
@@ -2020,7 +2021,7 @@ async function collectDailyInventory(
 	const entries: CatalogInventoryEntry[] = [];
 	const yieldController = new CooperativeYieldController(runtime);
 	for (const file of app.vault.getMarkdownFiles()) {
-		if (!hasMarkdownExtension(file)) continue;
+		if (isExternalFile(file) || !hasMarkdownExtension(file)) continue;
 		const sourcePath = normalizePath(file.path);
 		const date = parseDailyNoteDateFromPath(sourcePath, config);
 		if (date !== null) {
@@ -2057,7 +2058,8 @@ function isCurrentFileRecord(
 }
 
 function findMovedDailyFile(moved: TFile | TFolder, target: string): TFile | null {
-	if (moved instanceof TFile) return moved.path === target ? moved : null;
+	if (isVaultFile(moved)) return moved.path === target ? moved : null;
+	if (!(moved instanceof TFolder)) return null;
 	const prefix = moved.path + "/";
 	if (!target.startsWith(prefix)) return null;
 	// 父目录通知可以先于子路径登记。沿事件中的目录对象找同一个文件。
@@ -2066,7 +2068,7 @@ function findMovedDailyFile(moved: TFile | TFolder, target: string): TFile | nul
 		if (!(child instanceof TFolder)) return null;
 		child = child.children.find(entry => entry.name === segment || entry.path.slice(entry.path.lastIndexOf("/") + 1) === segment);
 	}
-	return child instanceof TFile ? child : null;
+	return isVaultFile(child) ? child : null;
 }
 
 function isInFolder(path: string, folder: string): boolean {

@@ -18,6 +18,7 @@ test("classifies known view actions", () => {
 	assert.deepEqual(getKnomoActionDispatch("load-more-mobile-search"), { type: "load-more-mobile-search" });
 	assert.deepEqual(getKnomoActionDispatch("clear-reference"), { type: "clear-reference" });
 	assert.deepEqual(getKnomoActionDispatch("save-input"), { type: "save-input" });
+	assert.deepEqual(getKnomoActionDispatch("open-settings"), { type: "open-settings" });
 	assert.deepEqual(getKnomoActionDispatch("record-stats-back"), { type: "record-stats-back" });
 	assert.deepEqual(getKnomoActionDispatch("record-stats-next"), { type: "record-stats-next" });
 	assert.deepEqual(getKnomoActionDispatch("retry-all-memos"), { type: "retry-all-memos" });
@@ -105,6 +106,7 @@ test("keeps legacy render-after-action behavior explicit", () => {
 		"close-mobile-search",
 		"record-stats-back",
 		"refresh",
+		"open-settings",
 		"retry-all-memos",
 		"open-composer",
 		"insert-tag",

@@ -18,6 +18,7 @@ export type KnomoSimpleAction =
 	| "toggle-sidebar"
 	| "collapse-sidebar"
 	| "refresh"
+	| "open-settings"
 	| "record-stats-back"
 	| "record-stats-previous"
 	| "record-stats-next"
@@ -89,6 +90,7 @@ export function getKnomoActionDispatch(action: string | null): KnomoActionDispat
 		action === "toggle-sidebar" ||
 		action === "collapse-sidebar" ||
 		action === "refresh" ||
+		action === "open-settings" ||
 		action === "record-stats-back" ||
 		action === "record-stats-previous" ||
 		action === "record-stats-next" ||

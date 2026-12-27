@@ -205,6 +205,7 @@ export class KnomoImagePreviewModal extends Modal {
 			const img = cached?.imageEl ?? stage.createEl("img");
 			stage.appendChild(img);
 			img.addClass("knomo-image-preview-img");
+			img.toggleClass("is-inverted", image.invert === true);
 			img.alt = image.alt ?? "";
 			img.decoding = "async";
 			img.draggable = false;

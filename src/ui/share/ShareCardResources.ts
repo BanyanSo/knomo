@@ -1,10 +1,10 @@
-import { TFile } from "obsidian";
 import type { App } from "obsidian";
 import type { CatalogReadService } from "../../services/CatalogReadService";
 import type { MemoViewItem } from "../../types/memoView";
 import { toCatalogMemoView } from "../../types/memoView";
 import { sha256Bytes } from "../../utils/sha256";
-import { decodePercentEncodedImagePath } from "../../utils/markdownImages";
+import { decodePercentEncodedImagePath, stripLocalImageFragment } from "../../utils/markdownImages";
+import { isVaultFile } from "../../utils/externalFile";
 import { ShareCardError, createShareCardSnapshot } from "./ShareCardContent";
 import type { ShareCardSnapshot } from "./ShareCardContent";
 
@@ -15,7 +15,7 @@ export async function readShareCardSnapshot(app: App, reads: CatalogReadService,
 	});
 	if (!current) throw new ShareCardError("stale");
 	const file = app.vault.getAbstractFileByPath(current.sourcePath);
-	if (!(file instanceof TFile)) throw new ShareCardError("stale");
+	if (!isVaultFile(file)) throw new ShareCardError("stale");
 	// 只校验选中 revision，不解析其他 Memo、不补造新句柄。
 	const bytes = await app.vault.readBinary(file).catch(() => { throw new ShareCardError("stale"); });
 	const revision = await sha256Bytes(new Uint8Array(bytes));
@@ -52,8 +52,8 @@ export async function loadShareCardImage(app: App, path: string, sourcePath: str
 		finally { window.clearTimeout(timer); signal.removeEventListener("abort", cancel); }
 	}
 	if (/^[\w+.-]+:/u.test(path) || path.startsWith("//")) throw new ShareCardError("unsupported");
-	const file = app.metadataCache.getFirstLinkpathDest(decodePercentEncodedImagePath(path), sourcePath);
-	if (!(file instanceof TFile)) throw new ShareCardError("image");
+	const file = resolveShareCardLocalImageFile(app, path, sourcePath);
+	if (file === null) throw new ShareCardError("image");
 	const type = imageTypes[file.extension.toLowerCase()]; if (!type) throw new ShareCardError("unsupported", "embed");
 	if (file.stat.size > MAX_IMAGE_BYTES) throw new ShareCardError("limit");
 	const bytes = await app.vault.readBinary(file).catch(() => { throw new ShareCardError("image"); }); signal.throwIfAborted();
@@ -66,4 +66,23 @@ export async function saveShareCardToVault(app: App, file: File): Promise<void> 
 	while (app.vault.getAbstractFileByPath(path)) path = `${stem}-${suffix++}.png`;
 	// createBinary 拒绝同名竞争，不覆盖现有文件。
 	await app.vault.createBinary(path, await file.arrayBuffer());
+}
+
+function resolveShareCardLocalImageFile(app: App, path: string, sourcePath: string) {
+	const decodedPath = decodePercentEncodedImagePath(path);
+	const candidates: string[] = [decodedPath];
+	const lastHash = decodedPath.lastIndexOf("#");
+	if (lastHash > 0) {
+		const withoutLastFragment = decodedPath.slice(0, lastHash);
+		if (!candidates.includes(withoutLastFragment)) candidates.push(withoutLastFragment);
+		const withoutAllFragments = decodePercentEncodedImagePath(stripLocalImageFragment(path));
+		if (withoutAllFragments.length > 0 && !candidates.includes(withoutAllFragments)) {
+			candidates.push(withoutAllFragments);
+		}
+	}
+	for (const candidate of candidates) {
+		const resolved = app.metadataCache.getFirstLinkpathDest(candidate, sourcePath);
+		if (isVaultFile(resolved)) return resolved;
+	}
+	return null;
 }

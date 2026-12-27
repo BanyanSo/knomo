@@ -29,6 +29,9 @@ export function retainReadonlyCardImages(source: HTMLElement, snapshot: HTMLElem
 		if (!image || !target || !clone || !item.contains(image) || !readyPreviews.has(image) || !image.complete || image.naturalWidth <= 0) continue;
 		clone.replaceWith(image);
 		previewNodes.set(target, image);
+		const inverted = item.classList.contains("is-inverted");
+		target.classList.toggle("is-inverted", inverted);
+		image.classList.toggle("is-inverted", inverted);
 		const resource = item.getAttribute("data-knomo-image-resource");
 		if (resource !== null) target.setAttribute("data-knomo-image-resource", resource);
 	}
@@ -38,6 +41,7 @@ function previewResourceKey(image: MemoPreviewImage): string {
 	return encodeImageKeyParts([
 		image.isRemote ? "remote" : "local", image.isRemote ? "" : image.resourcePath ?? image.path, image.url ?? "",
 		image.isRemote ? "" : String(image.mtime ?? ""), image.unresolved ? "unresolved" : "resolved",
+		image.invert ? "invert" : "normal",
 	]);
 }
 
@@ -246,6 +250,7 @@ function renderMemoCardImage(
 	});
 	item.setAttr("data-preview-resource", previewResourceKey(image));
 	item.setAttr("data-hidden-count", String(hiddenCount));
+	item.toggleClass("is-inverted", image.invert === true);
 	const button = item.createEl("button", {
 		cls: "knomo-card-image-button",
 		attr: {
@@ -264,6 +269,7 @@ function renderMemoCardImage(
 	const readyImage = handoff?.take(image);
 	if (readyImage) {
 		readyImage.setAttr("alt", image.alt ?? "");
+		readyImage.toggleClass("is-inverted", image.invert === true);
 		button.appendChild(readyImage);
 		previewNodes.set(item, readyImage);
 		if (hiddenCount > 0) renderMemoCardImageMore(button, hiddenCount);
@@ -276,6 +282,7 @@ function renderMemoCardImage(
 			decoding: "async",
 		},
 	});
+	imageEl.toggleClass("is-inverted", image.invert === true);
 	previewNodes.set(item, imageEl);
 	if (image.isRemote) {
 		imageEl.setAttr("fetchpriority", "low");
@@ -330,9 +337,11 @@ function updateMemoCardImage(
 ): void {
 	const button = item.find(".knomo-card-image-button");
 	const imageEl = previewNodes.get(item);
+	item.toggleClass("is-inverted", image.invert === true);
 	button.setAttr("data-memo-id", memo.id);
 	button.setAttr("data-image-index", String(index));
 	imageEl?.setAttr("alt", image.alt ?? "");
+	imageEl?.toggleClass("is-inverted", image.invert === true);
 	if (item.getAttr("data-hidden-count") !== String(hiddenCount)) {
 		item.setAttr("data-hidden-count", String(hiddenCount));
 		syncMemoCardImageMore(button, hiddenCount);

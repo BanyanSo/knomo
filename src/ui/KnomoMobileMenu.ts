@@ -1,4 +1,5 @@
-import { Menu } from "obsidian";
+import { Menu, Platform } from "obsidian";
+import { isNativeMobileChrome } from "./MobileNativeEnvironment";
 import { registerMobileMenuTap } from "./MobileMenuTap";
 
 export type MobileMenuKind = "card" | "scope" | "favorite-sort";
@@ -6,7 +7,7 @@ export type MobileMenuKind = "card" | "scope" | "favorite-sort";
 interface MobileMenuOptions {
 	kind: MobileMenuKind;
 	trigger: HTMLElement;
-	build: (menu: Menu, select: (action: () => void, focus?: "view" | "action") => void, createTitle: (text: string, opensInput?: boolean) => DocumentFragment) => void;
+	build: (menu: Menu, select: (action: () => void, focus?: "view" | "action") => void, createTitle: (text: string, opensInput?: boolean) => string | DocumentFragment) => void;
 	onClose: () => void;
 	onReturnToView?: (isCurrent: () => boolean) => void;
 }
@@ -36,6 +37,8 @@ export class KnomoMobileMenu {
 		const revision = ++this.revision;
 		const menu = this.createMenu();
 		const doc = options.trigger.ownerDocument;
+		// 原生手机界面使用宿主原生菜单，不依赖 .menu、.suggestion-bg 或自定义标题节点。
+		const nativeMenu = isNativeMobileChrome(doc, Platform.isMobile || undefined);
 		const titleElements: HTMLElement[] = [];
 		let releaseInteraction: (() => void) | null = null;
 		let closed = false;
@@ -88,6 +91,7 @@ export class KnomoMobileMenu {
 					returnToView();
 				}
 			}, (text, opensInput = false) => {
+				if (nativeMenu) return text;
 				// 使用公开的 DocumentFragment 标题定位本菜单，不依赖 Menu 的私有 DOM 属性。
 				const title = doc.adoptNode(createSpan());
 				title.textContent = text;
@@ -103,10 +107,10 @@ export class KnomoMobileMenu {
 			});
 			observer.observe(doc.body, { childList: true, subtree: true });
 			const rect = options.trigger.getBoundingClientRect();
-			const existingBackdrops = new Set(Array.from(doc.querySelectorAll(".suggestion-bg")));
+			const existingBackdrops = nativeMenu ? null : new Set(Array.from(doc.querySelectorAll(".suggestion-bg")));
 			menu.showAtPosition({ x: rect.left, y: rect.bottom, width: rect.width }, doc);
-			const menuEl = titleElements.map(title => title.closest<HTMLElement>(".menu")).find(element => element !== null);
-			if (menuEl) {
+			const menuEl = nativeMenu ? null : titleElements.map(title => title.closest<HTMLElement>(".menu")).find(element => element !== null) ?? null;
+			if (menuEl && existingBackdrops) {
 				session.element = menuEl;
 				menuEl.classList.add("knomo-mobile-menu", "knomo-mobile-menu-" + options.kind);
 				// 手机 sheet 的蒙版在菜单之前；只认本次新出现的相邻蒙版，避免接管其他弹层。

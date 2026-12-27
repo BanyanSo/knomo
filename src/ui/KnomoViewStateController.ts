@@ -41,6 +41,12 @@ interface ResetToAllNotesResult extends KnomoViewStateTransitionEffects {
 	reloadCatalogQuery: boolean;
 }
 
+interface ClearScopedFiltersResult extends KnomoViewStateTransitionEffects {
+	type: "already-clear" | "changed";
+	mode: "record-stats" | "collection" | "all";
+	reloadCatalogQuery: boolean;
+}
+
 interface RecordStatsReturnState {
 	activeNav: Exclude<SidebarNav, "record-stats">;
 	scopeFilter: ScopeFilter;
@@ -250,6 +256,62 @@ export class KnomoViewStateController {
 			reloadCatalogQuery: !isAlreadyDefault,
 			closeScopeMenu: true,
 			clearCardMenu: true,
+		};
+	}
+
+	clearScopedFilters(): ClearScopedFiltersResult {
+		if (this.recordStatsSearchFilter !== null) {
+			if (!this.search.hasConditions) {
+				return {
+					type: "already-clear",
+					mode: "record-stats",
+					reloadCatalogQuery: false,
+					closeScopeMenu: true,
+					clearCardMenu: true,
+				};
+			}
+			this.search.reset();
+			this.desktopSearchOpen = false;
+			this.compactSearchOpen = false;
+			return {
+				type: "changed",
+				mode: "record-stats",
+				reloadCatalogQuery: true,
+				closeScopeMenu: true,
+				clearCardMenu: true,
+			};
+		}
+		if (this.activeNav === "things" || this.activeNav === "favorites") {
+			const hasAdditional = this.search.hasConditions || this.activeTagKey !== null;
+			if (!hasAdditional) {
+				return {
+					type: "already-clear",
+					mode: "collection",
+					reloadCatalogQuery: false,
+					closeScopeMenu: true,
+					clearCardMenu: true,
+				};
+			}
+			this.search.reset();
+			this.clearActiveTag();
+			this.mobileDrawerOpen = false;
+			this.desktopSearchOpen = false;
+			this.compactSearchOpen = false;
+			return {
+				type: "changed",
+				mode: "collection",
+				reloadCatalogQuery: true,
+				closeScopeMenu: true,
+				clearCardMenu: true,
+			};
+		}
+		const reset = this.resetToAllNotes();
+		return {
+			type: reset.type === "already-default" ? "already-clear" : "changed",
+			mode: "all",
+			reloadCatalogQuery: reset.reloadCatalogQuery,
+			closeScopeMenu: reset.closeScopeMenu,
+			clearCardMenu: reset.clearCardMenu,
 		};
 	}
 

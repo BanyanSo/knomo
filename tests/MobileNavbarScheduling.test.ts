@@ -3,6 +3,27 @@ import test from "node:test";
 import { JSDOM } from "jsdom";
 import { ensureObsidianStub } from "./helpers/obsidianStub";
 
+test("Tablet create button clears floating navigation and phone restores the reserved slot", async () => {
+	const h = await createHarness();
+	try {
+		h.doc.body.className = "is-mobile is-tablet is-floating-nav";
+		const navbar = h.addNavbar();
+		navbar.getBoundingClientRect = () => new h.win.DOMRect(8, h.win.innerHeight - 80, 580, 60);
+		h.controller.start();
+		await h.advance(1000);
+		h.assertRestored();
+		const button = h.doc.querySelector<HTMLButtonElement>(".knomo-mobile-create-fab")!;
+		const bottom = () => parseFloat(button.style.getPropertyValue("--knomo-mobile-create-fab-bottom"));
+		assert.ok(bottom() > 80);
+		h.doc.body.classList.replace("is-tablet", "is-phone");
+		h.controller.sync();
+		assert.equal(bottom(), 20);
+		h.assertRestored();
+		button.click();
+		assert.deepEqual(h.actions, ["composer"]);
+	} finally { h.close(); }
+});
+
 test("移动导航栏持续缺失时稳定同步会结束，空闲一分钟不继续调度", async (context) => {
 	const h = await createHarness();
 	try {

@@ -1,5 +1,8 @@
-import { normalizePath, TFile, TFolder } from "obsidian";
+import { normalizePath, TFolder } from "obsidian";
 import type { App } from "obsidian";
+import { isExternalFile, isVaultFile } from "./externalFile";
+
+export { isExternalFile, isVaultFile };
 
 const folderCreationTails = new WeakMap<object, Promise<void>>();
 const folderVisibilityRetryDelaysMs = [0, 10, 25, 50, 100, 200, 400, 800] as const;
@@ -54,32 +57,6 @@ function delay(milliseconds: number): Promise<void> {
 	return new Promise((resolve) => {
 		window.setTimeout(resolve, milliseconds);
 	});
-}
-
-export async function ensureTextFile(app: App, filePath: string, initialContent = ""): Promise<TFile> {
-	const normalizedPath = normalizePath(filePath);
-	const existing = app.vault.getAbstractFileByPath(normalizedPath);
-	if (existing instanceof TFile) {
-		return existing;
-	}
-	if (existing !== null) {
-		throw new Error(`Path exists and is not a file: ${normalizedPath}`);
-	}
-
-	const parentFolder = getParentFolderPath(normalizedPath);
-	if (parentFolder !== null) {
-		await ensureFolder(app, parentFolder);
-	}
-
-	try {
-		return await app.vault.create(normalizedPath, initialContent);
-	} catch (error) {
-		const nextExisting = app.vault.getAbstractFileByPath(normalizedPath);
-		if (nextExisting instanceof TFile) {
-			return nextExisting;
-		}
-		throw error;
-	}
 }
 
 export function getParentFolderPath(filePath: string): string | null {

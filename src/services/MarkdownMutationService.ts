@@ -17,6 +17,7 @@ import type {
 import { formatDatePart, formatTimePart } from "../utils/date";
 import { isMemoContinuationLine } from "../utils/markdown";
 import { advanceMarkdownFence } from "../utils/markdownLines";
+import { isVaultFile } from "../utils/vault";
 import type { DiaryMemoParseResult } from "./DiaryMemoParser";
 import {
 	DailyMemoWriteGateway,
@@ -344,7 +345,7 @@ export class MarkdownMutationService implements MarkdownMutationContract {
 
 	private getSourceFile(sourcePath: string): TFile {
 		const file = this.app.vault.getAbstractFileByPath(normalizePath(sourcePath));
-		if (!(file instanceof TFile)) throw new DailySourceUnavailableError(sourcePath);
+		if (!isVaultFile(file)) throw new DailySourceUnavailableError(sourcePath);
 		return file;
 	}
 

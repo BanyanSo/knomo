@@ -60,7 +60,7 @@ test("实际 Monthly 文件名设置流程只在全部完成时提示成功，�
 	}
 });
 
-test("legacy and declarative entry points render the same three-tab page", async () => {
+test("legacy and declarative entry points render the same four-tab page", async () => {
 	await ensureObsidianStub();
 	const { KnomoSettingTab } = await import("../src/ui/KnomoSettingTab");
 	for (const declarative of [false, true]) {
@@ -69,6 +69,7 @@ test("legacy and declarative entry points render the same three-tab page", async
 		const tab = Object.create(KnomoSettingTab.prototype) as InstanceType<typeof KnomoSettingTab>;
 		Object.assign(tab, {
 			containerEl: container, selectedTab: "record", settingsVisible: false,
+			renderPresentationSettings: () => {},
 			renderRecordSettings: (el: HTMLElement) => { el.textContent = "record content"; },
 			renderArchiveSettings: (el: HTMLElement) => { el.textContent = "archive content"; },
 			renderAboutSettings: (el: HTMLElement) => { el.textContent = "about content"; },
@@ -78,9 +79,9 @@ test("legacy and declarative entry points render the same three-tab page", async
 			const definition = tab.getSettingDefinitions()[0] as unknown as { render(setting: { settingEl: HTMLElement }): void };
 			definition.render({ settingEl: container });
 		} else tab.display();
-		assert.equal(container.querySelectorAll('[role="tab"]').length, 3);
-		assert.equal(container.querySelectorAll('[role="tabpanel"]').length, 3);
-		assert.ok(container.querySelector(".knomo-settings-navigation [role='tablist']"));
+		assert.equal(container.querySelectorAll('[role="tab"]').length, 4);
+		assert.equal(container.querySelectorAll('[role="tabpanel"]').length, 4);
+		assert.ok(container.querySelector(".knomo-settings-page > [role='tablist']"));
 		assert.equal(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent?.length !== 0, true);
 		assert.equal(container.querySelectorAll('[role="tabpanel"]:not([hidden])').length, 1);
 		assert.equal(container.querySelector(".knomo-settings-attention")?.hasAttribute("hidden"), true);
@@ -169,6 +170,7 @@ test("重建与 Monthly 重试结果在需要处理区域消失及重绘后仍�
 		const dom = setupDom(); const root = dom.window.document.getElementById("settings")!;
 		const tab = Object.create(KnomoSettingTab.prototype) as InstanceType<typeof KnomoSettingTab>;
 		Object.assign(tab, { containerEl: root, settingsSession: 0, selectedTab: "record", getAttentionKinds: () => [],
+			renderPresentationSettings: () => {},
 			renderRecordSettings: () => {}, renderArchiveSettings: () => {}, renderAboutSettings: () => {},
 			memoCommandService: { rebuildLocalCatalog: async () => {} },
 			catalogReadService: { getLibraryIndexStatus: async () => ({ complete: action !== "rebuild-incomplete", invalidated: false }) },
@@ -198,6 +200,7 @@ test("manual tab navigation keeps panels mounted and hides inactive controls", a
 	const tab = Object.create(KnomoSettingTab.prototype) as InstanceType<typeof KnomoSettingTab>;
 	Object.assign(tab, {
 		containerEl: container, selectedTab: "record", settingsVisible: false,
+		renderPresentationSettings: () => {},
 		renderRecordSettings: (el: HTMLElement) => { el.innerHTML = "<input data-knomo-setting-input='dailyHeading' value='draft'>"; },
 		renderArchiveSettings: (el: HTMLElement) => { el.textContent = "archive content"; },
 		renderAboutSettings: (el: HTMLElement) => { el.textContent = "about content"; },
@@ -214,6 +217,7 @@ test("manual tab navigation keeps panels mounted and hides inactive controls", a
 	buttons[1].click();
 	assert.equal(buttons[1].getAttribute("aria-selected"), "true");
 	assert.equal(buttons[1].tabIndex, 0);
+	assert.equal(buttons[1].id, "knomo-settings-tab-presentation");
 	assert.equal(buttons[0].tabIndex, -1);
 	assert.equal(input.closest('[role="tabpanel"]')?.hasAttribute("hidden"), true);
 	buttons[0].click();
@@ -229,6 +233,47 @@ test("manual tab navigation keeps panels mounted and hides inactive controls", a
 	dom.window.close();
 });
 
+test("refresh preserves horizontal tab scroll and reveals a clipped archive tab without scrolling the page", async () => {
+	await ensureObsidianStub();
+	const { KnomoSettingTab } = await import("../src/ui/KnomoSettingTab");
+	const dom = setupDom();
+	const container = dom.window.document.getElementById("settings")!;
+	const tab = Object.create(KnomoSettingTab.prototype);
+	Object.assign(tab, {
+		containerEl: container, selectedTab: "record", getAttentionKinds: () => [],
+		renderRecordSettings: () => {}, renderPresentationSettings: () => {},
+		renderArchiveSettings: () => {}, renderAboutSettings: () => {},
+	});
+	// 模拟窄屏标签栏，归档标签位于内容横坐标 260 到 400。
+	const bar = () => container.querySelector<HTMLElement>('[role="tablist"]')!;
+	const archive = () => container.querySelector<HTMLButtonElement>("#knomo-settings-tab-archive-data")!;
+	dom.window.HTMLElement.prototype.getBoundingClientRect = function () {
+		if (this === bar()) return new dom.window.DOMRect(16, 0, 240, 44);
+		if (this === archive()) return new dom.window.DOMRect(16 + 260 - bar().scrollLeft, 0, 140, 44);
+		return new dom.window.DOMRect();
+	};
+	tab.display();
+	bar().scrollLeft = 120;
+	archive().focus();
+	tab.refreshSettingTab();
+	assert.equal(dom.window.document.activeElement, archive());
+	assert.equal(archive().getAttribute("aria-selected"), "false");
+	assert.equal(bar().scrollLeft, 160);
+	bar().scrollLeft = 120;
+	archive().click();
+	assert.equal(bar().scrollLeft, 160);
+	archive().blur();
+	container.scrollTop = 320;
+	for (const [before, after] of [[190, 190], [120, 160], [280, 260]]) {
+		bar().scrollLeft = before;
+		tab.refreshSettingTab();
+		assert.equal(bar().scrollLeft, after);
+		assert.equal(archive().getAttribute("aria-selected"), "true");
+		assert.equal(container.scrollTop, 320);
+	}
+	dom.window.close();
+});
+
 test("page refresh restores ancestor scroll positions after content collapses", async () => {
 	await ensureObsidianStub();
 	const { KnomoSettingTab } = await import("../src/ui/KnomoSettingTab");
@@ -237,6 +282,7 @@ test("page refresh restores ancestor scroll positions after content collapses", 
 	const tab = Object.create(KnomoSettingTab.prototype) as InstanceType<typeof KnomoSettingTab>;
 	Object.assign(tab, {
 		containerEl: container, selectedTab: "archive-data", settingsVisible: false,
+		renderPresentationSettings: () => {},
 		renderRecordSettings: () => undefined,
 		renderArchiveSettings: (el: HTMLElement) => { el.textContent = "file location controls"; },
 		renderAboutSettings: () => undefined,
@@ -270,6 +316,7 @@ test("attention refresh preserves the active tab and its input", async () => {
 	const tab = Object.create(KnomoSettingTab.prototype) as InstanceType<typeof KnomoSettingTab>;
 	Object.assign(tab, {
 		containerEl: container, selectedTab: "record", settingsVisible: false,
+		renderPresentationSettings: () => {},
 		renderRecordSettings: (el: HTMLElement) => { el.innerHTML = "<input value='draft'>"; },
 		renderArchiveSettings: () => undefined, renderAboutSettings: () => undefined,
 		getAttentionKinds: () => attention ? ["catalog"] : [],
@@ -385,4 +432,179 @@ test("a close batch cannot overwrite a newer setting after reopening during a de
 		assert.equal(input.value, "## YYYY-MM-DD");
 		assert.equal(dom.window.document.activeElement, input);
 	} finally { releaseDaily?.(); dom.window.close(); }
+});
+
+test("settings keep drafts across both entry points and expose the native button preference only on phones", async () => {
+	await ensureObsidianStub();
+	const { Setting, Platform } = await import("obsidian");
+	const originalPhone = Platform.isPhone;
+	const { KnomoSettingTab } = await import("../src/ui/KnomoSettingTab");
+	const { KNOMO_LOGO_ICON } = await import("../src/icons");
+	const { DEFAULT_KNOMO_SETTINGS } = await import("../src/settings/defaults");
+	const { t } = await import("../src/i18n");
+	const dom = setupDom();
+	const proto = dom.window.HTMLElement.prototype as HTMLElement & { createSpan?: unknown };
+	proto.createSpan = function (this: HTMLElement, options?: { cls?: string; text?: string; attr?: Record<string, string> }) {
+		return (this as HTMLElement & { createEl(tag: string, opts?: unknown): HTMLElement }).createEl("span", options);
+	};
+
+	type StubSetting = InstanceType<typeof Setting> & { containerEl: HTMLElement };
+	const rows = new WeakMap<object, HTMLElement>();
+	const row = (setting: StubSetting) => {
+		let el = rows.get(setting);
+		if (!el) {
+			el = setting.containerEl.createDiv({ cls: "setting-item" });
+			el.createDiv({ cls: "setting-item-info" }).innerHTML = "<div class='setting-item-name'></div><div class='setting-item-description'></div>";
+			el.createDiv({ cls: "setting-item-control" });
+			rows.set(setting, el);
+		}
+		return el;
+	};
+	const overrides = {
+		setName(this: StubSetting, text: string) { row(this).querySelector(".setting-item-name")!.textContent = text; return this; },
+		setDesc(this: StubSetting, text: string) { row(this).querySelector(".setting-item-description")!.textContent = text; return this; },
+		setClass(this: StubSetting, name: string) { row(this).classList.add(name); return this; },
+		setHeading(this: StubSetting) { row(this).classList.add("setting-item-heading"); return this; },
+	};
+	const keys = [...Object.keys(overrides), "settingEl", "infoEl", "controlEl", "addButton", "addToggle", "addDropdown", "addText"];
+	const descriptors = keys.map(key => [key, Object.getOwnPropertyDescriptor(Setting.prototype, key)] as const);
+	Object.assign(Setting.prototype, overrides);
+	for (const [key, selector] of [["settingEl", null], ["infoEl", ".setting-item-info"], ["controlEl", ".setting-item-control"]] as const) {
+		Object.defineProperty(Setting.prototype, key, { configurable: true, get(this: StubSetting) { return selector ? row(this).querySelector(selector) : row(this); } });
+	}
+	const toggleHandlers = new Map<HTMLElement, (value: boolean) => Promise<void> | void>();
+	for (const [method, tag, cls] of [["addButton", "button", ""], ["addToggle", "div", "checkbox-container"], ["addText", "input", ""], ["addDropdown", "select", "dropdown"]] as const) {
+		Object.defineProperty(Setting.prototype, method, { configurable: true, writable: true, value(this: StubSetting, configure: (component: unknown) => void) {
+			const el = this.controlEl.createEl(tag, { cls });
+			if (tag === "input") (el as HTMLInputElement).type = "text";
+			const component = {
+				buttonEl: el, inputEl: el,
+				setValue(value: string | boolean) {
+					if (typeof value === "boolean") el.classList.toggle("is-enabled", value);
+					else (el as HTMLInputElement).value = value;
+					return this;
+				},
+				setButtonText(text: string) { el.textContent = text; return this; },
+				setIcon(icon: string) { el.textContent = icon; return this; },
+				setTooltip(text: string) { el.setAttribute("aria-label", text); return this; },
+				setDisabled(value: boolean) { (el as HTMLButtonElement).disabled = value; return this; },
+				setPlaceholder(text: string) { (el as HTMLInputElement).placeholder = text; return this; },
+				addOption(value: string, text: string) { el.createEl("option", { text, attr: { value } }); return this; },
+				onClick(callback: () => void) { el.addEventListener("click", callback); return this; },
+				onChange(callback: (value: never) => void) {
+					if (method === "addToggle") toggleHandlers.set(el, callback as (value: boolean) => void);
+					else el.addEventListener("input", () => callback((el as HTMLInputElement).value as never));
+					return this;
+				},
+			};
+			configure(component);
+			return this;
+		} });
+	}
+
+	try {
+		const container = dom.window.document.getElementById("settings")!;
+		let settings = { ...DEFAULT_KNOMO_SETTINGS, dailyHeading: "## Memos", hideMobileNativeCreateFab: false };
+		const updates: Array<Partial<typeof settings>> = [];
+		const tab = new KnomoSettingTab(
+			{} as never,
+			{ manifest: { version: "1.17.1" } } as never,
+			{
+				getSettings: () => settings,
+				getLoadStatus: () => "ready",
+				validateDailyHeading: () => true,
+				validateMonthlyMemoFileFormat: () => true,
+				hasMonthlyExcludeInitializationFailure: () => false,
+				updateSettings: async (patch: Partial<typeof settings>) => {
+					updates.push(patch);
+					settings = { ...settings, ...patch };
+				},
+			} as never,
+			{} as never,
+			{} as never,
+			{
+				getRuntimeAttentionSnapshot: () => ({
+					settings: "ready",
+					currentConfiguration: "ready",
+					catalogLifecycle: { state: "ready", persistent: true, writable: true, reason: null },
+					monthly: "ready",
+				}),
+			} as never,
+			{ getProjectionState: () => "ready" } as never,
+			{ getStatus: () => "ready", getLastError: () => null, reloadConfiguration: async () => undefined, refreshLocalConfig: async () => undefined },
+			null,
+			async () => undefined,
+		);
+		assert.equal(tab.icon, KNOMO_LOGO_ICON);
+		Object.assign(tab, { containerEl: container });
+
+		// 走真实 renderRecordSettings / renderArchiveSettings / renderAboutSettings，并在重复进入旧版与新版入口期间保留草稿
+		tab.display();
+		const findDailyHeadingInput = (root: HTMLElement) => {
+			const item = Array.from(root.querySelectorAll<HTMLElement>(".setting-item")).find(
+				(el) => el.querySelector(".setting-item-name")?.textContent === t("settings.dailyHeading.name"),
+			);
+			return item?.querySelector<HTMLInputElement>("input") ?? null;
+		};
+		const findHideFabToggle = (root: HTMLElement) => {
+			const item = Array.from(root.querySelectorAll<HTMLElement>(".setting-item")).find(
+				(el) => el.querySelector(".setting-item-name")?.textContent === t("settings.hideMobileNativeCreateFab.name"),
+			);
+			return item?.querySelector<HTMLElement>(".checkbox-container") ?? null;
+		};
+
+		const initialInput = findDailyHeadingInput(container);
+		assert.ok(initialInput, "应真实渲染记录页每日笔记标题输入框");
+		assert.equal(initialInput.value, "## Memos");
+		assert.equal(findHideFabToggle(container), null);
+		const hasFabAlias = () => (tab.getSettingDefinitions()[0] as { aliases: string[] }).aliases.includes(t("settings.hideMobileNativeCreateFab.name"));
+		assert.equal(hasFabAlias(), false);
+		Platform.isPhone = true;
+		tab.display();
+		assert.equal(hasFabAlias(), true);
+		const panel = container.querySelector<HTMLElement>("#knomo-settings-panel-presentation")!;
+		assert.deepEqual(Array.from(panel.querySelectorAll(".setting-item-name"), el => el.textContent), [
+			t("settings.recentTimeFlow.name"), t("settings.autoFoldLongCards.name"),
+			t("settings.reduceGlass.name"), t("settings.hideMobileNativeCreateFab.name"),
+		]);
+		const hideFabToggle = findHideFabToggle(panel);
+		assert.ok(hideFabToggle, "应真实渲染隐藏移动端悬浮新建按钮开关");
+		assert.equal(hideFabToggle.classList.contains("is-enabled"), false);
+
+		// 修改输入框产生未提交草稿，重复进入旧版 display() 不丢失草稿、不产生重复控件、不额外写入
+		const phoneInput = findDailyHeadingInput(container)!;
+		phoneInput.value = "## Pending";
+		phoneInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+		tab.display();
+		assert.equal(container.querySelectorAll(".knomo-settings-page").length, 1);
+		assert.equal(container.querySelectorAll('[role="tab"]').length, 4);
+		assert.equal(findDailyHeadingInput(container)?.value, "## Pending");
+		assert.equal(updates.length, 0);
+
+		// 重复进入声明式 getSettingDefinitions().render 同样复用真实渲染、保留草稿、无重复控件与多余写入
+		const hostRow = dom.window.document.createElement("div");
+		const definition = tab.getSettingDefinitions()[0] as unknown as {
+			render(setting: { settingEl: HTMLElement }, group?: { listEl: HTMLElement }): void;
+		};
+		definition.render({ settingEl: hostRow }, { listEl: dom.window.document.createElement("div") });
+		definition.render({ settingEl: hostRow }, { listEl: dom.window.document.createElement("div") });
+		assert.equal(hostRow.querySelectorAll(".knomo-settings-page").length, 1);
+		assert.equal(hostRow.querySelectorAll('[role="tab"]').length, 4);
+		assert.equal(findDailyHeadingInput(hostRow)?.value, "## Pending");
+		assert.equal(updates.length, 0);
+
+		// 实际操作 hideMobileNativeCreateFab 开关，验证持久化调用
+		const declarativeHideFabToggle = findHideFabToggle(hostRow);
+		assert.ok(declarativeHideFabToggle);
+		await toggleHandlers.get(declarativeHideFabToggle)?.(true);
+		assert.deepEqual(updates, [{ hideMobileNativeCreateFab: true }]);
+		assert.equal(settings.hideMobileNativeCreateFab, true);
+	} finally {
+		Platform.isPhone = originalPhone;
+		for (const [key, descriptor] of descriptors) {
+			if (descriptor) Object.defineProperty(Setting.prototype, key, descriptor);
+			else Reflect.deleteProperty(Setting.prototype, key);
+		}
+		dom.window.close();
+	}
 });

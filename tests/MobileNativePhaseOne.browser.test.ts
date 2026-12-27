@@ -171,7 +171,7 @@ test("原生手机基础布局与左栏在多尺寸、横竖屏与亮暗主题�
 					<div class="knomo-plugin knomo-navigator-view is-sidebar-web-view is-mobile-panel" id="nav-root">
 						<div class="knomo-sidebar-header">
 							<div class="knomo-brand">
-								<div class="knomo-brand-title" id="brand-title">Knomo</div>
+								<div class="knomo-brand-title" id="brand-title"><span class="knomo-brand-logo"><svg width="20" height="20"></svg></span><span>Knomo</span></div>
 								<div class="knomo-brand-subtitle" id="brand-subtitle">当下念想，潺潺光阴</div>
 							</div>
 						</div>
@@ -204,6 +204,8 @@ test("原生手机基础布局与左栏在多尺寸、横竖屏与亮暗主题�
 		const navMetrics = await page.evaluate(() => {
 			const root = document.getElementById("nav-root")!;
 			const brandTitleRect = document.getElementById("brand-title")!.getBoundingClientRect();
+			const logoRect = root.querySelector(".knomo-brand-logo")!.getBoundingClientRect();
+			const nameRect = root.querySelector(".knomo-brand-title span:last-child")!.getBoundingClientRect();
 			const brandSubtitleRect = document.getElementById("brand-subtitle")!.getBoundingClientRect();
 			const firstStatValueRect = document.getElementById("first-stat-value")!.getBoundingClientRect();
 			const firstStatLabelRect = document.getElementById("first-stat-label")!.getBoundingClientRect();
@@ -222,6 +224,8 @@ test("原生手机基础布局与左栏在多尺寸、横竖屏与亮暗主题�
 				position: getComputedStyle(root).position,
 				scrollable: root.scrollHeight > root.clientHeight,
 				brandVisible: brandTitleRect.height > 10 && brandSubtitleRect.height > 10,
+				logoAligned: logoRect.width > 0 && logoRect.right < nameRect.left &&
+					Math.abs(logoRect.top + logoRect.height / 2 - nameRect.top - nameRect.height / 2) < 1,
 				brandTitleLeft: Math.round(brandTitleRect.left),
 				brandSubtitleLeft: Math.round(brandSubtitleRect.left),
 				firstStatValueLeft: Math.round(firstStatValueRect.left),
@@ -240,6 +244,7 @@ test("原生手机基础布局与左栏在多尺寸、横竖屏与亮暗主题�
 		assert.notEqual(navMetrics.position, "fixed", "宿主左栏不得套用原内部抽屉 fixed 定位");
 		assert.equal(navMetrics.scrollable, true, "长标签树应可在左栏内滚动");
 		assert.equal(navMetrics.brandVisible, true, "左栏应显示 Knomo 品牌标题与副标题");
+		assert.ok(navMetrics.logoAligned, "原生左栏 Logo 应在名称左侧并垂直居中");
 		assert.equal(navMetrics.brandTitleLeft, navMetrics.firstNavIconLeft, `原生左栏 Knomo 标题应与菜单图标左对齐 (${navMetrics.brandTitleLeft} vs ${navMetrics.firstNavIconLeft})`);
 		assert.equal(navMetrics.brandSubtitleLeft, navMetrics.firstNavIconLeft, `原生左栏副标题应与菜单图标左对齐 (${navMetrics.brandSubtitleLeft} vs ${navMetrics.firstNavIconLeft})`);
 		assert.equal(navMetrics.firstStatValueLeft, navMetrics.firstNavIconLeft, `原生左栏统计数字应与菜单图标左对齐 (${navMetrics.firstStatValueLeft} vs ${navMetrics.firstNavIconLeft})`);

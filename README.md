@@ -2,7 +2,7 @@
 
 English | [简体中文](./README.zh-CN.md)
 
-[What's new in 1.17.0](./release-notes/1.17.0.md)
+**1.18.0 highlight · [Obsidian’s native mobile interface](#native-mobile-interface)** · [Full release notes](./release-notes/1.18.0.md)
 
 > A local-first Memos entry for Obsidian: quick capture, Daily Note context, monthly Markdown collection, card review, and mobile-friendly input.
 
@@ -82,9 +82,15 @@ Knomo tries to support and preserve common Obsidian / Markdown syntax, including
 
 Knomo does not turn your Daily Notes into a private database. It writes memo-shaped Markdown and keeps the original content readable.
 
-### Mobile-friendly
+### Native mobile interface
 
-Knomo treats Obsidian mobile as a core use case, not as a smaller desktop window. The composer, keyboard behavior, touch targets, sidebar, search, and card browsing are optimized for mobile capture.
+Knomo 1.18.0 works with the native mobile interface in Obsidian 1.16.2. Use Obsidian’s header to switch views, browse memos in the sidebars, or add **New memo** to the bottom navigation bar.
+
+- **Switch views.** Tap **···** in the header. A checkmark shows the current view. You can also open **Left sidebar** from this menu.
+- **Find a memo.** [Choose a collection on the left and filter on the right](#navigation-and-filter-sidebars). Search opens below the native header. Tap **×** to close search and return to the previous page.
+- **Capture a thought.** Tap the floating button to start a memo. The Composer leaves space for the navigation bar and the keyboard dismiss button so you can reach the toolbar and Send. [Add a navigation shortcut](#settings-overview).
+
+If the native interface is off or unavailable on an older version of Obsidian, Knomo’s built-in drawer and floating button remain available.
 
 ---
 
@@ -108,7 +114,7 @@ Good for:
 
 ### Quick commands
 
-Search for Knomo in Obsidian's command palette to run **New memo**, **Random revisit**, **Shuffle day**, **Time buoy**, **Record statistics**, **On this day**, **Favorites**, or **Things**. You can assign your own shortcuts in Obsidian's **Hotkeys** settings.
+Search for Knomo in Obsidian's command palette to run **New memo**, **Search memos**, **Random revisit**, **Shuffle day**, **Time buoy**, **Record statistics**, **On this day**, **Favorites**, or **Things**. You can assign your own shortcuts in Obsidian's **Hotkeys** settings.
 
 Commands reuse an open Knomo view or open one when needed. **New memo** keeps the current draft; **Time buoy** requires the feature to be enabled in Knomo settings.
 
@@ -202,6 +208,13 @@ Cards are useful for:
 - editing, deleting, restoring, or referencing a memo.
 
 ---
+
+### Navigation and filter sidebars
+
+Run **Open navigation sidebar** or **Open filter sidebar** from Obsidian’s command palette. In the native phone interface, opening Knomo adds any missing panels without forcing the drawers open. If a sidebar shows another panel such as Files, use the commands above to switch directly to Knomo.
+
+- Use **Knomo Navigation** on the left to switch collections, browse tags, or open settings.
+- Use **Knomo Filter** on the right to search by keyword or date and narrow results by date range or content. For example, open Favorites and search for “travel”. **Clear filters** brings you back to Favorites with the same sort order. Switch to All notes from the left sidebar.
 
 ### Filters and search
 
@@ -420,7 +433,7 @@ Resizing the pane preserves your draft, search state, and sidebar width and coll
 
 Tap the quick-create button to open the Composer above the keyboard. For longer drafts, tap the height control or drag the top handle up to expand the panel. Drag down from the expanded panel to return to its regular height. Tap outside the panel or drag down from its regular height to close it and keep your draft.
 
-Tag and internal link suggestions adapt to the space available around the Composer and keyboard. Knomo also provides a mobile search page, a sidebar drawer, and a touch-friendly image preview.
+Tag and internal link suggestions adapt to the space available around the Composer and keyboard. On iPad and Android tablets, cards and the Composer adapt to the width of the Knomo pane.
 
 ---
 
@@ -526,12 +539,14 @@ obsidian://knomo?vault=ef6ca3e3b524d22f&command=record-stats
 obsidian://knomo?vault=ef6ca3e3b524d22f&command=on-this-day
 obsidian://knomo?vault=ef6ca3e3b524d22f&command=favorites
 obsidian://knomo?vault=ef6ca3e3b524d22f&command=things
+obsidian://knomo?vault=ef6ca3e3b524d22f&command=search-memos
 ```
 
 | Command | Behavior |
 | --- | --- |
 | `open-view` | Only open or focus Knomo, reusing the existing view |
 | `new-memo` | Open the new Memo composer; keep the existing draft |
+| `search-memos` | Open memo search |
 | `random-revisit` | Random revisit |
 | `shuffle-day` | Shuffle day |
 | `time-buoy` | Time buoy; requires the feature to be enabled |
@@ -610,6 +625,15 @@ Knomo uses simple Markdown that stays readable outside the plugin.
 ---
 
 ## Settings Overview
+
+Settings are grouped into **Capture**, **Display preferences**, **Archive & data**, and **About**.
+
+**Add New memo to your phone’s bottom navigation bar**
+
+1. In Obsidian, go to **Settings → Interface → Navigation** and add Knomo’s **New memo** command.
+2. Check that the shortcut opens the Composer. If you prefer a single entry point, turn on **Hide the floating New memo button in the native interface** under **Display preferences** in Knomo.
+
+This phone-only setting applies on this device when the native bottom navigation bar is customizable. The floating button returns with vertical navigation or when the native interface is off.
 
 Knomo settings include:
 
@@ -756,7 +780,7 @@ No. Knomo does not rely on external servers and does not actively upload your no
 
 ### Does Knomo support mobile?
 
-Yes. Mobile is one of Knomo's main optimization areas. Knomo includes a mobile composer, keyboard adaptation, mobile search, touch-friendly controls, safe-area handling, mobile sidebar behavior, and mobile-friendly card browsing.
+Yes. Phones support the [native mobile interface](#native-mobile-interface) and Knomo’s built-in drawer. On iPad and Android tablets, the layout adapts to the width of the pane.
 
 ### Why do my card flow and Markdown files look inconsistent?
 

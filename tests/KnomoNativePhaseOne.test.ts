@@ -304,6 +304,7 @@ test("A3: 独立左栏无主视图运行，展开父标签不跳转，未就绪�
 		await view.onOpen();
 		// 恢复原侧栏品牌标题与副标题，并正确隐藏统计/范围无障碍文本
 		assert.equal(host.querySelector(".knomo-brand-title")?.textContent, "Knomo");
+		assert.equal(host.querySelector(".knomo-brand-title .knomo-brand-logo")?.getAttribute("aria-hidden"), "true");
 		assert.ok((host.querySelector(".knomo-brand-subtitle")?.textContent?.length ?? 0) > 0);
 		assert.equal(host.querySelector(".knomo-sr-only"), null);
 		assert.equal(host.querySelectorAll(".knomo-visually-hidden").length, 2);

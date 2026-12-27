@@ -1,6 +1,7 @@
 import { setIcon } from "obsidian";
 
 import { t } from "../i18n";
+import { KNOMO_LOGO_ICON } from "../icons";
 import { buildTagTree } from "../utils/tagTree";
 import type { TagSummary, TagTreeNode } from "../utils/tagTree";
 import { getSidebarNavItems, TRASH_NAV_ITEM } from "./viewNavigation";
@@ -53,7 +54,9 @@ export interface SidebarDragState {
 
 export function renderKnomoSidebarBrand(container: HTMLElement): HTMLElement {
 	const brand = container.createDiv({ cls: "knomo-brand" });
-	brand.createDiv({ cls: "knomo-brand-title", text: "Knomo" });
+	const title = brand.createDiv({ cls: "knomo-brand-title" });
+	setIcon(title.createSpan({ cls: "knomo-brand-logo", attr: { "aria-hidden": "true" } }), KNOMO_LOGO_ICON);
+	title.createSpan({ text: "Knomo" });
 	brand.createDiv({ cls: "knomo-brand-subtitle", text: t("sidebar.subtitle") });
 	return brand;
 }

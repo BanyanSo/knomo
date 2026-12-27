@@ -3,7 +3,6 @@ export interface MobileNativeEnvironment {
 	nativeBar: boolean;
 	customBottomNav: boolean;
 	sidebarWebView: boolean;
-	nativeSheet: boolean;
 }
 
 const NATIVE_ENVIRONMENT_BODY_CLASSES = [
@@ -13,7 +12,6 @@ const NATIVE_ENVIRONMENT_BODY_CLASSES = [
 	"is-tablet",
 	"is-floating-nav",
 	"is-sidebar-web-view",
-	"is-native-sheet",
 ] as const;
 
 type WindowWithMutationObserver = Window & {
@@ -40,10 +38,6 @@ export function isNativeSidebarDocument(doc: Document | null | undefined): boole
 	return doc?.body?.classList?.contains("is-sidebar-web-view") === true;
 }
 
-export function isNativeSheetDocument(doc: Document | null | undefined): boolean {
-	return doc?.body?.classList?.contains("is-native-sheet") === true;
-}
-
 export function getMobileNativeEnvironment(doc: Document | null | undefined, isMobile?: boolean): MobileNativeEnvironment {
 	const nativeChrome = isNativeMobileChrome(doc, isMobile);
 	const nativeBar = nativeChrome && hasNativeVerticalBar(doc);
@@ -52,14 +46,13 @@ export function getMobileNativeEnvironment(doc: Document | null | undefined, isM
 		nativeBar,
 		customBottomNav: nativeChrome && !nativeBar,
 		sidebarWebView: isNativeSidebarDocument(doc),
-		nativeSheet: isNativeSheetDocument(doc),
 	};
 }
 
 const PLAIN_PIXEL_LENGTH = /^-?\d+(?:\.\d+)?(?:px)?$/u;
 const NATIVE_HEADER_FALLBACK_BAR_HEIGHT = 44;
 
-export function readCssPixelProperty(el: Element | null | undefined, property: string): number {
+function readCssPixelProperty(el: Element | null | undefined, property: string): number {
 	const win = el?.ownerDocument?.defaultView;
 	if (!el || !win || typeof win.getComputedStyle !== "function") return 0;
 	const raw = win.getComputedStyle(el).getPropertyValue(property).trim();

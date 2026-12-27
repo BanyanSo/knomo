@@ -3622,10 +3622,8 @@ body .workspace-leaf-content[data-type="knomo-view"] .knomo-plugin.is-resizing-s
 }
 .knomo-css-length-probe[data-knomo-probe-prop="--native-header-inset"] { padding-top: var(--native-header-inset, 0px); }
 .knomo-css-length-probe[data-knomo-probe-prop="--safe-area-inset-top"] { padding-top: var(--safe-area-inset-top, 0px); }
-.knomo-css-length-probe[data-knomo-probe-prop="--safe-area-inset-bottom"] { padding-top: var(--safe-area-inset-bottom, 0px); }
 .knomo-css-length-probe[data-knomo-probe-prop="--safe-area-inset-left"] { padding-top: var(--safe-area-inset-left, 0px); }
 .knomo-css-length-probe[data-knomo-probe-prop="--safe-area-inset-right"] { padding-top: var(--safe-area-inset-right, 0px); }
-.knomo-css-length-probe[data-knomo-probe-prop="--mobile-toolbar-height"] { padding-top: var(--mobile-toolbar-height, 0px); }
 
 .knomo-plugin .knomo-card-image-placeholder {
 	display: flex;
@@ -3928,10 +3926,10 @@ body.is-mobile.has-native-chrome .knomo-mobile-create-fab.is-native-mobile {
 		max(var(--mobile-toolbar-height, 0px), 60px) +
 		14px
 	);
-	width: 52px;
-	min-width: 52px;
-	height: 52px;
-	min-height: 52px;
+	width: var(--knomo-mobile-create-fab-size);
+	min-width: var(--knomo-mobile-create-fab-size);
+	height: var(--knomo-mobile-create-fab-size);
+	min-height: var(--knomo-mobile-create-fab-size);
 }
 
 body.is-mobile.has-native-chrome .knomo-mobile-create-fab.is-native-mobile svg {
@@ -4907,11 +4905,11 @@ body .knomo-mobile-create-fab.knomo-origin-hidden {
 }
 
 .knomo-mobile-composer-layer.knomo-plugin.is-layout-mobile.is-native-mobile .knomo-send-button {
-	width: 44px;
-	min-width: 44px;
-	height: 44px;
-	min-height: 44px;
-	flex: 0 0 44px;
+	width: var(--knomo-native-send-button-size);
+	min-width: var(--knomo-native-send-button-size);
+	height: var(--knomo-native-send-button-size);
+	min-height: var(--knomo-native-send-button-size);
+	flex: 0 0 var(--knomo-native-send-button-size);
 	border-radius: 50%;
 }
 

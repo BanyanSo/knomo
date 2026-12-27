@@ -666,7 +666,8 @@ export default class KnomoPlugin extends Plugin {
 			void this.favoriteService?.retry();
 		};
 		this.quickCommandController = new KnomoQuickCommandController({
-			getLeaves: () => this.app.workspace.getLeavesOfType(KNOMO_VIEW_TYPE),
+			getLeaves: () => this.app.workspace.getLeavesOfType(KNOMO_VIEW_TYPE)
+				.filter((leaf) => !isWorkspaceSidePanelLeaf(this.app.workspace, leaf)),
 			getActiveLeaf: () => this.app.workspace.getActiveViewOfType(View)?.leaf ?? null,
 			isSidePanelLeaf: (leaf) => isWorkspaceSidePanelLeaf(this.app.workspace, leaf),
 			createLeaf: () => this.app.workspace.getLeaf("tab"),
@@ -752,7 +753,6 @@ export default class KnomoPlugin extends Plugin {
 		this.registerView(
 			KNOMO_QUICK_FILTER_VIEW_TYPE,
 			(leaf: WorkspaceLeaf) => new KnomoQuickFilterView(leaf, {
-				settingsService: this.settingsService,
 				getFilterState: () => getTargetKnomoView()?.getQuickFilterState() ?? EMPTY_QUICK_FILTER_STATE,
 				subscribeFilterState: (listener) => {
 					navigatorStateListeners.add(listener);
@@ -807,6 +807,11 @@ export default class KnomoPlugin extends Plugin {
 								return task;
 							},
 							checkCurrent,
+							() => {
+								if (controller && !controller.isDisposed()) {
+									controller.markPanelAvailable(KNOMO_NAVIGATOR_VIEW_TYPE);
+								}
+							},
 						);
 					},
 				},

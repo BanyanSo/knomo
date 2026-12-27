@@ -1,7 +1,8 @@
-import { TFile, TFolder } from "obsidian";
+import { TFolder } from "obsidian";
 import type { App } from "obsidian";
 import type { TrashQueryResult, TrashSnapshot, TrashStoreState, TrashStoreSummary } from "../types/trash";
 import { logContinuationFailure } from "../utils/continuationDiagnostics";
+import { isVaultFile } from "../utils/vault";
 
 // 所有实例共享当前 Vault 的本地操作队列；不形成磁盘协议。
 interface TrashCoordinator {
@@ -235,7 +236,7 @@ export class TrashSnapshotStore {
 	private async readDisk(path: string): Promise<TrashSnapshot[]> {
 		const file = this.app.vault.getAbstractFileByPath(path);
 		if (file === null && !await this.app.vault.adapter.exists(path)) return [];
-		if (!(file instanceof TFile)) throw new Error(`Trash file unavailable: ${path}`);
+		if (!isVaultFile(file)) throw new Error(`Trash file unavailable: ${path}`);
 		const text = await this.app.vault.read(file);
 		if (file.path !== path || this.app.vault.getAbstractFileByPath(path) !== file) throw new Error("Trash file changed while reading.");
 		return parseCollection(text);
@@ -258,7 +259,7 @@ export class TrashSnapshotStore {
 					await this.app.vault.create(path, encodeCollection(expected));
 				}
 			} else {
-				if (!(file instanceof TFile)) throw new Error(`Trash file unavailable: ${path}`);
+				if (!isVaultFile(file)) throw new Error(`Trash file unavailable: ${path}`);
 				guard();
 				await this.app.vault.process(file, (text) => {
 					guard();

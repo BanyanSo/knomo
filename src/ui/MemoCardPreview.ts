@@ -108,7 +108,7 @@ function parsePreviewImageRef(syntax: ParsedMarkdownImage): MemoPreviewImageRef 
 	}
 
 	const localPath = decodePercentEncodedImagePath(syntax.path);
-	if (!isSupportedImagePath(localPath)) {
+	if (!isSupportedImagePath(localPath, false)) {
 		return null;
 	}
 	return {
@@ -149,8 +149,8 @@ function resolvePreviewImage(
 	};
 }
 
-function isSupportedImagePath(path: string): boolean {
-	const pathWithoutQuery = path.split(/[?#]/, 1)[0];
+function isSupportedImagePath(path: string, stripFragment = true): boolean {
+	const pathWithoutQuery = stripFragment ? path.split(/[?#]/, 1)[0] : path.split("?", 1)[0];
 	const extensionIndex = pathWithoutQuery.lastIndexOf(".");
 	if (extensionIndex === -1) {
 		return false;

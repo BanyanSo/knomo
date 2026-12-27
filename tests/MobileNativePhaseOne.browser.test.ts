@@ -2,9 +2,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { build } from "esbuild";
+import { ensureObsidianStub } from "./helpers/obsidianStub";
 
 // 真实 Chromium 布局验证第一阶段：原生手机 52px FAB、左栏滚动与安全区、Composer 收键盘避让、设置页末项。
 test("原生手机基础布局与左栏在多尺寸、横竖屏与亮暗主题下无遮挡且命中达标", { skip: !process.env.KNOMO_LAYOUT_PLAYWRIGHT }, async () => {
+	await ensureObsidianStub();
+	const { getMobileContentBottomOcclusion } = await import("../src/ui/MobileNavbarCompactController");
 	const { chromium } = require(process.env.KNOMO_LAYOUT_PLAYWRIGHT!);
 	const browser = await chromium.launch({ channel: process.env.KNOMO_LAYOUT_BROWSER || "chromium", headless: true });
 	const css = readFileSync("styles.css", "utf8");
@@ -91,8 +94,45 @@ test("原生手机基础布局与左栏在多尺寸、横竖屏与亮暗主题�
 				assert.ok(fabGeometry.bottomGap >= 34 + 56, `${theme}/${label} FAB 应避让底部安全区与原生底栏，实际=${fabGeometry.bottomGap}`);
 				assert.ok(fabGeometry.rightGap >= 16, `${theme}/${label} FAB 应保留右边距`);
 
+				// FAB 可见时（visible = true）：真实计算 --knomo-mobile-create-fab-occlusion，滚到底部时末卡完整高出 FAB 顶缘
+				const fabMeasure = await page.evaluate(() => {
+					const host = document.querySelector<HTMLElement>(".knomo-view-host")!;
+					const fab = document.getElementById("fab")!;
+					return {
+						visible: fab.getClientRects().length > 0,
+						hostBottom: host.getBoundingClientRect().bottom,
+						fabTop: fab.getBoundingClientRect().top,
+					};
+				});
+				assert.equal(fabMeasure.visible, true, `${theme}/${label} FAB 应具备真实可见矩形`);
+				const occlusion = getMobileContentBottomOcclusion(
+					fabMeasure.hostBottom,
+					fabMeasure.fabTop,
+					fabMeasure.visible,
+				);
+				assert.ok(
+					occlusion !== null && occlusion >= 34 + 56 + 52,
+					`${theme}/${label} FAB 可见时避让高度应覆盖底栏与 FAB 本体，实际=${occlusion}`,
+				);
+				const gapAboveFab = await page.evaluate((value: number) => {
+					const host = document.querySelector<HTMLElement>(".knomo-view-host")!;
+					const fab = document.getElementById("fab")!;
+					const flow = document.getElementById("flow")!;
+					host.style.setProperty("--knomo-mobile-create-fab-occlusion", `${value}px`);
+					flow.scrollTop = flow.scrollHeight;
+					const lastRect = document.getElementById("card-11")!.getBoundingClientRect();
+					const fabRect = fab.getBoundingClientRect();
+					return Math.round(fabRect.top - lastRect.bottom);
+				}, occlusion);
+				assert.ok(
+					gapAboveFab >= 0,
+					`${theme}/${label} FAB 可见时末卡底部不应被 FAB 遮挡，实际间距=${gapAboveFab}`,
+				);
+
 				// 隐藏 FAB 后，列表滚到底部时末卡仍完整高出宿主底部栏 + 安全区
 				await page.evaluate(() => {
+					const host = document.querySelector<HTMLElement>(".knomo-view-host")!;
+					host.style.setProperty("--knomo-mobile-create-fab-occlusion", "0px");
 					document.getElementById("fab")!.remove();
 					const flow = document.getElementById("flow")!;
 					flow.scrollTop = flow.scrollHeight;
@@ -419,6 +459,31 @@ test("原生手机基础布局与左栏在多尺寸、横竖屏与亮暗主题�
 				.NativeEnvFixture.getMobileNativeTopGuard(document, 52);
 		});
 		assert.equal(resolvedTopGuard, 92, "calc() 形式的 --native-header-inset 应解析为真实像素值");
+
+		// 验证原生设置页（body.is-native-sheet）末项底部避开底部安全区
+		await page.setViewportSize({ width: 393, height: 852 });
+		await page.setContent(`<style>
+			${css}
+			body {
+				margin: 0;
+				--safe-area-inset-bottom: 34px;
+			}
+			.modal-content { height: 100vh; overflow-y: auto; }
+		</style>
+		<body class="is-mobile is-native-sheet theme-light">
+			<div class="modal-content" id="sheet">
+				<div class="knomo-settings-page">
+					${Array.from({ length: 14 }, (_, i) => `<div class="setting-item" id="setting-${i}" style="height:80px">Item ${i}</div>`).join("")}
+				</div>
+			</div>
+		</body>`);
+		const settingsLastClearance = await page.evaluate(() => {
+			const sheet = document.getElementById("sheet")!;
+			sheet.scrollTop = sheet.scrollHeight;
+			const last = document.getElementById("setting-13")!.getBoundingClientRect();
+			return Math.round(window.innerHeight - last.bottom);
+		});
+		assert.ok(settingsLastClearance >= 34, `原生设置页末项应避让底部安全区，实际=${settingsLastClearance}`);
 
 		assert.deepEqual(errors, []);
 	} finally {

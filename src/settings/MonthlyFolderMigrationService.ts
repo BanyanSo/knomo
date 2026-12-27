@@ -1,6 +1,6 @@
 import type { FavoriteRelocation, FavoriteStore } from "../services/FavoriteStore";
-import { TFile } from "obsidian";
-import type { Plugin } from "obsidian";
+import type { Plugin, TFile } from "obsidian";
+import { isVaultFile } from "../utils/vault";
 
 import { buildMonthlyFolderExcludeRule, ObsidianExcludeService } from "../services/ObsidianExcludeService";
 import { KnomoError } from "../types/serviceError";
@@ -75,7 +75,7 @@ export class MonthlyFolderMigrationService {
 			if (sourcePath.startsWith(`${configDir}/`)) throw new Error("Trash source overlaps plugin configuration.");
 			const file = this.plugin.app.vault.getAbstractFileByPath(sourcePath);
 			if (file !== null || await this.plugin.app.vault.adapter.exists(sourcePath)) {
-				if (!(file instanceof TFile)) throw new Error("Trash source unavailable.");
+				if (!isVaultFile(file)) throw new Error("Trash source unavailable.");
 				sourceFile = file;
 				sourceText = await this.plugin.app.vault.read(file);
 			}

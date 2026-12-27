@@ -1,25 +1,19 @@
 import assert from "node:assert/strict";
 import test, { before } from "node:test";
 import type { KnomoQuickCommand, QuickCommandView } from "../src/ui/KnomoQuickCommands";
+import { createDeferred } from "./helpers/deferred";
 import { ensureObsidianStub } from "./helpers/obsidianStub";
 
-let createKnomoQuickCommands: typeof import("../src/ui/KnomoQuickCommands").createKnomoQuickCommands;
 let createKnomoAllCommands: typeof import("../src/ui/KnomoQuickCommands").createKnomoAllCommands;
+let isKnomoQuickCommand: typeof import("../src/ui/KnomoQuickCommands").isKnomoQuickCommand;
 let KnomoQuickCommandController: typeof import("../src/ui/KnomoQuickCommands").KnomoQuickCommandController;
 let translate: typeof import("../src/i18n").translate;
 
 before(async () => {
 	await ensureObsidianStub();
-	({ createKnomoQuickCommands, createKnomoAllCommands, KnomoQuickCommandController } = await import("../src/ui/KnomoQuickCommands"));
+	({ createKnomoAllCommands, isKnomoQuickCommand, KnomoQuickCommandController } = await import("../src/ui/KnomoQuickCommands"));
 	({ translate } = await import("../src/i18n"));
 });
-
-function deferred<T>() {
-	let resolve!: (value: T) => void;
-	let reject!: (error: Error) => void;
-	const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
-	return { promise, resolve, reject };
-}
 
 function harness() {
 	type Leaf = { view: QuickCommandView; side?: boolean };
@@ -57,29 +51,7 @@ function harness() {
 	return { state, controller, calls, notices, makeLeaf };
 }
 
-test("九个独立全局命令使用稳定本地 ID、现有名称且无默认快捷键", async () => {
-	const called: KnomoQuickCommand[] = [];
-	const commands = createKnomoQuickCommands(async (id) => { called.push(id); });
-	const ids = ["new-memo", "search-memos", "random-revisit", "shuffle-day", "time-buoy", "record-stats", "on-this-day", "favorites", "things"];
-	assert.deepEqual(commands.map((command) => command.id), ids);
-	assert.deepEqual(commands.map((command) => command.name), ["New memo", "Search memos", "Random revisit", "Shuffle day", "Time buoy", "Record statistics", "On this day", "Favorites", "Things"]);
-	assert.deepEqual(commands.map((command) => command.icon), [
-		"knomo-new-memo", "knomo-search", "knomo-random-reunion", "calendar-days", "knomo-time-buoy",
-		"chart-column-increasing", "history", "star", "list-todo",
-	]);
-	for (const command of commands) {
-		assert.equal(command.hotkeys, undefined);
-		assert.equal(command.editorCallback, undefined);
-		assert.equal(command.checkCallback, undefined);
-		await command.callback?.();
-	}
-	assert.deepEqual(called, ids);
-	assert.deepEqual(["command.newMemo", "command.searchMemos", "nav.random", "nav.shuffleDay", "nav.timeBuoy", "nav.recordStats", "filter.anniversary", "favorite.title", "nav.things"].map(
-		(key) => translate("zh-CN", key as Parameters<typeof translate>[1]),
-	), ["新建 Memo", "搜索笔记", "随机重逢", "往日漫游", "时光浮标", "记录统计", "那年今日", "拾星集", "勾事记"]);
-});
-
-test("全部 13 个命令仅保留稳定 ID、名称与图标且无默认快捷键或非公开别名字段", async () => {
+test("全部 13 个命令仅保留稳定 ID、名称（含中英文）与图标且无默认快捷键或非公开别名字段", async () => {
 	const invoked: string[] = [];
 	const commands = createKnomoAllCommands({
 		openView: () => { invoked.push("open-view"); },
@@ -100,6 +72,16 @@ test("全部 13 个命令仅保留稳定 ID、名称与图标且无默认快捷�
 		"knomo-new-memo", "knomo-search", "knomo-random-reunion", "calendar-days", "knomo-time-buoy",
 		"chart-column-increasing", "history", "star", "list-todo", "trash-2",
 	]);
+	assert.deepEqual(
+		commands.filter((command) => isKnomoQuickCommand(command.id)).map((command) => command.name),
+		["New memo", "Search memos", "Random revisit", "Shuffle day", "Time buoy", "Record statistics", "On this day", "Favorites", "Things"],
+	);
+	assert.deepEqual(
+		["command.newMemo", "command.searchMemos", "nav.random", "nav.shuffleDay", "nav.timeBuoy", "nav.recordStats", "filter.anniversary", "favorite.title", "nav.things"].map(
+			(key) => translate("zh-CN", key as Parameters<typeof translate>[1]),
+		),
+		["新建 Memo", "搜索笔记", "随机重逢", "往日漫游", "时光浮标", "记录统计", "那年今日", "拾星集", "勾事记"],
+	);
 	for (const command of commands) {
 		assert.equal(command.hotkeys, undefined);
 		assert.equal(command.editorCallback, undefined);
@@ -111,7 +93,15 @@ test("全部 13 个命令仅保留稳定 ID、名称与图标且无默认快捷�
 });
 
 test("每个命令均可从空工作区打开，后续复用同一视图", async () => {
-	for (const command of createKnomoQuickCommands(async () => {})) {
+	const quickCommands = createKnomoAllCommands({
+		openView: () => {},
+		openNavigatorSidebar: () => {},
+		openQuickFilterSidebar: () => {},
+		executeQuickCommand: async () => {},
+		clearTrash: () => {},
+	}).filter((command) => isKnomoQuickCommand(command.id));
+	assert.equal(quickCommands.length, 9);
+	for (const command of quickCommands) {
 		const h = harness();
 		await h.controller.execute(command.id as KnomoQuickCommand);
 		await h.controller.execute(command.id as KnomoQuickCommand);
@@ -124,7 +114,7 @@ test("每个命令均可从空工作区打开，后续复用同一视图", async
 
 test("打开期间连续执行只创建一个标签页且只有最后一个目标生效", async () => {
 	const h = harness();
-	const opening = deferred<void>();
+	const opening = createDeferred<void>();
 	h.state.open = () => opening.promise;
 	const first = h.controller.execute("new-memo");
 	await Promise.resolve();
@@ -159,7 +149,7 @@ test("时光浮标关闭时不打开、不切页；等待期间关闭时不进�
 	assert.equal(h.state.revealed, 0);
 	assert.equal(h.notices.length, 1);
 	h.state.enabled = true;
-	const opening = deferred<void>();
+	const opening = createDeferred<void>();
 	h.state.open = () => opening.promise;
 	const work = h.controller.execute("time-buoy");
 	await Promise.resolve();
@@ -195,8 +185,8 @@ test("就绪失败报告错误；业务加载不参与入口等待", async () =>
 test("等待就绪时的切页、普通导航、视图关闭或卸载使旧入口失效", async () => {
 	for (const action of ["switch", "navigate", "close", "unload"] as const) {
 		const h = harness();
-		const entered = deferred<void>();
-		const ready = deferred<boolean>();
+		const entered = createDeferred<void>();
+		const ready = createDeferred<boolean>();
 		h.state.ready = () => { entered.resolve(); return ready.promise; };
 		const work = h.controller.execute("new-memo");
 		await entered.promise;
@@ -213,8 +203,8 @@ test("等待就绪时的切页、普通导航、视图关闭或卸载使旧入�
 
 test("旧 reveal 完成后不能执行旧入口，最后一个命令仍有效", async () => {
 	const h = harness();
-	const firstReveal = deferred<void>();
-	const entered = deferred<void>();
+	const firstReveal = createDeferred<void>();
+	const entered = createDeferred<void>();
 	h.state.reveal = () => { entered.resolve(); return firstReveal.promise; };
 	const first = h.controller.execute("new-memo");
 	await entered.promise;
@@ -237,7 +227,7 @@ test("卸载后不会启动尚未开始的打开任务", async () => {
 test("休眠视图加载期间用户切页，加载完成后不 reveal 也不聚焦", async () => {
 	const h = harness();
 	h.state.leaves = [h.makeLeaf()];
-	const load = deferred<void>();
+	const load = createDeferred<void>();
 	h.state.load = () => load.promise;
 	const work = h.controller.execute("new-memo");
 	h.state.active = h.makeLeaf();
@@ -264,7 +254,7 @@ test("左栏导航动作复用同一路由：连续点三个目标只建一个�
 	h.state.active = second;
 	assert.equal(h.controller.selectTargetLeaf(), second);
 
-	const load = deferred<void>();
+	const load = createDeferred<void>();
 	h.state.load = () => load.promise;
 	const p1 = h.controller.executeNavigatorCommand({ type: "nav", nav: "things" });
 	const p2 = h.controller.executeNavigatorCommand({ type: "tag", tag: "Work", tagKey: "work" });

@@ -17,7 +17,8 @@ import { registerMobileFirstTapRecovery, registerMobileMenuTriggerTap } from "./
 import { canFocusSurface, isKeyboardActivation, releaseNavigationFocus } from "./NavigationFocus";
 import { LocalComposerDraftStore, type LocalComposerDraft } from "./LocalComposerDraftStore";
 import { sha256Bytes } from "../utils/sha256";
-import { isVaultFile } from "../utils/vault";
+import { isExternalFile, isVaultFile } from "../utils/vault";
+import type { OpenFixedLeftSidebarResult } from "./KnomoSidePanelController";
 import { StaleDailyWriteError } from "../services/DailyMemoWriteGateway";
 import { DailySourceUnavailableError, MarkdownMutationStaleError, type MarkdownMutationService } from "../services/MarkdownMutationService";
 import { createDailyMemoBodyProof, observationHandleKey, type DailyMemoPresentationChange, type ConfirmedDailyMemoPresentation } from "../services/DailyMemoPresentationChange";
@@ -41,8 +42,8 @@ import { updateComposerToolbar } from "./KnomoComposer";
 import { runComposerCommand, type ComposerCommand } from "../utils/composerCommands";
 import { applyComposerEdit, type ComposerInput } from "./ComposerEditor";
 import type { TrashSnapshotStore } from "../services/TrashSnapshotStore";
-import { Component, ItemView, Keymap, Menu, Notice, Platform, Scope, setIcon, TFile } from "obsidian";
-import type { HoverPopover, TAbstractFile, WorkspaceLeaf } from "obsidian";
+import { Component, ItemView, Keymap, Menu, Notice, Platform, Scope, setIcon } from "obsidian";
+import type { HoverPopover, TAbstractFile, TFile, WorkspaceLeaf } from "obsidian";
 
 import { KNOMO_VIEW_DISPLAY_TEXT, KNOMO_VIEW_TYPE } from "../constants";
 import { KNOMO_LOGO_ICON, KNOMO_SEARCH_ICON } from "../icons";
@@ -831,7 +832,7 @@ export class KnomoView extends ItemView {
 		private readonly navigatorBridge?: {
 			onNavigationStateChanged?: () => void;
 			isNavigatorSidebarUnavailable?: () => boolean;
-			openLeftSidebar?: (isCurrent?: () => boolean) => Promise<boolean> | boolean | void;
+			openLeftSidebar?: (isCurrent?: () => boolean) => Promise<OpenFixedLeftSidebarResult | boolean> | OpenFixedLeftSidebarResult | boolean | void;
 		},
 	) {
 		super(leaf);
@@ -1507,7 +1508,7 @@ export class KnomoView extends ItemView {
 		this.executingQuickCommand = true;
 		try {
 			if (this.mobileSearchPageOpen) {
-				if (command.type === "nav" && command.nav === "all" && typeof this.mobileSearchController.dismissForNavigation === "function") {
+				if (command.type === "nav" && command.nav === "all") {
 					this.mobileSearchController.dismissForNavigation();
 				} else {
 					this.closeMobileSearchPage();
@@ -1557,19 +1558,7 @@ export class KnomoView extends ItemView {
 			}
 			if (command.type === "search") {
 				if (this.currentLayout === "mobile") {
-					const wasOpen = this.mobileSearchPageOpen;
-					if (!wasOpen) {
-						this.mobileSearchOpeningFavoriteSort = this.getMainFavoriteSort();
-						this.mobileMenuController?.close("favorite-sort");
-						this.recordStatsCountsController?.clear();
-						if (this.activeNav === "things" || this.activeNav === "favorites") {
-							this.mobileSearchController.syncFromExternalSession({
-								input: this.searchQuery,
-								shortcut: this.searchDateFilter,
-							});
-							this.mobileSearchController.searchRecordStatsFilter = null;
-						}
-					}
+					this.prepareMobileSearchOpen();
 					return this.mobileSearchController.applyExternalQuery(command.query, {
 						openIfClosed: true,
 						focusInput: false,
@@ -1581,19 +1570,7 @@ export class KnomoView extends ItemView {
 			}
 			if (command.type === "date") {
 				if (this.currentLayout === "mobile") {
-					const wasOpen = this.mobileSearchPageOpen;
-					if (!wasOpen) {
-						this.mobileSearchOpeningFavoriteSort = this.getMainFavoriteSort();
-						this.mobileMenuController?.close("favorite-sort");
-						this.recordStatsCountsController?.clear();
-						if (this.activeNav === "things" || this.activeNav === "favorites") {
-							this.mobileSearchController.syncFromExternalSession({
-								input: this.searchQuery,
-								shortcut: this.searchDateFilter,
-							});
-							this.mobileSearchController.searchRecordStatsFilter = null;
-						}
-					}
+					this.prepareMobileSearchOpen();
 					return this.mobileSearchController.applyExternalDateShortcut(command.filter, {
 						openIfClosed: true,
 						focusInput: false,
@@ -1605,8 +1582,7 @@ export class KnomoView extends ItemView {
 			}
 			if (command.type === "anniversary") {
 				if (this.mobileSearchPageOpen) {
-					if (typeof this.mobileSearchController.dismissForNavigation === "function") this.mobileSearchController.dismissForNavigation();
-					else this.closeMobileSearchPage();
+					this.mobileSearchController.dismissForNavigation();
 				}
 				if (this.activeNav === "time-buoy") this.timeBuoyViewController.clear();
 				if (this.activeNav === "favorites") this.cancelFavoriteRequest();
@@ -1617,8 +1593,7 @@ export class KnomoView extends ItemView {
 			}
 			if (command.type === "scope") {
 				if (this.mobileSearchPageOpen) {
-					if (typeof this.mobileSearchController.dismissForNavigation === "function") this.mobileSearchController.dismissForNavigation();
-					else this.closeMobileSearchPage();
+					this.mobileSearchController.dismissForNavigation();
 				}
 				if (this.activeNav === "time-buoy") this.timeBuoyViewController.clear();
 				if (this.activeNav === "favorites") this.cancelFavoriteRequest();
@@ -1647,13 +1622,7 @@ export class KnomoView extends ItemView {
 				this.applyViewStateTransitionEffects(result);
 				this.syncSearchInputs();
 				if (this.mobileSearchPageOpen) {
-					if (typeof this.mobileSearchController.clearScopedSearchAndClosePage === "function") {
-						this.mobileSearchController.clearScopedSearchAndClosePage();
-					} else {
-						this.mobileSearchController.session.reset();
-						if (this.mobileSearchController.input) this.mobileSearchController.input.value = "";
-						this.closeMobileSearchPage();
-					}
+					this.mobileSearchController.clearScopedSearchAndClosePage();
 					this.renderScopeState();
 				} else {
 					this.invalidateSearchDraft();
@@ -1663,8 +1632,7 @@ export class KnomoView extends ItemView {
 				return true;
 			}
 			if (this.mobileSearchPageOpen) {
-				if (typeof this.mobileSearchController.dismissForNavigation === "function") this.mobileSearchController.dismissForNavigation();
-				else this.closeMobileSearchPage();
+				this.mobileSearchController.dismissForNavigation();
 				this.resetToAllNotes();
 				return true;
 			}
@@ -1704,7 +1672,6 @@ export class KnomoView extends ItemView {
 			session,
 			queryPending,
 			queryFailed,
-			busy: this.isBusyForCommand(),
 			favoriteStarredSort: (mobileSearchOpen ? this.getMobileFavoriteSort() : this.getMainFavoriteSort()) === "starred",
 		});
 	}
@@ -2314,16 +2281,26 @@ export class KnomoView extends ItemView {
 
 	private registerConfirmedDailyFileEvents(): void {
 		this.registerEvent(this.app.vault.on("modify", file => {
-			if (file instanceof TFile && this.anchorWrites?.deferAnchorModify(file, this, confirmed => {
+			if (isExternalFile(file)) return;
+			if (isVaultFile(file) && this.anchorWrites?.deferAnchorModify(file, this, confirmed => {
 				if (!confirmed) void this.checkConfirmedDailyFile(file.path);
 			})) return;
 			return this.checkConfirmedDailyFile(file.path, true, file);
 		}));
-		this.registerEvent(this.app.vault.on("delete", file => this.checkConfirmedDailyFile(file.path, true, undefined, true)));
-		this.registerEvent(this.app.vault.on("create", file => this.checkConfirmedDailyFile(file.path)));
-		this.registerEvent(this.app.vault.on("rename", (file, oldPath) => Promise.all([
-			this.checkConfirmedDailyFile(oldPath), this.checkConfirmedDailyFile(file.path),
-		]).then(() => undefined)));
+		this.registerEvent(this.app.vault.on("delete", file => {
+			if (isExternalFile(file)) return;
+			return this.checkConfirmedDailyFile(file.path, true, undefined, true);
+		}));
+		this.registerEvent(this.app.vault.on("create", file => {
+			if (isExternalFile(file)) return;
+			return this.checkConfirmedDailyFile(file.path);
+		}));
+		this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
+			if (isExternalFile(file)) return;
+			return Promise.all([
+				this.checkConfirmedDailyFile(oldPath), this.checkConfirmedDailyFile(file.path),
+			]).then(() => undefined);
+		}));
 	}
 
 	private checkConfirmedDailyFile(path: string, refreshOnSuccess = true, modifiedFile?: TAbstractFile, deleted = false): Promise<void> {
@@ -2348,12 +2325,12 @@ export class KnomoView extends ItemView {
 		}
 		// 事件到达时即占住代次，较早的磁盘读取无权发布或清理后来的复核。
 		const check: DailyFileCheck = { state: previousCheck && previousCheck.state !== "checking" ? "retrying" : "checking", revision,
-			modifiedFile: modifiedFile instanceof TFile ? modifiedFile : previousCheck?.modifiedFile };
+			modifiedFile: isVaultFile(modifiedFile) ? modifiedFile : previousCheck?.modifiedFile };
 		(this.confirmedDailyFileChecks ??= new Map()).set(path, check);
 		this.dailyFileValidationGeneration = (this.dailyFileValidationGeneration ?? 0) + 1;
 		const file = this.app.vault.getAbstractFileByPath(path);
 		return (async () => {
-			const content = file instanceof TFile ? await this.app.vault.read(file) : null;
+			const content = isVaultFile(file) ? await this.app.vault.read(file) : null;
 			const current = content === null ? null : await sha256Bytes(new TextEncoder().encode(content));
 			if (this.trashViewClosed || this.confirmedDailyFileChecks?.get(path) !== check) return;
 			const deletion = this.deletePublication;
@@ -2374,7 +2351,7 @@ export class KnomoView extends ItemView {
 				}
 			}
 			if (current !== revision) {
-				const beforeBody = await this.dailyReadingBodies?.noteRevision(path, file instanceof TFile ? file : null, content, current,
+				const beforeBody = await this.dailyReadingBodies?.noteRevision(path, isVaultFile(file) ? file : null, content, current,
 					() => !this.trashViewClosed && this.confirmedDailyFileChecks?.get(path) === check);
 				if (this.trashViewClosed || this.confirmedDailyFileChecks?.get(path) !== check) return;
 				if (!proof && beforeBody && continuation === this.getRandomReunionContinuation()) {
@@ -2833,7 +2810,7 @@ export class KnomoView extends ItemView {
 				checkedPaths.add(path);
 				try {
 					const file = this.app.vault.getAbstractFileByPath(path);
-					const content = file instanceof TFile ? await this.app.vault.read(file) : null;
+					const content = isVaultFile(file) ? await this.app.vault.read(file) : null;
 					if (!isCurrent()) return;
 					const bytes = content === null ? null : new TextEncoder().encode(content);
 					const revision = bytes === null ? null : await sha256Bytes(bytes);
@@ -2887,7 +2864,7 @@ export class KnomoView extends ItemView {
 			if (!isCurrent()) return;
 			for (const [path, revision] of acceptedRevisions) {
 				const file = this.app.vault.getAbstractFileByPath(path);
-				const current = file instanceof TFile ? await sha256Bytes(new TextEncoder().encode(await this.app.vault.read(file))) : null;
+				const current = isVaultFile(file) ? await sha256Bytes(new TextEncoder().encode(await this.app.vault.read(file))) : null;
 				if (!isCurrent()) return;
 				if (current !== revision || await this.catalogReadService.getFileSourceRevision(path) !== revision) {
 					if (!isCurrent()) return;
@@ -5071,7 +5048,6 @@ export class KnomoView extends ItemView {
 				nativeBar: nativeEnv.nativeBar,
 			});
 			root.toggleClass("is-native-search-inline", metrics.searchMode === "inline");
-			root.toggleClass("is-native-search-below", metrics.searchMode === "below-header");
 			root.setCssProps({
 				"--knomo-mobile-drawer-top": `${metrics.drawerTop}px`,
 				"--knomo-mobile-search-top": `${metrics.searchTop}px`,
@@ -5080,7 +5056,6 @@ export class KnomoView extends ItemView {
 			return;
 		}
 		root.removeClass("is-native-search-inline");
-		root.removeClass("is-native-search-below");
 		const metrics = measureMobileHeaderOffsets(this.findMobileViewHeader(), win?.innerHeight ?? 0);
 		if (metrics === null) {
 			this.resetMobileTopOffsets(root);
@@ -5095,7 +5070,6 @@ export class KnomoView extends ItemView {
 
 	private resetMobileTopOffsets(root: HTMLElement): void {
 		root.removeClass("is-native-search-inline");
-		root.removeClass("is-native-search-below");
 		root.setCssProps({
 			"--knomo-mobile-drawer-top": MOBILE_DRAWER_TOP_DEFAULT,
 			"--knomo-mobile-search-top": MOBILE_SEARCH_TOP_DEFAULT,
@@ -5240,19 +5214,30 @@ export class KnomoView extends ItemView {
 		this.openMobileSearchPage();
 	}
 
+	private prepareMobileSearchOpen(): void {
+		if (this.mobileSearchPageOpen) return;
+		this.mobileSearchOpeningFavoriteSort = this.getMainFavoriteSort();
+		this.mobileMenuController?.close("favorite-sort");
+		this.recordStatsCountsController?.clear();
+		// 仅首次打开时按勾事记/拾星集条件初始化；已打开状态下重入（如 search-memos）保留未提交草稿。
+		if (this.activeNav === "things" || this.activeNav === "favorites") {
+			this.mobileSearchController.syncFromExternalSession({
+				input: this.searchQuery,
+				shortcut: this.searchDateFilter,
+			});
+			this.mobileSearchController.searchRecordStatsFilter = null;
+		}
+	}
+
 	private openMobileSearchPage(options: {
 		focusInput?: boolean;
 		changeIntent?: CardFlowChangeIntent;
 	} = {}): void {
-		const wasOpen = this.mobileSearchPageOpen;
-		if (!wasOpen) this.mobileSearchOpeningFavoriteSort = this.getMainFavoriteSort();
-		this.mobileMenuController?.close("favorite-sort");
-		this.recordStatsCountsController?.clear();
-		// 仅首次打开时按勾事记/拾星集条件初始化；已打开状态下重入（如 search-memos）保留未提交草稿。
-		if (!wasOpen && (this.activeNav === "things" || this.activeNav === "favorites")) {
-			this.mobileSearchController.searchQuery = this.searchQuery;
-			this.mobileSearchController.searchDateFilter = this.searchDateFilter;
-			this.mobileSearchController.searchRecordStatsFilter = null;
+		if (!this.mobileSearchPageOpen) {
+			this.prepareMobileSearchOpen();
+		} else {
+			this.mobileMenuController?.close("favorite-sort");
+			this.recordStatsCountsController?.clear();
 		}
 		this.mobileSearchController.openPage(options);
 	}
@@ -7469,7 +7454,9 @@ export class KnomoView extends ItemView {
 	}
 
 	private applySidebarTagFilter(tag: string, tagKey: string): void {
+		this.relationsPage?.close(false);
 		this.rememberHistoryBrowsePosition("all");
+		const previousNav = this.activeNav;
 		const previousViewStateKey = this.getCardFlowViewStateKey();
 		this.clearSearchDebounce();
 		if (this.activeNav !== "things" && this.activeNav !== "favorites") this.viewStateController.clearDesktopSearchState();
@@ -7481,9 +7468,9 @@ export class KnomoView extends ItemView {
 		}
 		this.scopeFilter = "all";
 		if (this.activeNav !== "things" && this.activeNav !== "favorites") this.activeNav = "all";
+		if (previousNav === "time-buoy") this.timeBuoyViewController.clear();
 		this.mobileDrawerOpen = false;
-		this.scopeMenuOpen = false;
-		this.activeMenuMemoId = null;
+		this.applyViewStateTransitionEffects({ closeScopeMenu: true, clearCardMenu: true });
 		this.refreshCatalogActiveQuery();
 		this.renderUiState({
 			cardFlowChangeIntent: this.getCardFlowChangeIntent(previousViewStateKey),
@@ -8475,25 +8462,21 @@ export class KnomoView extends ItemView {
 	}
 
 	private setSearchDateFilter(filter: SearchDateFilter, sourceEl: HTMLElement | null = null): void {
-		this.clearSearchDebounce();
-		const session = this.viewStateController.search;
-		const input = sourceEl?.closest(".knomo-search-wrap, .knomo-compact-search-wrap")?.querySelector<HTMLInputElement>(".knomo-search-input")
-			?? this.getVisibleDesktopSearchInput();
-		if (input) session.updateDraft(input.value, input.selectionStart ?? input.value.length, input.selectionEnd ?? input.value.length);
-		if (!session.canRewrite) { this.syncSearchControls(); return; }
-		const previousNav = this.activeNav;
-		const previousViewStateKey = this.getCardFlowViewStateKey();
-		this.applyViewStateTransitionEffects(this.viewStateController.setSearchDateFilter(filter));
-		this.invalidateSearchDraft();
-		this.syncSearchInputs();
-		this.syncRootState();
-		this.refreshCatalogActiveQuery();
-		this.renderFilteredListState(previousNav !== this.activeNav, this.getCardFlowChangeIntent(previousViewStateKey));
+		this.applySearchDateFilter(filter, sourceEl, true);
 	}
 
 	private applyDesktopQuickFilterDate(filter: SearchDateFilter): void {
+		this.applySearchDateFilter(filter, null, false);
+	}
+
+	private applySearchDateFilter(filter: SearchDateFilter, sourceEl: HTMLElement | null, syncDraftFromInput: boolean): void {
 		this.clearSearchDebounce();
 		const session = this.viewStateController.search;
+		if (syncDraftFromInput) {
+			const input = sourceEl?.closest(".knomo-search-wrap, .knomo-compact-search-wrap")?.querySelector<HTMLInputElement>(".knomo-search-input")
+				?? this.getVisibleDesktopSearchInput();
+			if (input) session.updateDraft(input.value, input.selectionStart ?? input.value.length, input.selectionEnd ?? input.value.length);
+		}
 		if (!session.canRewrite) { this.syncSearchControls(); return; }
 		const previousNav = this.activeNav;
 		const previousViewStateKey = this.getCardFlowViewStateKey();
@@ -8706,10 +8689,10 @@ export class KnomoView extends ItemView {
 			this.relationsPage.close(false);
 		}
 		if (this.mobileSearchPageOpen) {
-			if (typeof this.mobileSearchController.dismissForNavigation === "function") {
-				this.mobileSearchController.dismissForNavigation();
-			} else {
+			if ((mode === "things" || mode === "favorites") && mode === this.activeNav) {
 				this.closeMobileSearchPage();
+			} else {
+				this.mobileSearchController.dismissForNavigation();
 			}
 		}
 		if (this.activeNav === "time-buoy") {
@@ -8736,8 +8719,8 @@ export class KnomoView extends ItemView {
 		const opener = this.navigatorBridge?.openLeftSidebar;
 		if (opener) {
 			try {
-				const opened = await opener(isCurrent);
-				if (!isCurrent() || opened !== false) return;
+				const result = await opener(isCurrent);
+				if (!isCurrent() || (result !== false && result !== "unavailable")) return;
 			} catch {
 				if (!isCurrent()) return;
 				// 宿主左侧边栏不可用时回退至内部侧栏
@@ -9164,7 +9147,7 @@ export class KnomoView extends ItemView {
 			let current = false;
 			try {
 				const file = this.app.vault.getAbstractFileByPath(handle.sourcePath);
-				current = file instanceof TFile && await sha256Bytes(new TextEncoder().encode(await this.app.vault.read(file))) === handle.sourceRevision;
+				current = isVaultFile(file) && await sha256Bytes(new TextEncoder().encode(await this.app.vault.read(file))) === handle.sourceRevision;
 			} catch { current = false; }
 			if (!isCurrent()) return;
 			if (!current) this.restoredEditNeedsTarget = true;

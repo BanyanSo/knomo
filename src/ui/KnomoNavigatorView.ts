@@ -128,9 +128,7 @@ export class KnomoNavigatorView extends ItemView {
 			const nextTimeBuoy = this.deps.settingsService.getSettings().timeBuoyEnabled;
 			if (nextTimeBuoy !== this.renderedTimeBuoyEnabled) {
 				this.renderShell();
-				return;
 			}
-			this.syncSurfaceClasses();
 		}));
 
 		this.register(this.deps.trashStore.subscribe(() => {
@@ -295,10 +293,8 @@ export class KnomoNavigatorView extends ItemView {
 	private syncSurfaceClasses(): void {
 		if (!this.rootEl) return;
 		const doc = this.containerEl.doc;
-		const reduced = this.deps.settingsService.getSettings().reduceGlassEffects === true;
 		this.rootEl.toggleClass("is-sidebar-web-view", isNativeSidebarDocument(doc));
 		this.rootEl.toggleClass("is-mobile-panel", Platform.isMobile);
-		this.rootEl.toggleClass("knomo-reduce-glass", reduced);
 	}
 
 	private isPanelVisible(): boolean {

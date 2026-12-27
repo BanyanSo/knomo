@@ -53,7 +53,7 @@ export function stripLocalImageFragment(value: string): string {
 	return splitImageTargetFragment(value).target;
 }
 
-export function hasInvertImageFragment(fragment: string): boolean {
+function hasInvertImageFragment(fragment: string): boolean {
 	if (fragment.length === 0) {
 		return false;
 	}

@@ -2,6 +2,7 @@ import { applyComposerEdit, type ComposerInput } from "./ComposerEditor";
 import { registerComposerToolGesture } from "./ComposerToolGesture";
 import { getSuggestionNavigationIndex, guardSuggestionTouchClickThrough, scrollSuggestionIntoView } from "./composerSuggestInteraction";
 import type { App, EventRef, TAbstractFile, TFile } from "obsidian";
+import { isExternalFile } from "../utils/externalFile";
 
 import {
 	completeWikiLinkTriggerAtCursor,
@@ -463,34 +464,37 @@ export class KnomoWikiLinkSuggest {
 	private getVaultFileByPath(path: string): TAbstractFile | null {
 		const vault = this.app.vault;
 		if (typeof vault.getAbstractFileByPath === "function") {
-			return vault.getAbstractFileByPath(path);
+			const file = vault.getAbstractFileByPath(path);
+			return isExternalFile(file) ? null : file;
 		}
-		return vault.getMarkdownFiles().find((file) => file.path === path) ?? null;
+		return vault.getMarkdownFiles().find((file) => !isExternalFile(file) && file.path === path) ?? null;
 	}
 
 	private getSafeLinktext(suggestion: WikiLinkSuggestion, sourcePath: string): string | null {
 		const { file, path: displayedPath } = suggestion;
 		// 文件对象在重命名后会原地更新 path；必须同时核对展示路径、当前路径和 Vault 现存对象。
-		if (file.path !== displayedPath || this.getVaultFileByPath(displayedPath) !== file) {
+		if (isExternalFile(file) || file.path !== displayedPath || this.getVaultFileByPath(displayedPath) !== file) {
 			return null;
 		}
 		const linktext = this.app.metadataCache.fileToLinktext(file, sourcePath, true);
 		if (linktext.length === 0) {
 			return null;
 		}
-		const resolved = this.app.metadataCache.getFirstLinkpathDest(linktext, sourcePath);
+		const rawResolved = this.app.metadataCache.getFirstLinkpathDest(linktext, sourcePath);
+		const resolved = isExternalFile(rawResolved) ? null : rawResolved;
 		if (resolved === file) {
 			return linktext;
 		}
 		const fallback = displayedPath.replace(/\.md$/i, "");
-		const fallbackResolved = fallback === linktext
-			? resolved
+		const rawFallbackResolved = fallback === linktext
+			? rawResolved
 			: this.app.metadataCache.getFirstLinkpathDest(fallback, sourcePath);
+		const fallbackResolved = isExternalFile(rawFallbackResolved) ? null : rawFallbackResolved;
 		if (fallbackResolved === file) {
 			return fallback;
 		}
-		// 任一候选文本明确解析到别的文件时拒绝插入；仅在目标文件仍在原路径且两次均未解析时保留兼容行为。
-		if (resolved !== null || fallbackResolved !== null) {
+		// 任一候选文本明确解析到别的文件（含库外文件）时拒绝插入；仅在目标文件仍在原路径且两次均未解析时保留兼容行为。
+		if (rawResolved !== null || rawFallbackResolved !== null) {
 			return null;
 		}
 		return linktext;
@@ -517,7 +521,7 @@ export class KnomoWikiLinkSuggest {
 	private getFilesSnapshot(): TFile[] {
 		if (this.filesSnapshot === null) {
 			this.filesSnapshot = this.app.vault.getMarkdownFiles()
-				.filter((file) => !isKnomoInternalWikiLinkCandidate(file.path));
+				.filter((file) => !isExternalFile(file) && !isKnomoInternalWikiLinkCandidate(file.path));
 		}
 		return this.filesSnapshot;
 	}

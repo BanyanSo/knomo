@@ -1,7 +1,7 @@
-import { TFile, TFolder, type App } from "obsidian";
+import { TFolder, type App, type TFile } from "obsidian";
 import { favoriteLocation, type FavoriteCollection, type FavoriteItem } from "../types/favorite";
 import { assertVaultPath } from "./TrashSnapshotStore";
-import { ensureFolder, getParentFolderPath } from "../utils/vault";
+import { ensureFolder, getParentFolderPath, isVaultFile } from "../utils/vault";
 import { logContinuationFailure } from "../utils/continuationDiagnostics";
 
 const FILE_NAME = "knomo-favorite.json";
@@ -244,7 +244,7 @@ export class FavoriteStore {
 					fail(new Error("Favorites destination could not be confirmed after relocation."));
 				}
 			}
-			if (oldPath && oldPath !== this.currentPath() && this.app.vault.getAbstractFileByPath(oldPath) instanceof TFile) {
+			if (oldPath && oldPath !== this.currentPath() && isVaultFile(this.app.vault.getAbstractFileByPath(oldPath))) {
 				result.sourcePath = oldPath;
 			}
 			return result;
@@ -303,7 +303,7 @@ export class FavoriteStore {
 
 	private async inspect(path: string): Promise<WorkingCopy | null> {
 		const file = this.app.vault.getAbstractFileByPath(path);
-		if (file instanceof TFile) {
+		if (isVaultFile(file)) {
 			let text: string;
 			try { text = await this.app.vault.read(file); }
 			catch (error) { throw new FavoriteUnavailableError("Cannot read Favorites file at " + path, error); }

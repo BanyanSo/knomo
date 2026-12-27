@@ -28,7 +28,7 @@ export function isKnomoQuickCommand(value: unknown): value is KnomoQuickCommand 
 	return QUICK_COMMANDS.some(([id]) => id === value);
 }
 
-export function createKnomoQuickCommands(execute: (command: KnomoQuickCommand) => Promise<void>): Command[] {
+function createKnomoQuickCommands(execute: (command: KnomoQuickCommand) => Promise<void>): Command[] {
 	return QUICK_COMMANDS.map(([id, key, icon]) => ({
 		id,
 		name: t(key),

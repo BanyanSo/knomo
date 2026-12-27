@@ -3,6 +3,8 @@ import type { Side, Workspace, WorkspaceItem, WorkspaceLeaf, WorkspaceSidedock }
 
 import { KNOMO_VIEW_TYPE } from "../constants";
 
+export type OpenFixedLeftSidebarResult = "opened" | "cancelled" | "unavailable";
+
 export interface SidePanelSpec {
 	type: string;
 	side: Side;
@@ -20,7 +22,6 @@ export interface KnomoSidePanelControllerOptions<Leaf = WorkspaceLeaf> {
 	ensureSideLeaf(type: string, side: Side): Promise<Leaf>;
 	revealLeaf(leaf: Leaf): Promise<void>;
 	onMountFailed?(type: string, error: unknown): void;
-	onAvailabilityChanged?(): void;
 }
 
 export interface SideSplitLike {
@@ -177,24 +178,17 @@ export class KnomoSidePanelController<Leaf = WorkspaceLeaf> {
 		return task;
 	}
 
-	private markPanelAvailable(type: string): void {
-		if (!this.failedTypes.delete(type)) return;
-		this.options.onAvailabilityChanged?.();
+	markPanelAvailable(type: string): void {
+		this.failedTypes.delete(type);
 	}
 
 	private markPanelFailed(type: string, error: unknown): void {
-		const added = !this.failedTypes.has(type);
 		this.failedTypes.add(type);
-		if (added) {
-			this.options.onAvailabilityChanged?.();
-		}
 		this.options.onMountFailed?.(type, error);
 	}
 
 	private clearFailedPanels(): void {
-		if (this.failedTypes.size === 0) return;
 		this.failedTypes.clear();
-		this.options.onAvailabilityChanged?.();
 	}
 }
 
@@ -227,7 +221,7 @@ export function isWorkspaceKnomoMainLeaf(workspace: Workspace, leaf: WorkspaceLe
 	return typeof leaf.getViewState === "function" && leaf.getViewState().type === KNOMO_VIEW_TYPE;
 }
 
-export function isOverlaySideDrawer(split: SideSplitLike | null, doc: Document | null | undefined): boolean {
+function isOverlaySideDrawer(split: SideSplitLike | null, doc: Document | null | undefined): boolean {
 	if (!Platform.isMobile || split === null || typeof split.collapse !== "function") {
 		return false;
 	}
@@ -263,18 +257,19 @@ export function collapseOverlayDrawerForLeaf(
 
 /**
  * 固定打开左边侧边栏：
- * - 若目标导航面板已位于左侧，直接 revealLeaf 展开并激活；
+ * - 若目标导航面板已位于左侧，直接 revealLeaf 展开并激活，成功后通知清除失败状态；
  * - 若尚未挂载导航面板，通过控制器在左侧补建并展开；
  * - 若用户已将导航面板移至右侧，不误跳右侧，直接展开宿主 leftSplit；
- * - 均不可用时返回 false，由调用方决定是否降级回内部侧栏。
+ * - 被取消或失效时返回 "cancelled"（不回退），均不可用时返回 "unavailable"，由调用方决定是否降级回内部侧栏。
  */
 export async function openFixedLeftSidebar(
 	workspace: Workspace,
 	navigatorType: string,
 	openPanel?: (type: string, side: Side) => Promise<WorkspaceLeaf | null>,
 	isCurrent: () => boolean = () => true,
-): Promise<boolean> {
-	if (!isCurrent()) return false;
+	onLeftLeafRevealed?: () => void,
+): Promise<OpenFixedLeftSidebarResult> {
+	if (!isCurrent()) return "cancelled";
 	const leftSplit = workspace.leftSplit as SideSplitLike | null | undefined;
 	const leaves = typeof workspace.getLeavesOfType === "function"
 		? workspace.getLeavesOfType(navigatorType)
@@ -285,27 +280,28 @@ export async function openFixedLeftSidebar(
 	if (leftLeaf !== null) {
 		try {
 			await workspace.revealLeaf(leftLeaf);
-			return true;
+			onLeftLeafRevealed?.();
+			return isCurrent() ? "opened" : "cancelled";
 		} catch {
-			if (!isCurrent()) return false;
+			if (!isCurrent()) return "cancelled";
 			// 揭示失败且当前仍有效时继续尝试直接展开左侧边栏
 		}
 	} else if (leaves.length === 0 && openPanel) {
 		try {
 			const opened = await openPanel(navigatorType, "left");
-			if (!isCurrent()) return false;
+			if (!isCurrent()) return "cancelled";
 			if (opened !== null) {
-				return true;
+				return "opened";
 			}
 		} catch {
-			if (!isCurrent()) return false;
+			if (!isCurrent()) return "cancelled";
 			// 挂载失败且当前仍有效时尝试直接展开左侧边栏
 		}
 	}
-	if (!isCurrent()) return false;
+	if (!isCurrent()) return "cancelled";
 	if (leftSplit && typeof leftSplit.expand === "function") {
 		leftSplit.expand();
-		return true;
+		return "opened";
 	}
-	return false;
+	return "unavailable";
 }

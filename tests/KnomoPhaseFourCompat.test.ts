@@ -476,6 +476,8 @@ test("A12: 桌面端双链右键成功接管时先关闭已打开的 Knomo 卡�
 
 	const dom = new JSDOM("<a class='internal-link' data-href='Project#Plan' data-knomo-source-path='Daily/2026-06-15.md'>Plan</a>");
 	const globals = globalThis as unknown as { Element?: unknown; HTMLAnchorElement?: unknown };
+	const hasPrevElement = Object.prototype.hasOwnProperty.call(globalThis, "Element");
+	const hasPrevAnchor = Object.prototype.hasOwnProperty.call(globalThis, "HTMLAnchorElement");
 	const prevElement = globals.Element;
 	const prevAnchor = globals.HTMLAnchorElement;
 	const prevIsMobile = Platform.isMobile;
@@ -544,8 +546,304 @@ test("A12: 桌面端双链右键成功接管时先关闭已打开的 Knomo 卡�
 		]);
 	} finally {
 		Platform.isMobile = prevIsMobile;
-		globals.Element = prevElement;
-		globals.HTMLAnchorElement = prevAnchor;
+		if (hasPrevElement) globals.Element = prevElement;
+		else Reflect.deleteProperty(globalThis, "Element");
+		if (hasPrevAnchor) globals.HTMLAnchorElement = prevAnchor;
+		else Reflect.deleteProperty(globalThis, "HTMLAnchorElement");
+		dom.window.close();
+	}
+});
+
+test("回归（Bug 4）：TExternalFile 在 MonthlyProjectionCoordinator、KnomoWikiLinkSuggest、KnomoView、FavoriteStore 与 TrashSnapshotStore 中均被拒绝", async () => {
+	await ensureObsidianStub();
+	const obsidian = await import("obsidian");
+	const { Component, TFile } = obsidian;
+	const TExternalFile = (obsidian as unknown as {
+		TExternalFile: new (path?: string, realPath?: string) => TFile & { getRealPath(): string };
+	}).TExternalFile;
+	const { MonthlyProjectionCoordinator } = await import("../src/services/MonthlyProjectionCoordinator");
+	const { SelfWriteTracker } = await import("../src/services/SelfWriteTracker");
+	const { KnomoWikiLinkSuggest } = await import("../src/ui/KnomoWikiLinkSuggest");
+	const { KnomoView } = await import("../src/ui/KnomoView");
+	const { FavoriteStore } = await import("../src/services/FavoriteStore");
+	const { TrashSnapshotStore } = await import("../src/services/TrashSnapshotStore");
+
+	const makeVaultFile = (path: string) => {
+		const name = path.split("/").pop() ?? "";
+		const dot = name.lastIndexOf(".");
+		return Object.assign(new TFile(), {
+			path,
+			name,
+			basename: dot === -1 ? name : name.slice(0, dot),
+			extension: dot === -1 ? "" : name.slice(dot + 1),
+			stat: { mtime: 1, size: 10, ctime: 1 },
+		}) as unknown as TFile;
+	};
+
+	const externalDaily = new TExternalFile("Journal/2026-08-10.md", "C:/external/2026-08-10.md");
+	const externalMonthly = new TExternalFile("Monthly/2026-08.md", "C:/external/2026-08.md");
+	const externalWiki = new TExternalFile("Notes/Plan.md", "C:/external/Plan.md");
+	const vaultWiki = makeVaultFile("Vault/Plan.md");
+
+	// 1. MonthlyProjectionCoordinator 忽略库外 modify/create/delete/rename 事件，不触发 readBinary / updateDailyFile
+	const monthlyListeners = new Map<string, Array<(...args: unknown[]) => void>>();
+	let readBinaryCalls = 0;
+	let updateDailyCalls = 0;
+	let removeDailyCalls = 0;
+	const monthlyApp = {
+		workspace: {
+			layoutReady: true,
+			containerEl: {
+				doc: { visibilityState: "visible", addEventListener() {}, removeEventListener() {} },
+				win: {
+					setTimeout: globalThis.setTimeout.bind(globalThis),
+					clearTimeout: globalThis.clearTimeout.bind(globalThis),
+				},
+			},
+		},
+		vault: {
+			on: (name: string, cb: (...args: unknown[]) => void) => {
+				const list = monthlyListeners.get(name) ?? [];
+				list.push(cb);
+				monthlyListeners.set(name, list);
+				return {};
+			},
+			offref() {},
+			readBinary: async () => { readBinaryCalls += 1; return new ArrayBuffer(0); },
+			getAbstractFileByPath: () => null,
+		},
+	} as unknown as App;
+	const coordinator = new MonthlyProjectionCoordinator(monthlyApp, {
+		inputBuilder: {
+			getMonthlyPeriod: (path: string) => path.startsWith("Monthly/") ? "2026-08" : null,
+			usesSharedInventory: () => false,
+			updateDailyFile: async () => { updateDailyCalls += 1; return []; },
+			removeDailyPath: async () => { removeDailyCalls += 1; return []; },
+			getTargetPath: () => "Monthly/2026-08.md",
+		} as never,
+		selfWriteTracker: new SelfWriteTracker(),
+	});
+	const owner = new Component();
+	owner.load();
+	coordinator.start(owner);
+	try {
+		for (const event of ["modify", "create", "delete"] as const) {
+			for (const cb of monthlyListeners.get(event) ?? []) {
+				await cb(externalDaily);
+				await cb(externalMonthly);
+			}
+		}
+		for (const cb of monthlyListeners.get("rename") ?? []) {
+			await cb(externalDaily, "Journal/2026-08-09.md");
+		}
+		assert.equal(readBinaryCalls, 0, "库外文件事件不得触发 Monthly readBinary");
+		assert.equal(updateDailyCalls, 0, "库外文件事件不得触发 updateDailyFile");
+		assert.equal(removeDailyCalls, 0, "库外文件删除/重命名不得触发 removeDailyPath");
+	} finally {
+		owner.unload();
+	}
+
+	// 2. KnomoWikiLinkSuggest 排除库外 Markdown 候选，且 getSafeLinktext 在短名命中库外文件时回退全路径
+	const suggestApp = {
+		vault: {
+			getMarkdownFiles: () => [vaultWiki, externalWiki],
+			getAbstractFileByPath: (path: string) => path === vaultWiki.path ? vaultWiki : path === externalWiki.path ? externalWiki : null,
+			on: () => ({}),
+		},
+		metadataCache: {
+			fileToLinktext: (file: TFile) => file.basename,
+			getFirstLinkpathDest: (linktext: string) => {
+				if (linktext === "Plan") return externalWiki;
+				if (linktext === "Vault/Plan") return vaultWiki;
+				return null;
+			},
+		},
+	} as unknown as App;
+	const suggest = new KnomoWikiLinkSuggest(suggestApp, {
+		value: "",
+		selectionStart: 0,
+		selectionEnd: 0,
+		composer: { readOnly: false, composing: false },
+		closest: () => null,
+		focus: () => undefined,
+		setSelectionRange: () => undefined,
+		setAttr: () => undefined,
+		getAttr: () => null,
+		getAttribute: () => null,
+		setAttribute: () => undefined,
+		removeAttribute: () => undefined,
+	} as never, {
+		listboxId: "test-wiki-external",
+		getSourcePath: () => "Journal/2026-08-09.md",
+		onInputChanged: () => undefined,
+		closeTagSuggest: () => undefined,
+		registerVaultEvent: () => undefined,
+	});
+	const filesSnapshot = (suggest as unknown as { getFilesSnapshot(): TFile[] }).getFilesSnapshot();
+	assert.deepEqual(filesSnapshot, [vaultWiki], "[[ 双链候选列表必须排除 TExternalFile");
+	const safeLink = (suggest as unknown as {
+		getSafeLinktext(suggestion: { file: TFile; path: string }, sourcePath: string): string | null;
+	}).getSafeLinktext({ file: vaultWiki, path: vaultWiki.path }, "Journal/2026-08-09.md");
+	assert.equal(safeLink, "Vault/Plan", "短名解析到库外文件时应安全回退为库内完整路径");
+	const externalSafeLink = (suggest as unknown as {
+		getSafeLinktext(suggestion: { file: TFile; path: string }, sourcePath: string): string | null;
+	}).getSafeLinktext({ file: externalWiki, path: externalWiki.path }, "Journal/2026-08-09.md");
+	assert.equal(externalSafeLink, null, "库外文件本身不得生成合法双链");
+
+	// 3. KnomoView.validateRestoredDraft 与 registerConfirmedDailyFileEvents 忽略库外文件
+	let viewReadCalls = 0;
+	let checkedPaths: string[] = [];
+	const viewVaultListeners = new Map<string, (...args: unknown[]) => unknown>();
+	const mockView = Object.assign(Object.create(KnomoView.prototype), {
+		trashViewClosed: false,
+		inputEl: { composer: { capture: () => ({ valid: () => true }) } },
+		editingMemo: { catalog: { observationHandle: { sourcePath: externalDaily.path, sourceRevision: "rev-1" } } },
+		restoredEditNeedsTarget: false,
+		registerEvent: () => undefined,
+		checkConfirmedDailyFile: (path: string) => { checkedPaths.push(path); return Promise.resolve(); },
+		app: {
+			vault: {
+				on: (name: string, cb: (...args: unknown[]) => unknown) => { viewVaultListeners.set(name, cb); return {}; },
+				getAbstractFileByPath: () => externalDaily,
+				read: async () => { viewReadCalls += 1; return "external"; },
+			},
+		},
+	});
+	(KnomoView.prototype as unknown as { registerConfirmedDailyFileEvents(): void }).registerConfirmedDailyFileEvents.call(mockView);
+	await viewVaultListeners.get("modify")?.(externalDaily);
+	await viewVaultListeners.get("delete")?.(externalDaily);
+	await viewVaultListeners.get("create")?.(externalDaily);
+	await viewVaultListeners.get("rename")?.(externalDaily, "Journal/old.md");
+	assert.deepEqual(checkedPaths, [], "库外文件事件不得进入 KnomoView.checkConfirmedDailyFile");
+	await (KnomoView.prototype as unknown as { validateRestoredDraft(draft: unknown): Promise<void> }).validateRestoredDraft.call(mockView, {
+		editingMemo: mockView.editingMemo,
+	});
+	assert.equal(viewReadCalls, 0, "恢复草稿校验不得读取 TExternalFile");
+	assert.equal(mockView.restoredEditNeedsTarget, true);
+
+	// 4. FavoriteStore 与 TrashSnapshotStore 拒绝将 TExternalFile 当作内部存储文件
+	const externalFav = new TExternalFile("Monthly/knomo-favorite.json", "C:/external/knomo-favorite.json");
+	const favStore = new FavoriteStore({
+		workspace: { layoutReady: true },
+		vault: {
+			configDir: ".obsidian",
+			getAbstractFileByPath: () => externalFav,
+			adapter: { exists: async () => true },
+			read: async () => { throw new Error("Must not read external favorite"); },
+		},
+	} as unknown as App, () => "Monthly");
+	await assert.rejects(() => (favStore as unknown as { inspect(path: string): Promise<unknown> }).inspect("Monthly/knomo-favorite.json"));
+
+	const externalTrash = new TExternalFile("Monthly/knomo-trash.json", "C:/external/knomo-trash.json");
+	const trashStore = new TrashSnapshotStore({
+		workspace: { layoutReady: true },
+		vault: {
+			getAbstractFileByPath: () => externalTrash,
+			adapter: { exists: async () => true },
+			read: async () => { throw new Error("Must not read external trash"); },
+		},
+	} as unknown as App, () => "Monthly");
+	const trashQuery = await trashStore.query();
+	assert.equal(trashQuery.errors.length, 1);
+});
+
+test("回归（Bug 5 与 #invert 补齐）：含转义 # 的本地图片在卡片预览中被保留，支持 ![300x200] 双维尺寸且只读快照保留 is-inverted", async () => {
+	await ensureObsidianStub();
+	const { JSDOM } = await import("jsdom");
+	const { TFile } = await import("obsidian");
+	const { parseMemoCardPreviewLite, resolveMemoPreviewImages } = await import("../src/ui/MemoCardPreview");
+	const { ImageResourceCache } = await import("../src/ui/ImageResourceCache");
+	const { renderMemoCardImages, retainReadonlyCardImages } = await import("../src/ui/KnomoCardImages");
+	const { attachDomHelpers } = await import("./helpers/domHelpers");
+
+	// 1. 文件名含转义 # 与 %23 的本地图片及 ![300x200](a.png#invert) 双维尺寸正则
+	const content = [
+		"![[issue\\#1.png#invert]]",
+		"![](issue\\#1.png#invert)",
+		"![](issue%231.png#invert)",
+		"![300x200](a.png#invert)",
+		"![remote](https://example.com/pic.png?w=200#invert)",
+	].join(" ");
+	const lite = parseMemoCardPreviewLite(content);
+	assert.equal(lite.text, "");
+	assert.deepEqual(lite.imageRefs.map((ref) => ({
+		path: ref.path,
+		alt: ref.alt,
+		invert: ref.invert ?? false,
+		isRemote: ref.isRemote,
+	})), [
+		{ path: "issue#1.png", alt: "", invert: true, isRemote: false },
+		{ path: "issue#1.png", alt: "", invert: true, isRemote: false },
+		{ path: "issue%231.png", alt: "", invert: true, isRemote: false },
+		{ path: "a.png", alt: "", invert: true, isRemote: false },
+		{ path: "https://example.com/pic.png?w=200", alt: "remote", invert: true, isRemote: true },
+	]);
+
+	const hashImageFile = Object.assign(new TFile(), {
+		path: "Assets/issue#1.png",
+		name: "issue#1.png",
+		basename: "issue#1",
+		extension: "png",
+		stat: { mtime: 42, size: 10, ctime: 0 },
+	}) as unknown as TFile;
+	const aImageFile = Object.assign(new TFile(), {
+		path: "Assets/a.png",
+		name: "a.png",
+		basename: "a",
+		extension: "png",
+		stat: { mtime: 42, size: 10, ctime: 0 },
+	}) as unknown as TFile;
+	const previewApp = {
+		metadataCache: {
+			getFirstLinkpathDest: (target: string) => target === "issue#1.png" ? hashImageFile : target === "a.png" ? aImageFile : null,
+		},
+		vault: {
+			getResourcePath: (file: TFile) => `app://${file.path.replace(/#/g, "%23")}`,
+		},
+	} as unknown as App;
+	const resolved = resolveMemoPreviewImages(lite, "Daily/2026-06-15.md", previewApp, new ImageResourceCache());
+	assert.equal(resolved.images[0].unresolved, undefined);
+	assert.equal(resolved.images[0].resourcePath, "Assets/issue#1.png");
+	assert.equal(resolved.images[0].url, "app://Assets/issue%231.png?knomo-mtime=42");
+	assert.equal(resolved.images[0].invert, true);
+	assert.equal(resolved.images[3].alt, "");
+	assert.equal(resolved.images[3].url, "app://Assets/a.png?knomo-mtime=42");
+
+	// 2. retainReadonlyCardImages 在只读过渡快照中保留 is-inverted 类（且非反色图片清除该类）
+	const dom = new JSDOM("<!doctype html><body><div id='src'></div><div id='snap'></div></body>");
+	attachDomHelpers(dom.window);
+	const oldElement = Object.getOwnPropertyDescriptor(global, "HTMLElement");
+	Object.defineProperty(global, "HTMLElement", { configurable: true, value: dom.window.HTMLElement });
+	try {
+		const sourceEl = dom.window.document.getElementById("src")!;
+		const memo = { id: "memo-inv", contentSnapshot: "", dailyRef: { path: "Daily/2026-06-15.md" } } as never;
+		const rendered = renderMemoCardImages(sourceEl, memo, [
+			{ raw: "![[a.png#invert]]", path: "a.png", url: "app://Assets/a.png", resourcePath: "Assets/a.png", isRemote: false, invert: true, start: 0, end: 17 },
+			{ raw: "![[b.png]]", path: "b.png", url: "app://Assets/b.png", resourcePath: "Assets/b.png", isRemote: false, invert: false, start: 18, end: 28 },
+		], { previewLabel: "Preview", unavailableLabel: "Unavailable" })!;
+
+		for (const item of rendered.loadItems) {
+			Object.defineProperty(item.imageEl, "complete", { configurable: true, value: true });
+			Object.defineProperty(item.imageEl, "naturalWidth", { configurable: true, value: 120 });
+			item.imageEl.setAttribute("src", item.src);
+			item.onLoad?.();
+		}
+
+		const snapshotEl = sourceEl.cloneNode(true) as HTMLElement;
+		// 故意清空第一个快照节点的 is-inverted、给第二个快照节点误加 is-inverted，验证 retainReadonlyCardImages 正确同步
+		const snapItems = Array.from(snapshotEl.querySelectorAll<HTMLElement>(".knomo-card-image-item"));
+		snapItems[0].classList.remove("is-inverted");
+		snapItems[1].classList.add("is-inverted");
+
+		retainReadonlyCardImages(sourceEl, snapshotEl);
+
+		assert.equal(snapItems[0].classList.contains("is-inverted"), true, "反色图片只读快照外层必须保留 is-inverted");
+		assert.equal(snapItems[0].querySelector("img")?.classList.contains("is-inverted"), true, "反色图片只读快照 img 必须保留 is-inverted");
+		assert.equal(snapItems[1].classList.contains("is-inverted"), false, "非反色图片只读快照外层不得残留 is-inverted");
+		assert.equal(snapItems[1].querySelector("img")?.classList.contains("is-inverted"), false, "非反色图片只读快照 img 不得残留 is-inverted");
+	} finally {
+		if (oldElement) Object.defineProperty(global, "HTMLElement", oldElement);
+		else Reflect.deleteProperty(global, "HTMLElement");
 		dom.window.close();
 	}
 });

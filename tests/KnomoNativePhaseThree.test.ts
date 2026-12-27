@@ -13,60 +13,13 @@ import { KnomoViewStateController } from "../src/ui/KnomoViewStateController";
 import { MobileSearchController, type MobileSearchPage } from "../src/ui/MobileSearchController";
 import { SearchSession } from "../src/ui/SearchSession";
 import { buildQuickFilterState, EMPTY_QUICK_FILTER_STATE, type KnomoQuickFilterCommand, type KnomoQuickFilterState } from "../src/ui/KnomoQuickFilterView";
+import { createDeferred } from "./helpers/deferred";
+import { attachDomHelpers } from "./helpers/domHelpers";
 import { ensureObsidianStub } from "./helpers/obsidianStub";
 
-function deferred<T>() {
-	let resolve!: (value: T) => void;
-	let reject!: (error: Error) => void;
-	const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
-	return { promise, resolve, reject };
-}
-
-function attachDomHelpers(win: JSDOM["window"]): void {
-	const doc = win.document;
-	interface ElOptions { cls?: string; text?: string; attr?: Record<string, string> }
-	Object.assign(win.HTMLElement.prototype, {
-		instanceOf(this: HTMLElement, type: typeof HTMLElement) { return this instanceof type; },
-		addClass(this: HTMLElement, ...names: string[]) {
-			for (const name of names) {
-				for (const part of name.split(/\s+/u).filter(Boolean)) this.classList.add(part);
-			}
-		},
-		removeClass(this: HTMLElement, ...names: string[]) {
-			for (const name of names) {
-				for (const part of name.split(/\s+/u).filter(Boolean)) this.classList.remove(part);
-			}
-		},
-		hasClass(this: HTMLElement, name: string) { return this.classList.contains(name); },
-		toggleClass(this: HTMLElement, name: string, force: boolean) { this.classList.toggle(name, force); },
-		find(this: HTMLElement, selector: string) { return this.querySelector(selector); },
-		findAll(this: HTMLElement, selector: string) { return Array.from(this.querySelectorAll(selector)); },
-		getAttr(this: HTMLElement, name: string) { return this.getAttribute(name); },
-		setAttr(this: HTMLElement, name: string, value: string) { this.setAttribute(name, value); },
-		setText(this: HTMLElement, value: string) { this.textContent = value; },
-		getText(this: HTMLElement) { return this.textContent ?? ""; },
-		empty(this: HTMLElement) { this.replaceChildren(); },
-		detach(this: HTMLElement) { this.remove(); },
-		setCssProps(this: HTMLElement, props: Record<string, string>) {
-			for (const [key, value] of Object.entries(props)) this.style.setProperty(key, value);
-		},
-		createEl(this: HTMLElement, tag: string, options: ElOptions = {}) {
-			const el = doc.createElement(tag);
-			if (options.cls) el.className = options.cls;
-			if (options.text !== undefined) el.textContent = options.text;
-			for (const [key, value] of Object.entries(options.attr ?? {})) el.setAttribute(key, value);
-			this.appendChild(el);
-			return el;
-		},
-		createDiv(this: HTMLElement, options: ElOptions = {}) { return this.createEl("div", options); },
-		createSpan(this: HTMLElement, options: ElOptions = {}) { return this.createEl("span", options); },
-	});
-}
-
-test("A1/A2: 双栏自动挂载、失败互不影响、换边收起实际抽屉且桌面按需打开", async () => {
+test("A1/A2: 双栏挂载失败互不影响、右栏命令恢复且桌面按需打开", async () => {
 	await ensureObsidianStub();
-	const { Platform, WorkspaceMobileDrawer, WorkspaceSidedock } = await import("obsidian");
-	const { KnomoSidePanelController, collapseOverlayDrawerForLeaf } = await import("../src/ui/KnomoSidePanelController");
+	const { KnomoSidePanelController } = await import("../src/ui/KnomoSidePanelController");
 
 	interface FakeLeaf { id: string; type: string; side?: Side }
 	const state = {
@@ -106,12 +59,7 @@ test("A1/A2: 双栏自动挂载、失败互不影响、换边收起实际抽屉�
 		onMountFailed: (type) => { state.failures.push(type); },
 	});
 
-	// 1. 普通笔记冷启动不创建左/右任一面板
-	controller.syncWorkspaceState();
-	await new Promise((r) => setTimeout(r, 0));
-	assert.deepEqual(state.ensureCalls, []);
-
-	// 2. 首次进入原生 Knomo：同时补建左右面板；右栏失败不影响左栏挂载
+	// 1. 首次进入原生 Knomo：同时补建左右面板；右栏失败不影响左栏挂载
 	const mainLeaf: FakeLeaf = { id: "knomo-1", type: KNOMO_VIEW_TYPE };
 	state.active = mainLeaf;
 	state.knomoVisible = true;
@@ -127,36 +75,13 @@ test("A1/A2: 双栏自动挂载、失败互不影响、换边收起实际抽屉�
 	assert.equal(controller.isPanelUnavailable(KNOMO_NAVIGATOR_VIEW_TYPE), false);
 	assert.deepEqual(state.revealCalls, []);
 
-	// 3. 用户执行「打开筛选侧栏」命令：补建并 revealLeaf，成功后恢复可用
+	// 2. 用户执行「打开筛选侧栏」命令：补建并 revealLeaf，成功后恢复可用
 	const openedRight = await controller.openPanel(KNOMO_QUICK_FILTER_VIEW_TYPE, "right");
 	assert.ok(openedRight);
 	assert.equal(state.revealCalls.length, 1);
 	assert.equal(controller.isPanelUnavailable(KNOMO_QUICK_FILTER_VIEW_TYPE), false);
 
-	// 4. 用户把右栏换到左侧并留在 Knomo：不重复创建也不切回；关闭后再切普通笔记并重入才补缺
-	openedRight.side = "left";
-	controller.syncWorkspaceState({ id: "file-explorer", type: "file-explorer", side: "right" });
-	controller.syncWorkspaceState(mainLeaf);
-	await new Promise((r) => setTimeout(r, 0));
-	assert.equal(state.ensureCalls.length, 3);
-
-	// 手动关闭右栏：本次停留期间不补建，切回普通笔记再重新进入 Knomo 时只补缺右栏
-	state.leaves = state.leaves.filter((leaf) => leaf.type !== KNOMO_QUICK_FILTER_VIEW_TYPE);
-	controller.syncWorkspaceState(mainLeaf);
-	await new Promise((r) => setTimeout(r, 0));
-	assert.equal(state.ensureCalls.length, 3);
-
-	state.active = { id: "note-2", type: "markdown" };
-	state.knomoVisible = false;
-	controller.syncWorkspaceState(state.active);
-	state.active = mainLeaf;
-	state.knomoVisible = true;
-	controller.syncWorkspaceState(mainLeaf);
-	await new Promise((r) => setTimeout(r, 0));
-	assert.equal(state.ensureCalls.length, 4);
-	assert.deepEqual(state.ensureCalls[3], { type: KNOMO_QUICK_FILTER_VIEW_TYPE, side: "right" });
-
-	// 5. 桌面端不自动挂载，仅通过命令按需打开
+	// 3. 桌面端不自动挂载，仅通过命令按需打开
 	state.nativeMobile = false;
 	state.leaves = [];
 	state.active = { id: "note-3", type: "markdown" };
@@ -166,37 +91,10 @@ test("A1/A2: 双栏自动挂载、失败互不影响、换边收起实际抽屉�
 	state.knomoVisible = true;
 	controller.syncWorkspaceState(mainLeaf);
 	await new Promise((r) => setTimeout(r, 0));
-	assert.equal(state.ensureCalls.length, 4);
+	assert.equal(state.ensureCalls.length, 3);
 	const desktopRight = await controller.openPanel(KNOMO_QUICK_FILTER_VIEW_TYPE, "right");
 	assert.ok(desktopRight);
-	assert.equal(state.ensureCalls.length, 5);
-
-	// 6. 换边后收起实际所在覆盖式抽屉；桌面/常驻分栏不收起
-	const dom = new JSDOM("<!doctype html><body class='is-sidebar-web-view'></body>");
-	const prevMobile = Platform.isMobile;
-	try {
-		Object.assign(Platform, { isMobile: true });
-		const leftDrawer = new WorkspaceMobileDrawer();
-		const rightDrawer = new WorkspaceMobileDrawer();
-		leftDrawer.collapsed = false;
-		rightDrawer.collapsed = false;
-		const workspace = { leftSplit: leftDrawer, rightSplit: rightDrawer };
-		const swappedRightViewLeaf = { parent: leftDrawer, getRoot: () => leftDrawer };
-		assert.equal(collapseOverlayDrawerForLeaf(workspace as never, swappedRightViewLeaf as never, dom.window.document), true);
-		assert.equal(leftDrawer.collapsed, true);
-		assert.equal(rightDrawer.collapsed, false);
-
-		Object.assign(Platform, { isMobile: false });
-		const desktopRightSplit = new WorkspaceSidedock();
-		desktopRightSplit.collapsed = false;
-		const desktopWorkspace = { leftSplit: new WorkspaceSidedock(), rightSplit: desktopRightSplit };
-		const desktopLeaf = { parent: desktopRightSplit, getRoot: () => desktopRightSplit };
-		assert.equal(collapseOverlayDrawerForLeaf(desktopWorkspace as never, desktopLeaf as never, dom.window.document), false);
-		assert.equal(desktopRightSplit.collapsed, false);
-	} finally {
-		Object.assign(Platform, { isMobile: prevMobile });
-		dom.window.close();
-	}
+	assert.equal(state.ensureCalls.length, 4);
 });
 
 test("A3/A4/A9: 右栏严格四区、无重复导航、IME 选词不提交、未提交不改主列表、仅生效时收起抽屉", async () => {
@@ -240,10 +138,6 @@ test("A3/A4/A9: 右栏严格四区、无重复导航、IME 选词不提交、未
 		let executeResult = true;
 
 		const view = new KnomoQuickFilterView(leaf as never, {
-			settingsService: {
-				getSettings: () => ({ reduceGlassEffects: false }),
-				onChanged: () => () => undefined,
-			} as never,
 			getFilterState: () => currentState,
 			subscribeFilterState: (listener) => {
 				listeners.add(listener);
@@ -332,16 +226,13 @@ test("A3/A4/A9: 右栏严格四区、无重复导航、IME 选词不提交、未
 
 		// 主视图发布加载状态与已生效摘要时，右栏正确反映
 		currentState = {
-			hasTargetView: true,
 			appliedQuery: "项目",
 			activeDateFilter: "week",
 			activeScope: null,
-			contextLabel: t("nav.things"),
 			summaryText: `${t("nav.things")} · ${t("filterSummary.searchCondition", { query: "项目" })} · ${t("date.week")}`,
 			canClear: true,
 			pending: true,
 			failed: false,
-			busy: false,
 		};
 		emitState();
 		assert.equal(currentSection.hasAttribute("hidden"), false);
@@ -366,14 +257,14 @@ test("A3/A4/A9: 右栏严格四区、无重复导航、IME 选词不提交、未
 	}
 });
 
-test("A4: 右栏动作经 KnomoQuickCommandController 合并并发创建、只执行最后有效动作、双主视图与读状态指向同一目标", async () => {
+test("A4: 右栏筛选命令经 KnomoQuickCommandController 合并并发创建并只执行最后有效动作", async () => {
 	await ensureObsidianStub();
 	interface Leaf { id: string; side?: Side }
 	const leaves: Leaf[] = [];
 	let activeLeaf: Leaf | null = null;
 	const opened: string[] = [];
 	const invoked: KnomoQuickFilterCommand[] = [];
-	const createGate = deferred<void>();
+	const createGate = createDeferred<void>();
 	const mainView = {
 		waitForQuickCommands: async () => true,
 		isBusyForCommand: () => false,
@@ -407,23 +298,16 @@ test("A4: 右栏动作经 KnomoQuickCommandController 合并并发创建、只�
 	assert.deepEqual(opened, ["main-1"]);
 	assert.deepEqual(results, [false, false, true]);
 	assert.deepEqual(invoked, [{ type: "search", query: "最终关键词" }]);
-
-	// 双主视图：切到右栏时 selectTargetLeaf 仍锁定上次活动的主视图 2
-	const leaf2: Leaf = { id: "main-2" };
-	leaves.push(leaf2);
-	activeLeaf = leaf2;
-	controller.activeLeafChanged(leaf2);
-	const rightSideLeaf: Leaf = { id: "right-panel", side: "right" };
-	activeLeaf = rightSideLeaf;
-	controller.activeLeafChanged(rightSideLeaf);
-	assert.equal(controller.selectTargetLeaf(), leaf2);
 });
 
-test("A5/A9: 主视图筛选联动全场景（集合保留、手写日期替换、内容范围、那年今日、废纸篓转活动搜索、集合/统计/普通清除、编辑保护）", async () => {
+test("A5/A9: 主视图筛选联动全场景（集合保留、真实 MobileSearchController 集合清除、手写日期替换、内容范围、那年今日、废纸篓转活动搜索、统计清除、编辑保护）", async () => {
 	await ensureObsidianStub();
 	const { KnomoView } = await import("../src/ui/KnomoView");
 
 	async function createViewHarness(layout: "desktop-wide" | "mobile") {
+		const dom = new JSDOM("<!doctype html><body><div id='root'></div></body>");
+		attachDomHelpers(dom.window);
+		const root = dom.window.document.getElementById("root")!;
 		const events: string[] = [];
 		const editorState = { selection: EditorSelection.single(1, 4) };
 		const input = {
@@ -431,76 +315,75 @@ test("A5/A9: 主视图筛选联动全场景（集合保留、手写日期替换�
 			composer: { composing: false, view: { state: editorState, focus: () => { events.push("focus"); } } },
 		};
 		const stateController = new KnomoViewStateController();
-		const mobileSession = new SearchSession();
-		const mobileSearch = {
-			isOpen: false,
-			session: mobileSession,
-			input: { value: "" } as { value: string },
-			get searchQuery() { return mobileSession.applied.input; },
-			set searchQuery(v: string) { mobileSession.updateDraft(v); mobileSession.submit(); },
-			get searchDateFilter() { return mobileSession.applied.shortcut; },
-			set searchDateFilter(f: typeof mobileSession.applied.shortcut) {
-				mobileSession.applied.shortcut = f;
-				mobileSession.applied.dateOrigin = f ? "shortcut" : null;
-			},
-			searchRecordStatsFilter: null as import("../src/ui/viewFilters").RecordStatsSearchFilter | null,
-			syncFromExternalSession: (applied: { input: string; shortcut: typeof mobileSession.applied.shortcut }) => {
-				mobileSession.updateDraft(applied.input);
-				mobileSession.submit();
-				if (applied.shortcut !== null) {
-					mobileSession.applied.date = null;
-					mobileSession.applied.dateRange = undefined;
-					mobileSession.applied.shortcut = applied.shortcut;
-					mobileSession.applied.dateOrigin = "shortcut";
-				}
-			},
-			applyExternalQuery: (query: string, opts?: { openIfClosed?: boolean; focusInput?: boolean }) => {
-				events.push(`mobile-query:${query}:focus=${opts?.focusInput}`);
-				if (opts?.openIfClosed) mobileSearch.isOpen = true;
-				mobileSession.updateDraft(query);
-				mobileSession.submit();
-				mobileSearch.input.value = mobileSession.draft.text;
+		const coverage = { kind: "complete" as const, coveredFromDate: "2026-01-01", pendingFileCount: 0, coveredFileCount: 1, totalFileCount: 1 };
+		let clearScopedCalls = 0;
+		let dismissCalls = 0;
+		const mobileSearch = new MobileSearchController({
+			batchSize: 20,
+			debounceMs: 50,
+			getScopedContext: () => {
 				if (stateController.activeNav === "things" || stateController.activeNav === "favorites") {
-					stateController.searchQuery = mobileSession.applied.input;
-					stateController.searchDateFilter = mobileSession.applied.shortcut;
+					return { activeNav: stateController.activeNav, activeTag: stateController.activeTag, activeTagKey: stateController.activeTagKey };
 				}
-				return true;
+				return undefined;
 			},
-			applyExternalDateShortcut: (filter: NonNullable<typeof mobileSession.applied.shortcut>, opts?: { openIfClosed?: boolean; focusInput?: boolean }) => {
-				events.push(`mobile-date:${filter}:focus=${opts?.focusInput}`);
-				if (opts?.openIfClosed) mobileSearch.isOpen = true;
-				mobileSession.toggleShortcut(filter);
-				mobileSearch.input.value = mobileSession.draft.text;
-				if (stateController.activeNav === "things" || stateController.activeNav === "favorites") {
-					stateController.searchQuery = mobileSession.applied.input;
-					stateController.searchDateFilter = mobileSession.applied.shortcut;
-				}
-				return true;
+			getSourceScope: () => stateController.scopeFilter,
+			syncScopedSearch: (query, date) => {
+				if (stateController.activeNav !== "things" && stateController.activeNav !== "favorites") return;
+				stateController.searchQuery = query;
+				stateController.searchDateFilter = date;
 			},
-			clearAdditionalFilters: () => {
-				events.push("mobile-clear-additional");
-				const preserved = mobileSearch.searchRecordStatsFilter;
-				mobileSession.reset();
-				mobileSearch.searchRecordStatsFilter = preserved;
-				mobileSearch.input.value = "";
-				return true;
+			getWindow: () => dom.window as unknown as Window,
+			getDocument: () => dom.window.document,
+			getRootEl: () => root,
+			isMobileLayout: () => layout === "mobile",
+			registerDomEvent: (target, type, listener) => target.addEventListener(type, listener as EventListener),
+			createHiddenText: (container, name, text) => {
+				const id = `hidden-${name}`;
+				container.createSpan({ attr: { id }, text });
+				return id;
 			},
-			dismissForNavigation: () => {
-				events.push("mobile-dismiss");
-				mobileSearch.isOpen = false;
-				mobileSession.reset();
-				mobileSearch.searchRecordStatsFilter = null;
-				mobileSearch.input.value = "";
-			},
-			resetState: () => {
-				mobileSession.reset();
-				mobileSearch.searchRecordStatsFilter = null;
-				mobileSearch.input.value = "";
-			},
-			closePage: () => {
-				events.push("mobile-close-page");
-				mobileSearch.isOpen = false;
-			},
+			filterMemos: (memos) => [...memos],
+			renderMemoCard: (container, memo) => container.createDiv({ cls: "knomo-card", text: memo.id }),
+			clearMarkdown: () => undefined,
+			clearImages: () => undefined,
+			setCardFlowPaused: () => undefined,
+			closeSurroundingChrome: () => undefined,
+			closeCardMenu: () => undefined,
+			syncRootState: () => undefined,
+			getCardFlowScrollTop: () => 0,
+			restoreCardFlowScrollTop: () => undefined,
+			restoreElementScrollTop: () => undefined,
+			handleMarkdownInternalLinkClick: () => undefined,
+			handleTaskCheckboxClick: () => undefined,
+			handleTaskCheckboxChange: () => undefined,
+			loadRemoteResults: async () => ({
+				items: [],
+				nextCursor: null,
+				coverage,
+				catalogRevision: 1,
+				readState: "ready",
+				status: { content: "ready", catalog: "complete", projection: "ready" },
+				invalidated: false,
+				lifecycle: { state: "ready", persistent: true, writable: true, reason: null },
+				capabilities: {} as never,
+				degraded: false,
+			}),
+		});
+		const origClearScoped = mobileSearch.clearScopedSearchAndClosePage.bind(mobileSearch);
+		mobileSearch.clearScopedSearchAndClosePage = () => {
+			clearScopedCalls += 1;
+			return origClearScoped();
+		};
+		const origDismiss = mobileSearch.dismissForNavigation.bind(mobileSearch);
+		mobileSearch.dismissForNavigation = () => {
+			dismissCalls += 1;
+			return origDismiss();
+		};
+		const origApplyDate = mobileSearch.applyExternalDateShortcut.bind(mobileSearch);
+		mobileSearch.applyExternalDateShortcut = (filter, opts) => {
+			events.push(`mobile-date:${filter}:focus=${opts?.focusInput}`);
+			return origApplyDate(filter, opts);
 		};
 		let resetAllCalls = 0;
 		const relationsPage = { isOpen: false, close: () => { relationsPage.isOpen = false; events.push("close-relations"); } };
@@ -523,7 +406,7 @@ test("A5/A9: 主视图筛选联动全场景（集合保留、手写日期替换�
 			viewStateController: stateController,
 			mobileSearchController: mobileSearch,
 			relationsPage,
-			popupState: new KnomoPopupState(() => { throw new Error("unexpected"); }),
+			popupState: new KnomoPopupState(() => dom.window as unknown as Window),
 			settingsService: { getSettings: () => ({ timeBuoyEnabled: true }) },
 			randomReunionController: { cancelPending: () => {} },
 			shuffleDayController: { cancelPending: () => {} },
@@ -573,151 +456,181 @@ test("A5/A9: 主视图筛选联动全场景（集合保留、手写日期替换�
 				return KnomoView.prototype["resetToAllNotes"].call(this);
 			},
 		});
-		return { view, stateController, mobileSearch, mobileSession, relationsPage, events, getResetAllCalls: () => resetAllCalls };
+		return {
+			view,
+			stateController,
+			mobileSearch,
+			relationsPage,
+			events,
+			getResetAllCalls: () => resetAllCalls,
+			getClearScopedCalls: () => clearScopedCalls,
+			getDismissCalls: () => dismissCalls,
+			close: () => dom.window.close(),
+		};
 	}
 
 	// 1. 桌面端：勾事记搜「项目」+ 清除筛选留在勾事记，不调用 resetToAllNotes
 	{
 		const h = await createViewHarness("desktop-wide");
-		h.stateController.activeNav = "things";
-		h.stateController.activeTag = "工作";
-		h.stateController.activeTagKey = "工作";
-		assert.equal(h.view.executeQuickFilterCommand({ type: "search", query: "项目" }), true);
-		assert.equal(h.stateController.activeNav, "things");
-		assert.equal(h.stateController.searchQuery, "项目");
-		assert.equal(h.stateController.activeTagKey, "工作");
-		const summaryBeforeClear = h.view.getQuickFilterState();
-		assert.equal(summaryBeforeClear.canClear, true);
-		assert.ok(summaryBeforeClear.summaryText?.includes(t("nav.things")));
-		assert.ok(summaryBeforeClear.summaryText?.includes("项目"));
+		try {
+			h.stateController.activeNav = "things";
+			h.stateController.activeTag = "工作";
+			h.stateController.activeTagKey = "工作";
+			assert.equal(h.view.executeQuickFilterCommand({ type: "search", query: "项目" }), true);
+			assert.equal(h.stateController.activeNav, "things");
+			assert.equal(h.stateController.searchQuery, "项目");
+			assert.equal(h.stateController.activeTagKey, "工作");
+			const summaryBeforeClear = h.view.getQuickFilterState();
+			assert.equal(summaryBeforeClear.canClear, true);
+			assert.ok(summaryBeforeClear.summaryText?.includes(t("nav.things")));
+			assert.ok(summaryBeforeClear.summaryText?.includes("项目"));
 
-		assert.equal(h.view.executeQuickFilterCommand({ type: "clear" }), true);
-		assert.equal(h.stateController.activeNav, "things");
-		assert.equal(h.stateController.searchQuery, "");
-		assert.equal(h.stateController.activeTagKey, null);
-		assert.equal(h.getResetAllCalls(), 0, "集合内清除不得调用全局 resetToAllNotes");
-		assert.equal(h.view.getQuickFilterState().canClear, false);
-		assert.equal(h.view.getQuickFilterState().summaryText, null);
+			assert.equal(h.view.executeQuickFilterCommand({ type: "clear" }), true);
+			assert.equal(h.stateController.activeNav, "things");
+			assert.equal(h.stateController.searchQuery, "");
+			assert.equal(h.stateController.activeTagKey, null);
+			assert.equal(h.getResetAllCalls(), 0, "集合内清除不得调用全局 resetToAllNotes");
+			assert.equal(h.view.getQuickFilterState().canClear, false);
+			assert.equal(h.view.getQuickFilterState().summaryText, null);
+		} finally { h.close(); }
 	}
 
-	// 2. 移动端：拾星集点「本周」保留拾星集与排序，清除回到拾星集且保留排序，不弹出键盘
+	// 2. 移动端：拾星集点「本周」保留拾星集与排序，清除走真实 MobileSearchController.clearScopedSearchAndClosePage() 回到拾星集且不弹键盘
 	{
 		const h = await createViewHarness("mobile");
-		h.stateController.activeNav = "favorites";
-		h.view.favoriteSort = "starred";
-		assert.equal(h.view.executeQuickFilterCommand({ type: "date", filter: "week" }), true);
-		assert.equal(h.mobileSearch.isOpen, true);
-		assert.equal(h.events.includes("mobile-date:week:focus=false"), true);
-		assert.equal(h.stateController.activeNav, "favorites");
-		assert.equal(h.view.favoriteSort, "starred");
-		assert.equal(h.view.getQuickFilterState().activeDateFilter, "week");
-		assert.ok(h.view.getQuickFilterState().summaryText?.includes(t("favorite.title")));
+		try {
+			h.stateController.activeNav = "favorites";
+			h.view.favoriteSort = "starred";
+			assert.equal(h.view.executeQuickFilterCommand({ type: "date", filter: "week" }), true);
+			await new Promise((r) => setTimeout(r, 0));
+			assert.equal(h.mobileSearch.isOpen, true);
+			assert.equal(h.events.includes("mobile-date:week:focus=false"), true);
+			assert.equal(h.stateController.activeNav, "favorites");
+			assert.equal(h.view.favoriteSort, "starred");
+			assert.equal(h.view.getQuickFilterState().activeDateFilter, "week");
+			assert.ok(h.view.getQuickFilterState().summaryText?.includes(t("favorite.title")));
 
-		assert.equal(h.view.executeQuickFilterCommand({ type: "clear" }), true);
-		assert.equal(h.stateController.activeNav, "favorites");
-		assert.equal(h.view.favoriteSort, "starred");
-		assert.equal(h.mobileSearch.isOpen, false);
-		assert.equal(h.getResetAllCalls(), 0);
+			assert.equal(h.view.executeQuickFilterCommand({ type: "clear" }), true);
+			assert.equal(h.getClearScopedCalls(), 1, "移动端集合内清除必须调用真实 clearScopedSearchAndClosePage");
+			assert.equal(h.stateController.activeNav, "favorites");
+			assert.equal(h.view.favoriteSort, "starred");
+			assert.equal(h.mobileSearch.isOpen, false);
+			assert.equal(h.stateController.searchDateFilter, null);
+			assert.equal(h.getResetAllCalls(), 0);
+		} finally { h.close(); }
 	}
 
 	// 3. 搜「2026-10 项目」后选「本周」替换手写日期保留「项目」；再点「本周」取消快捷日期仍保留「项目」
 	{
 		const h = await createViewHarness("desktop-wide");
-		h.view.executeQuickFilterCommand({ type: "search", query: "2026-10 项目" });
-		assert.equal(h.stateController.search.applied.dateOrigin, "input");
-		assert.deepEqual(h.stateController.search.applied.terms, ["项目"]);
+		try {
+			h.view.executeQuickFilterCommand({ type: "search", query: "2026-10 项目" });
+			assert.equal(h.stateController.search.applied.dateOrigin, "input");
+			assert.deepEqual(h.stateController.search.applied.terms, ["项目"]);
 
-		h.view.executeQuickFilterCommand({ type: "date", filter: "week" });
-		assert.equal(h.stateController.searchQuery, "项目");
-		assert.equal(h.stateController.searchDateFilter, "week");
-		assert.equal(h.stateController.search.applied.dateOrigin, "shortcut");
+			h.view.executeQuickFilterCommand({ type: "date", filter: "week" });
+			assert.equal(h.stateController.searchQuery, "项目");
+			assert.equal(h.stateController.searchDateFilter, "week");
+			assert.equal(h.stateController.search.applied.dateOrigin, "shortcut");
 
-		h.view.executeQuickFilterCommand({ type: "date", filter: "week" });
-		assert.equal(h.stateController.searchQuery, "项目");
-		assert.equal(h.stateController.searchDateFilter, null);
-		assert.equal(h.stateController.search.applied.dateOrigin, null);
+			h.view.executeQuickFilterCommand({ type: "date", filter: "week" });
+			assert.equal(h.stateController.searchQuery, "项目");
+			assert.equal(h.stateController.searchDateFilter, null);
+			assert.equal(h.stateController.search.applied.dateOrigin, null);
+		} finally { h.close(); }
 	}
 
 	// 4. 被引用范围内搜「项目」与选「本周」保留被引用；点「无标签」退出搜索/引用页切范围；点「那年今日」清交集且重复点击停留
 	{
 		const h = await createViewHarness("mobile");
-		h.stateController.activeNav = "all";
-		h.stateController.scopeFilter = "referenced";
-		h.view.executeQuickFilterCommand({ type: "search", query: "项目" });
-		assert.equal(h.stateController.scopeFilter, "referenced");
-		assert.equal(h.view.getQuickFilterState().activeScope, "referenced");
-		assert.ok(h.view.getQuickFilterState().summaryText?.includes(t("filter.referenced")));
+		try {
+			h.stateController.activeNav = "all";
+			h.stateController.scopeFilter = "referenced";
+			h.view.executeQuickFilterCommand({ type: "search", query: "项目" });
+			await new Promise((r) => setTimeout(r, 0));
+			assert.equal(h.stateController.scopeFilter, "referenced");
+			assert.equal(h.view.getQuickFilterState().activeScope, "referenced");
+			assert.ok(h.view.getQuickFilterState().summaryText?.includes(t("filter.referenced")));
 
-		h.relationsPage.isOpen = true;
-		h.view.executeQuickFilterCommand({ type: "scope", scope: "no-tag" });
-		assert.equal(h.relationsPage.isOpen, false);
-		assert.equal(h.mobileSearch.isOpen, false);
-		assert.equal(h.stateController.activeNav, "all");
-		assert.equal(h.stateController.scopeFilter, "no-tag");
-		assert.equal(h.view.getQuickFilterState().activeScope, "no-tag");
+			h.relationsPage.isOpen = true;
+			h.view.executeQuickFilterCommand({ type: "scope", scope: "no-tag" });
+			assert.equal(h.getDismissCalls(), 1);
+			assert.equal(h.relationsPage.isOpen, false);
+			assert.equal(h.mobileSearch.isOpen, false);
+			assert.equal(h.stateController.activeNav, "all");
+			assert.equal(h.stateController.scopeFilter, "no-tag");
+			assert.equal(h.view.getQuickFilterState().activeScope, "no-tag");
 
-		h.view.executeQuickFilterCommand({ type: "anniversary" });
-		h.view.executeQuickFilterCommand({ type: "anniversary" });
-		assert.equal(h.stateController.activeNav, "all");
-		assert.equal(h.stateController.scopeFilter, "anniversary");
-		assert.equal(h.view.getQuickFilterState().activeScope, "anniversary");
+			h.view.executeQuickFilterCommand({ type: "anniversary" });
+			h.view.executeQuickFilterCommand({ type: "anniversary" });
+			assert.equal(h.stateController.activeNav, "all");
+			assert.equal(h.stateController.scopeFilter, "anniversary");
+			assert.equal(h.view.getQuickFilterState().activeScope, "anniversary");
 
-		// 普通范围点「清除筛选」回到无筛选列表
-		h.view.executeQuickFilterCommand({ type: "clear" });
-		assert.equal(h.stateController.scopeFilter, "all");
-		assert.equal(h.view.getQuickFilterState().canClear, false);
+			// 普通范围点「清除筛选」回到无筛选列表
+			h.view.executeQuickFilterCommand({ type: "clear" });
+			assert.equal(h.stateController.scopeFilter, "all");
+			assert.equal(h.view.getQuickFilterState().canClear, false);
+		} finally { h.close(); }
 	}
 
 	// 5. 从废纸篓/随机重逢发起搜索：转入活动笔记搜索，明确显示「全部笔记」来源
 	{
 		const h = await createViewHarness("mobile");
-		h.stateController.activeNav = "trash";
-		h.view.executeQuickFilterCommand({ type: "search", query: "复盘" });
-		assert.equal(h.mobileSearch.isOpen, true);
-		const summary = h.view.getQuickFilterState();
-		assert.equal(summary.contextLabel, t("nav.allNotes"));
-		assert.ok(summary.summaryText?.includes(t("nav.allNotes")));
-		assert.ok(summary.summaryText?.includes("复盘"));
+		try {
+			h.stateController.activeNav = "trash";
+			h.view.executeQuickFilterCommand({ type: "search", query: "复盘" });
+			await new Promise((r) => setTimeout(r, 0));
+			assert.equal(h.mobileSearch.isOpen, true);
+			const summary = h.view.getQuickFilterState();
+			assert.ok(summary.summaryText?.includes(t("nav.allNotes")));
+			assert.ok(summary.summaryText?.includes("复盘"));
+		} finally { h.close(); }
 	}
 
 	// 6. 记录统计钻取：无额外输入时不显示无效清除按钮；有额外关键词时只清额外条件、保留统计来源
 	{
 		const h = await createViewHarness("mobile");
-		h.stateController.activeNav = "record-stats";
-		h.mobileSearch.isOpen = true;
-		h.mobileSearch.searchRecordStatsFilter = { type: "day", date: "2026-10-01" };
-		const beforeExtra = h.view.getQuickFilterState();
-		assert.equal(beforeExtra.canClear, false);
-		assert.ok(beforeExtra.summaryText?.includes("2026-10-01"));
+		try {
+			h.stateController.activeNav = "record-stats";
+			h.mobileSearch.isOpen = true;
+			h.mobileSearch.searchRecordStatsFilter = { type: "day", date: "2026-10-01" };
+			const beforeExtra = h.view.getQuickFilterState();
+			assert.equal(beforeExtra.canClear, false);
+			assert.ok(beforeExtra.summaryText?.includes("2026-10-01"));
 
-		h.view.executeQuickFilterCommand({ type: "search", query: "计划" });
-		assert.equal(h.view.getQuickFilterState().canClear, true);
-		assert.equal(h.view.executeQuickFilterCommand({ type: "clear" }), true);
-		assert.equal(h.mobileSearch.isOpen, true);
-		assert.deepEqual(h.mobileSearch.searchRecordStatsFilter, { type: "day", date: "2026-10-01" });
-		assert.equal(h.mobileSearch.searchQuery, "");
-		assert.equal(h.view.getQuickFilterState().canClear, false);
+			h.view.executeQuickFilterCommand({ type: "search", query: "计划" });
+			await new Promise((r) => setTimeout(r, 0));
+			assert.equal(h.view.getQuickFilterState().canClear, true);
+			assert.equal(h.view.executeQuickFilterCommand({ type: "clear" }), true);
+			assert.equal(h.mobileSearch.isOpen, true);
+			assert.deepEqual(h.mobileSearch.searchRecordStatsFilter, { type: "day", date: "2026-10-01" });
+			assert.equal(h.mobileSearch.searchQuery, "");
+			assert.equal(h.view.getQuickFilterState().canClear, false);
+		} finally { h.close(); }
 	}
 
 	// 7. 编辑保护：保存/组合中拒绝打断；普通编辑切页复用 closeComposerKeepingDraft 保留句柄与引用（桌面与移动端均验证）
 	for (const layout of ["desktop-wide", "mobile"] as const) {
 		const h = await createViewHarness(layout);
-		const editing = { observationHandle: { revision: "r1" } };
-		h.view.editingMemo = editing;
-		h.view.quoteReferenceText = "ref";
-		h.view.composerOpen = true;
-		h.view.isSaving = true;
-		assert.equal(h.view.executeQuickFilterCommand({ type: "date", filter: "week" }), false);
-		assert.equal(h.view.composerOpen, true);
+		try {
+			const editing = { observationHandle: { revision: "r1" } };
+			h.view.editingMemo = editing;
+			h.view.quoteReferenceText = "ref";
+			h.view.composerOpen = true;
+			h.view.isSaving = true;
+			assert.equal(h.view.executeQuickFilterCommand({ type: "date", filter: "week" }), false);
+			assert.equal(h.view.composerOpen, true);
 
-		h.view.isSaving = false;
-		assert.equal(h.view.executeQuickFilterCommand({ type: "date", filter: "week" }), true);
-		assert.equal(h.view.composerOpen, false);
-		assert.equal(h.view.editingMemo, editing);
-		assert.equal(h.view.quoteReferenceText, "ref");
-		if (layout === "mobile") {
-			assert.equal(h.events.includes("close-composer-keeping-draft"), true);
-		}
+			h.view.isSaving = false;
+			assert.equal(h.view.executeQuickFilterCommand({ type: "date", filter: "week" }), true);
+			assert.equal(h.view.composerOpen, false);
+			assert.equal(h.view.editingMemo, editing);
+			assert.equal(h.view.quoteReferenceText, "ref");
+			if (layout === "mobile") {
+				assert.equal(h.events.includes("close-composer-keeping-draft"), true);
+			}
+		} finally { h.close(); }
 	}
 });
 
@@ -728,7 +641,7 @@ test("A9: 慢请求在途显示加载态、旧查询晚于新查询返回被丢�
 	const oldElement = Object.getOwnPropertyDescriptor(global, "HTMLElement");
 	Object.defineProperty(global, "HTMLElement", { configurable: true, value: dom.window.HTMLElement });
 	try {
-		const pendingRequests: Array<{ query: string; gate: ReturnType<typeof deferred<MobileSearchPage>>; signal: AbortSignal }> = [];
+		const pendingRequests: Array<{ query: string; gate: ReturnType<typeof createDeferred<MobileSearchPage>>; signal: AbortSignal }> = [];
 		const stateSnapshots: KnomoQuickFilterState[] = [];
 		const coverage = { kind: "complete" as const, coveredFromDate: "2026-01-01", pendingFileCount: 0, coveredFileCount: 1, totalFileCount: 1 };
 		const makeMemo = (id: string, body: string) => ({
@@ -777,7 +690,6 @@ test("A9: 慢请求在途显示加载态、旧查询晚于新查询返回被丢�
 				session: controller.session,
 				queryPending: controller.session.requestStatus === "pending",
 				queryFailed: controller.session.requestStatus === "failed",
-				busy: false,
 			}));
 		};
 
@@ -810,7 +722,7 @@ test("A9: 慢请求在途显示加载态、旧查询晚于新查询返回被丢�
 			handleTaskCheckboxClick: () => undefined,
 			handleTaskCheckboxChange: () => undefined,
 			loadRemoteResults: (filter, _cursor, signal) => {
-				const gate = deferred<MobileSearchPage>();
+				const gate = createDeferred<MobileSearchPage>();
 				pendingRequests.push({ query: (filter.textTerms ?? []).join(" "), gate, signal });
 				return gate.promise;
 			},
@@ -844,7 +756,6 @@ test("A9: 慢请求在途显示加载态、旧查询晚于新查询返回被丢�
 			session: controller.session,
 			queryPending: false,
 			queryFailed: false,
-			busy: false,
 		});
 		assert.equal(afterB.pending, false);
 		assert.equal(afterB.failed, false);
@@ -867,7 +778,6 @@ test("A9: 慢请求在途显示加载态、旧查询晚于新查询返回被丢�
 			session: controller.session,
 			queryPending: false,
 			queryFailed: controller.session.requestStatus === "failed",
-			busy: false,
 		});
 		assert.equal(afterFailure.failed, true);
 		assert.equal(afterFailure.appliedQuery, "新词");
@@ -898,7 +808,6 @@ test("回归（Finding 1）：桌面默认全部笔记与无筛选集合首次�
 		session: allSession,
 		queryPending: false,
 		queryFailed: true,
-		busy: false,
 	});
 	assert.equal(allFailed.failed, true);
 	assert.equal(allFailed.canClear, true);
@@ -923,7 +832,6 @@ test("回归（Finding 1）：桌面默认全部笔记与无筛选集合首次�
 		session: thingsSession,
 		queryPending: false,
 		queryFailed: true,
-		busy: false,
 	});
 	assert.equal(thingsFailed.failed, true);
 	assert.equal(thingsFailed.canClear, true);
@@ -942,7 +850,7 @@ test("回归（Finding 2）：集合内移动搜索点清除后清空旧展示�
 		let restoreCalls = 0;
 		const coverage = { kind: "complete" as const, coveredFromDate: "2026-01-01", pendingFileCount: 0, coveredFileCount: 1, totalFileCount: 1 };
 		let mode: "fail" | "pending" = "fail";
-		const reopenGate = deferred<MobileSearchPage>();
+		const reopenGate = createDeferred<MobileSearchPage>();
 
 		const controller = new MobileSearchController({
 			batchSize: 20,
@@ -1052,7 +960,6 @@ test("回归（Finding 3）：无主视图或无已应用词时空提交不唤�
 		const listeners = new Set<() => void>();
 		const executed: KnomoQuickFilterCommand[] = [];
 		const view = new KnomoQuickFilterView(leaf as never, {
-			settingsService: { getSettings: () => ({ reduceGlassEffects: false }), onChanged: () => () => undefined } as never,
 			getFilterState: () => currentState,
 			subscribeFilterState: (listener) => { listeners.add(listener); return () => listeners.delete(listener); },
 			executeFilter: async (command) => { executed.push(command); return true; },
@@ -1073,7 +980,6 @@ test("回归（Finding 3）：无主视图或无已应用词时空提交不唤�
 		// 当主视图已有已应用搜索词时，删空输入框提交应正常派发清空命令
 		currentState = {
 			...EMPTY_QUICK_FILTER_STATE,
-			hasTargetView: true,
 			appliedQuery: "旧词",
 			summaryText: "全部笔记 · 搜索「旧词」",
 			canClear: true,

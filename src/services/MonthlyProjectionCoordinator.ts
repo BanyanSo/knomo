@@ -1,8 +1,7 @@
-import { TFile } from "obsidian";
-import type { App, Component } from "obsidian";
+import type { App, Component, TFile } from "obsidian";
 
 import type { MonthlyProjectionState } from "../types/catalogView";
-import { ensureFolder, getParentFolderPath } from "../utils/vault";
+import { ensureFolder, getParentFolderPath, isExternalFile, isVaultFile } from "../utils/vault";
 import {
 	buildMonthlyProjection,
 	extractLegacyMonthlyArchiveMarker,
@@ -445,7 +444,7 @@ export class MonthlyProjectionCoordinator {
 		await this.enqueuePath(targetPath, async () => {
 			assertCurrent();
 			const existing = this.app.vault.getAbstractFileByPath(targetPath);
-			if (existing !== null && !(existing instanceof TFile)) {
+			if (existing !== null && !isVaultFile(existing)) {
 				throw new Error(`Monthly projection target is not a file: ${targetPath}`);
 			}
 			const assertTarget = (file: TFile | null = existing) => {
@@ -455,7 +454,7 @@ export class MonthlyProjectionCoordinator {
 					|| this.app.vault.getAbstractFileByPath(targetPath) !== file) throw new MonthlyProjectionStaleError();
 			};
 			let existingContent: string | null = null;
-			if (existing instanceof TFile) {
+			if (isVaultFile(existing)) {
 				existingContent = await this.app.vault.read(existing);
 				assertTarget();
 				if (!hasKnomoMonthlyArchiveMarker(existingContent)) {
@@ -492,7 +491,7 @@ export class MonthlyProjectionCoordinator {
 			}, undefined, runtime);
 			assertTarget();
 			if (projection.path !== targetPath) throw new Error("Monthly projection settings changed during build.");
-			if (existing instanceof TFile) {
+			if (isVaultFile(existing)) {
 				const currentHash = await sha256Bytes(new Uint8Array(await this.app.vault.readBinary(existing)));
 				assertTarget();
 				if (currentHash === projection.outputHash) {
@@ -512,7 +511,7 @@ export class MonthlyProjectionCoordinator {
 			});
 			try {
 				let file: TFile;
-				if (existing instanceof TFile) {
+				if (isVaultFile(existing)) {
 					let skippedUnmarked = false;
 					let changedTarget = false;
 					assertTarget();
@@ -553,7 +552,7 @@ export class MonthlyProjectionCoordinator {
 				this.options.selfWriteTracker.discard(targetPath, opId);
 				if (error instanceof MonthlyProjectionStaleError) throw error;
 				const racedFile = this.app.vault.getAbstractFileByPath(targetPath);
-				if (existing === null && racedFile instanceof TFile) {
+				if (existing === null && isVaultFile(racedFile)) {
 					const racedContent = await this.app.vault.read(racedFile);
 					if (!hasKnomoMonthlyArchiveMarker(racedContent)) {
 						this.metadata.delete(period);
@@ -567,7 +566,7 @@ export class MonthlyProjectionCoordinator {
 	}
 
 	private async handleMonthlyFileChanged(file: unknown): Promise<void> {
-		if (!(file instanceof TFile)) return;
+		if (!isVaultFile(file)) return;
 		const period = this.options.inputBuilder.getMonthlyPeriod(file.path);
 		if (period === null) return;
 		try {
@@ -580,7 +579,7 @@ export class MonthlyProjectionCoordinator {
 	}
 
 	private async handleFileChanged(file: unknown): Promise<void> {
-		if (!(file instanceof TFile)) return;
+		if (!isVaultFile(file)) return;
 		if (this.options.inputBuilder.getMonthlyPeriod(file.path) !== null) {
 			await this.handleMonthlyFileChanged(file);
 			return;
@@ -589,7 +588,7 @@ export class MonthlyProjectionCoordinator {
 	}
 
 	private async handleFileDeleted(file: unknown): Promise<void> {
-		if (!(file instanceof TFile)) return;
+		if (!isVaultFile(file)) return;
 		const monthlyPeriod = this.options.inputBuilder.getMonthlyPeriod(file.path);
 		const dailyPeriods = this.options.inputBuilder.usesSharedInventory() ? [] : await this.options.inputBuilder.removeDailyPath(file.path);
 		await this.invalidateChangedPeriods([
@@ -599,6 +598,7 @@ export class MonthlyProjectionCoordinator {
 	}
 
 	private async handleFileRenamed(file: unknown, oldPath: string): Promise<void> {
+		if (isExternalFile(file)) return;
 		const oldMonthlyPeriod = this.options.inputBuilder.getMonthlyPeriod(oldPath);
 		const oldDailyPeriods = this.options.inputBuilder.usesSharedInventory() ? [] : await this.options.inputBuilder.removeDailyPath(oldPath);
 		await this.invalidateChangedPeriods([
@@ -738,7 +738,7 @@ export class MonthlyProjectionCoordinator {
 	): Promise<boolean> {
 		const path = this.options.inputBuilder.getTargetPath(period);
 		const file = this.app.vault.getAbstractFileByPath(path);
-		if (!(file instanceof TFile)) return true;
+		if (!isVaultFile(file)) return true;
 		const { mtime, size } = file.stat;
 		const targetIsCurrent = () => file.path === path && this.app.vault.getAbstractFileByPath(path) === file
 			&& file.stat.mtime === mtime && file.stat.size === size;

@@ -299,7 +299,7 @@ test("A7：底层挂起页面的残留输入法组合态或焦点不得阻断前
 			currentLayout: "mobile",
 			mobileDrawerOpen: false,
 			timeBuoyPickerState: null,
-			mobileMenuController: { kind: null },
+			mobileMenuController: { kind: null, close: () => undefined },
 			mobileComposerController: { isKeyboardOpen: () => false },
 			mobileSearchController: {
 				get isOpen() { return state.searchOpen; },
@@ -780,11 +780,12 @@ test("openFixedLeftSidebar 固定打开左边侧边栏：左侧激活、缺失�
 	const { openFixedLeftSidebar } = await import("../src/ui/KnomoSidePanelController");
 	const { KNOMO_NAVIGATOR_VIEW_TYPE } = await import("../src/constants");
 
-	// 场景 1：导航面板在左侧，直接 revealLeaf
+	// 场景 1：导航面板在左侧，直接 revealLeaf，成功后触发 onLeftLeafRevealed
 	const leftDrawer1 = new WorkspaceMobileDrawer();
 	const rightDrawer1 = new WorkspaceMobileDrawer();
 	const leftLeaf = { parent: leftDrawer1, getRoot: () => leftDrawer1 };
 	const revealed1: unknown[] = [];
+	let clearedFailure1 = 0;
 	const ok1 = await openFixedLeftSidebar(
 		{
 			leftSplit: leftDrawer1,
@@ -793,10 +794,14 @@ test("openFixedLeftSidebar 固定打开左边侧边栏：左侧激活、缺失�
 			revealLeaf: async (leaf: unknown) => { revealed1.push(leaf); leftDrawer1.expand(); },
 		} as unknown as import("obsidian").Workspace,
 		KNOMO_NAVIGATOR_VIEW_TYPE,
+		undefined,
+		() => true,
+		() => { clearedFailure1 += 1; },
 	);
-	assert.equal(ok1, true);
+	assert.equal(ok1, "opened");
 	assert.deepEqual(revealed1, [leftLeaf]);
 	assert.equal(leftDrawer1.collapsed, false);
+	assert.equal(clearedFailure1, 1);
 
 	// 场景 2：导航面板被用户换边到了右侧，绝不跳去右侧，固定展开 leftSplit
 	const leftDrawer2 = new WorkspaceMobileDrawer();
@@ -812,7 +817,7 @@ test("openFixedLeftSidebar 固定打开左边侧边栏：左侧激活、缺失�
 		} as unknown as import("obsidian").Workspace,
 		KNOMO_NAVIGATOR_VIEW_TYPE,
 	);
-	assert.equal(ok2, true);
+	assert.equal(ok2, "opened");
 	assert.deepEqual(revealed2, [], "导航面板在右侧时不得误跳去打开右侧边栏");
 	assert.equal(leftDrawer2.collapsed, false, "必须固定展开左边侧边栏");
 	assert.equal(rightDrawer2.collapsed, true, "右侧边栏应保持收起");
@@ -833,10 +838,10 @@ test("openFixedLeftSidebar 固定打开左边侧边栏：左侧激活、缺失�
 			return {} as import("obsidian").WorkspaceLeaf;
 		},
 	);
-	assert.equal(ok3, true);
+	assert.equal(ok3, "opened");
 	assert.deepEqual(openedPanels, [[KNOMO_NAVIGATOR_VIEW_TYPE, "left"]]);
 
-	// 场景 4：宿主无 leftSplit 且补建失败时返回 false
+	// 场景 4：宿主无 leftSplit 且补建失败时返回 "unavailable"
 	const ok4 = await openFixedLeftSidebar(
 		{
 			leftSplit: null,
@@ -847,7 +852,7 @@ test("openFixedLeftSidebar 固定打开左边侧边栏：左侧激活、缺失�
 		KNOMO_NAVIGATOR_VIEW_TYPE,
 		async () => null,
 	);
-	assert.equal(ok4, false);
+	assert.equal(ok4, "unavailable");
 
 	// 场景 5：leftSplit 为 null 但存在非侧栏 leaf 时，绝不能因 null === null 误调用 revealLeaf
 	const revealed5: unknown[] = [];
@@ -861,10 +866,10 @@ test("openFixedLeftSidebar 固定打开左边侧边栏：左侧激活、缺失�
 		} as unknown as import("obsidian").Workspace,
 		KNOMO_NAVIGATOR_VIEW_TYPE,
 	);
-	assert.equal(ok5, false);
+	assert.equal(ok5, "unavailable");
 	assert.deepEqual(revealed5, [], "leftSplit 为空时不得误匹配非侧栏 leaf");
 
-	// 场景 6：openPanel 等待期间请求被取消/失效（isCurrent() 变 false），不得继续强行展开 leftSplit
+	// 场景 6：openPanel 等待期间请求被取消/失效（isCurrent() 变 false），返回 "cancelled" 且不得继续强行展开 leftSplit
 	const leftDrawer6 = new WorkspaceMobileDrawer();
 	let stillCurrent = true;
 	const ok6 = await openFixedLeftSidebar(
@@ -881,6 +886,421 @@ test("openFixedLeftSidebar 固定打开左边侧边栏：左侧激活、缺失�
 		},
 		() => stillCurrent,
 	);
-	assert.equal(ok6, false);
+	assert.equal(ok6, "cancelled");
 	assert.equal(leftDrawer6.collapsed, true, "取消或销毁后不得继续强行展开左侧边栏");
+});
+
+test("回归（Bug 1）：openLeftSidebarFromMenu 在异步等待期间被新侧栏命令抢占取消时，不得误回退弹出内部抽屉", async () => {
+	const { WorkspaceMobileDrawer } = await import("obsidian");
+	const { KnomoSidePanelController, openFixedLeftSidebar } = await import("../src/ui/KnomoSidePanelController");
+	const { KnomoView } = await import("../src/ui/KnomoView");
+	const { KNOMO_NAVIGATOR_VIEW_TYPE, KNOMO_QUICK_FILTER_VIEW_TYPE } = await import("../src/constants");
+	const { createDeferred } = await import("./helpers/deferred");
+
+	const leftDrawer = new WorkspaceMobileDrawer();
+	const rightDrawer = new WorkspaceMobileDrawer();
+	const leftEnsureGate = createDeferred<{ id: string }>();
+	const controller = new KnomoSidePanelController<{ id: string }>({
+		panels: [
+			{ type: KNOMO_NAVIGATOR_VIEW_TYPE, side: "left" },
+			{ type: KNOMO_QUICK_FILTER_VIEW_TYPE, side: "right" },
+		],
+		isLayoutReady: () => true,
+		isNativeMobile: () => true,
+		getLeavesOfType: () => [],
+		getActiveLeaf: () => null,
+		isSidePanelLeaf: () => true,
+		isKnomoMainLeaf: () => false,
+		hasVisibleKnomoMainLeaf: () => true,
+		ensureSideLeaf: async (type) => {
+			if (type === KNOMO_NAVIGATOR_VIEW_TYPE) return leftEnsureGate.promise;
+			return { id: "right-panel" };
+		},
+		revealLeaf: async () => undefined,
+	});
+
+	let fallbackToggled = 0;
+	const workspace = {
+		leftSplit: leftDrawer,
+		rightSplit: rightDrawer,
+		getLeavesOfType: () => [],
+		revealLeaf: async () => undefined,
+	} as unknown as import("obsidian").Workspace;
+	const view = Object.assign(Object.create(KnomoView.prototype), {
+		trashViewClosed: false,
+		isBusyForCommand: () => false,
+		closeCardMenu: () => undefined,
+		composerOpen: false,
+		toggleSidebar: () => { fallbackToggled += 1; },
+		navigatorBridge: {
+			openLeftSidebar: (isCurrent?: () => boolean) => {
+				let expectedGeneration: number | null = null;
+				const checkCurrent = () => !controller.isDisposed()
+					&& (expectedGeneration === null || controller.getOpenGeneration() === expectedGeneration)
+					&& (isCurrent?.() ?? true);
+				return openFixedLeftSidebar(
+					workspace,
+					KNOMO_NAVIGATOR_VIEW_TYPE,
+					(type, side) => {
+						if (!checkCurrent()) return Promise.resolve(null);
+						const task = controller.openPanel(type, side);
+						expectedGeneration = controller.getOpenGeneration();
+						return task as Promise<import("obsidian").WorkspaceLeaf | null>;
+					},
+					checkCurrent,
+				);
+			},
+		},
+	});
+
+	const menuTask = (KnomoView.prototype as unknown as { openLeftSidebarFromMenu(): Promise<void> }).openLeftSidebarFromMenu.call(view);
+	await Promise.resolve();
+	// 异步等待期间触发另一侧栏命令，使 controller.openGeneration 递增抢占前次请求
+	await controller.openPanel(KNOMO_QUICK_FILTER_VIEW_TYPE, "right");
+	leftEnsureGate.resolve({ id: "left-panel" });
+	await menuTask;
+
+	assert.equal(fallbackToggled, 0, "被新侧栏命令抢占取消时不得误判不可用而回退打开内部侧栏");
+	assert.equal(leftDrawer.collapsed, true, "取消后不得强行展开左侧抽屉");
+});
+
+test("回归（Bug 2）：从左栏点击标签时关闭前景引用详情页，并清理时光浮标与记录统计在途状态", async () => {
+	const { KnomoView } = await import("../src/ui/KnomoView");
+	const { KnomoViewStateController } = await import("../src/ui/KnomoViewStateController");
+	const { KnomoPopupState } = await import("../src/ui/KnomoPopupState");
+
+	const trace: string[] = [];
+	const stateController = new KnomoViewStateController();
+	stateController.activeNav = "time-buoy";
+	let relationsOpen = true;
+	let recordStatsActive = true;
+
+	const view = Object.assign(Object.create(KnomoView.prototype), {
+		trashViewClosed: false,
+		executingQuickCommand: false,
+		isSaving: false,
+		composerIsComposing: false,
+		composerOpen: false,
+		inputEl: null,
+		viewStateController: stateController,
+		popupState: new KnomoPopupState(() => { throw new Error("unexpected"); }),
+		settingsService: { getSettings: () => ({ timeBuoyEnabled: true }) },
+		mobileSearchController: { isOpen: false },
+		mobileComposerController: { clearFocus: () => undefined },
+		relationsPage: {
+			get isOpen() { return relationsOpen; },
+			close: (restoreFocus: boolean) => {
+				relationsOpen = false;
+				trace.push(`close-relations:${restoreFocus}`);
+			},
+		},
+		timeBuoyViewController: { clear: () => { trace.push("clear-time-buoy"); } },
+		recordStatsCountsController: { clear: () => { trace.push("clear-record-stats-counts"); } },
+		recordStatsPreparationController: { hasActiveRequest: () => recordStatsActive },
+		stopRecordStatsPreparation: () => { recordStatsActive = false; trace.push("stop-record-stats-prep"); },
+		randomReunionController: { cancelPending: () => { trace.push("cancel-random"); } },
+		shuffleDayController: { cancelPending: () => { trace.push("cancel-shuffle"); } },
+		clearRandomDay: () => undefined,
+		clearSearchDebounce: () => undefined,
+		rememberHistoryBrowsePosition: () => undefined,
+		getCardFlowViewStateKey: () => "old",
+		getCardFlowChangeIntent: () => "view-scope-change",
+		refreshCatalogActiveQuery: () => { trace.push("refresh-catalog"); },
+		renderUiState: () => { trace.push("render-ui"); },
+		navigatorBridge: { onNavigationStateChanged: () => { trace.push("notify-nav"); } },
+	});
+
+	view.executeNavigatorCommand({ type: "tag", tag: "Work", tagKey: "work" });
+
+	assert.equal(relationsOpen, false, "点选左栏标签后必须关闭全屏引用详情页");
+	assert.equal(stateController.activeNav, "all");
+	assert.equal(stateController.activeTagKey, "work");
+	assert.equal(trace.includes("close-relations:false"), true);
+	assert.equal(trace.includes("clear-time-buoy"), true);
+	assert.equal(trace.includes("clear-record-stats-counts"), true);
+	assert.equal(trace.includes("stop-record-stats-prep"), true);
+	assert.equal(recordStatsActive, false);
+});
+
+test("回归（Bug 3）：more-options 在勾事记/拾星集移动搜索中重选当前集合保持搜索一致；openMobileSearchPage 复同步快捷日期高亮", async () => {
+	const { JSDOM } = await import("jsdom");
+	const { KnomoView } = await import("../src/ui/KnomoView");
+	const { KnomoViewStateController } = await import("../src/ui/KnomoViewStateController");
+	const { KnomoPopupState } = await import("../src/ui/KnomoPopupState");
+	const { MobileSearchController } = await import("../src/ui/MobileSearchController");
+	const { attachDomHelpers } = await import("./helpers/domHelpers");
+
+	const dom = new JSDOM("<!doctype html><body><div id='root'></div></body>");
+	attachDomHelpers(dom.window);
+	const root = dom.window.document.getElementById("root")!;
+	const oldElement = Object.getOwnPropertyDescriptor(global, "HTMLElement");
+	Object.defineProperty(global, "HTMLElement", { configurable: true, value: dom.window.HTMLElement });
+
+	try {
+		const stateController = new KnomoViewStateController();
+		stateController.activeNav = "things";
+		const coverage = { kind: "complete" as const, coveredFromDate: "2026-01-01", pendingFileCount: 0, coveredFileCount: 1, totalFileCount: 1 };
+		const mobileSearch = new MobileSearchController({
+			batchSize: 20,
+			debounceMs: 50,
+			getScopedContext: () => (stateController.activeNav === "things" || stateController.activeNav === "favorites")
+				? { activeNav: stateController.activeNav, activeTag: stateController.activeTag, activeTagKey: stateController.activeTagKey }
+				: undefined,
+			syncScopedSearch: (query, date) => {
+				if (stateController.activeNav !== "things" && stateController.activeNav !== "favorites") return;
+				stateController.searchQuery = query;
+				stateController.searchDateFilter = date;
+			},
+			getWindow: () => dom.window as unknown as Window,
+			getDocument: () => dom.window.document,
+			getRootEl: () => root,
+			isMobileLayout: () => true,
+			registerDomEvent: (target, type, listener) => target.addEventListener(type, listener as EventListener),
+			createHiddenText: (container, name, text) => {
+				const id = `hidden-${name}`;
+				container.createSpan({ attr: { id }, text });
+				return id;
+			},
+			filterMemos: (memos) => [...memos],
+			renderMemoCard: (container, memo) => container.createDiv({ cls: "knomo-card", text: memo.id }),
+			clearMarkdown: () => undefined,
+			clearImages: () => undefined,
+			setCardFlowPaused: () => undefined,
+			closeSurroundingChrome: () => undefined,
+			closeCardMenu: () => undefined,
+			syncRootState: () => undefined,
+			getCardFlowScrollTop: () => 0,
+			restoreCardFlowScrollTop: () => undefined,
+			restoreElementScrollTop: () => undefined,
+			handleMarkdownInternalLinkClick: () => undefined,
+			handleTaskCheckboxClick: () => undefined,
+			handleTaskCheckboxChange: () => undefined,
+			loadRemoteResults: async () => ({
+				items: [],
+				nextCursor: null,
+				coverage,
+				catalogRevision: 1,
+				readState: "ready",
+				status: { content: "ready", catalog: "complete", projection: "ready" },
+				invalidated: false,
+				lifecycle: { state: "ready", persistent: true, writable: true, reason: null },
+				capabilities: {} as never,
+				degraded: false,
+			}),
+		});
+
+		const view = Object.assign(Object.create(KnomoView.prototype), {
+			trashViewClosed: false,
+			executingQuickCommand: false,
+			isSaving: false,
+			composerIsComposing: false,
+			composerOpen: false,
+			currentLayout: "mobile",
+			viewStateController: stateController,
+			mobileSearchController: mobileSearch,
+			popupState: new KnomoPopupState(() => dom.window as unknown as Window),
+			relationsPage: { isOpen: false, close: () => undefined },
+			timeBuoyViewController: { clear: () => undefined },
+			recordStatsCountsController: { clear: () => undefined },
+			randomReunionController: { cancelPending: () => undefined, getSnapshot: () => ({ status: "idle" }), clearMemos: () => undefined },
+			shuffleDayController: { cancelPending: () => undefined, getSnapshot: () => ({ status: "idle" }), clearSelection: () => undefined },
+			mobileMenuController: { close: () => undefined },
+			closeCardMenu: () => undefined,
+			cancelFavoriteRequest: () => undefined,
+			cancelCatalogDesktopCount: () => undefined,
+			cancelCatalogDesktopQuery: () => undefined,
+			clearSearchDebounce: () => undefined,
+			clearRandomDay: () => undefined,
+			rememberHistoryBrowsePosition: () => undefined,
+			getCardFlowViewStateKey: () => "old",
+			getCardFlowChangeIntent: () => "view-scope-change",
+			shouldDeferCardFlowForAllMemos: () => false,
+			reloadCurrentCatalogQuery: async () => undefined,
+			renderUiState: () => undefined,
+			syncRootState: () => undefined,
+			renderScopeState: () => undefined,
+			syncCardMenuState: () => undefined,
+			recoverMobileViewFocus: () => undefined,
+			getMainFavoriteSort: () => "note",
+			onQuickCommandInteraction: () => undefined,
+		});
+
+		// 1. 勾事记内打开移动搜索提交关键词 + 快捷日期，随后通过 more-options 重选「勾事记」
+		mobileSearch.applyExternalQuery("周报", { openIfClosed: true, focusInput: false });
+		mobileSearch.applyExternalDateShortcut("week", { openIfClosed: true, focusInput: false });
+		assert.equal(mobileSearch.isOpen, true);
+		assert.equal(stateController.searchQuery, "周报");
+		assert.equal(stateController.searchDateFilter, "week");
+
+		(KnomoView.prototype as unknown as { selectMobilePaneTitleMode(mode: string): void }).selectMobilePaneTitleMode.call(view, "things");
+		assert.equal(mobileSearch.isOpen, false);
+		assert.equal(stateController.activeNav, "things");
+		// 主视图与移动搜索会话状态保持一致，未发生清空分裂
+		assert.equal(stateController.searchQuery, "周报");
+		assert.equal(mobileSearch.searchQuery, "周报");
+		assert.equal(stateController.searchDateFilter, "week");
+		assert.equal(mobileSearch.searchDateFilter, "week");
+
+		// 2. 复用已创建搜索页 DOM 时，外部变更快捷日期后调用 openMobileSearchPage 应立即同步日期按钮 .is-active 高亮
+		stateController.searchDateFilter = "month";
+		(KnomoView.prototype as unknown as { openMobileSearchPage(opts?: { focusInput?: boolean }): void }).openMobileSearchPage.call(view, { focusInput: false });
+		assert.equal(mobileSearch.isOpen, true);
+		assert.equal(mobileSearch.searchDateFilter, "month");
+		assert.equal(root.querySelector('[data-search-date="month"]')?.classList.contains("is-active"), true, "复用的搜索页 DOM 应立即同步 .is-active 高亮");
+		assert.equal(root.querySelector('[data-search-date="week"]')?.classList.contains("is-active"), false);
+	} finally {
+		if (oldElement) Object.defineProperty(global, "HTMLElement", oldElement);
+		else Reflect.deleteProperty(global, "HTMLElement");
+		dom.window.close();
+	}
+});
+
+test("A7 深度状态回归：记录统计 → 统计钻取搜索 → 引用详情逐层返回后保留 recordStatsFilter 来源与各层 scrollTop 阅读位置", async () => {
+	const f = await createMobilePopupFixture();
+	const { Platform } = await import("obsidian");
+	const { KnomoView } = await import("../src/ui/KnomoView");
+	const { KnomoViewStateController } = await import("../src/ui/KnomoViewStateController");
+	const { MobileSearchController } = await import("../src/ui/MobileSearchController");
+	const { attachDomHelpers } = await import("./helpers/domHelpers");
+
+	const platform = Platform as unknown as { isMobile: boolean };
+	const wasMobile = platform.isMobile;
+	platform.isMobile = true;
+	const { win } = f;
+	attachDomHelpers(win);
+	const doc = win.document;
+	const root = doc.createElement("div");
+	const cardFlowEl = doc.createElement("div");
+	doc.body.appendChild(root);
+	doc.body.appendChild(cardFlowEl);
+	const oldElement = Object.getOwnPropertyDescriptor(global, "HTMLElement");
+	Object.defineProperty(global, "HTMLElement", { configurable: true, value: win.HTMLElement });
+
+	try {
+		const stateController = new KnomoViewStateController();
+		stateController.setSidebarNav("record-stats");
+		cardFlowEl.scrollTop = 240;
+		const coverage = { kind: "complete" as const, coveredFromDate: "2026-01-01", pendingFileCount: 0, coveredFileCount: 1, totalFileCount: 1 };
+
+		const mobileSearch = new MobileSearchController({
+			batchSize: 20,
+			debounceMs: 50,
+			getWindow: () => win as unknown as Window,
+			getDocument: () => doc,
+			getRootEl: () => root,
+			isMobileLayout: () => true,
+			registerDomEvent: (target, type, listener) => target.addEventListener(type, listener as EventListener),
+			createHiddenText: (container, name, text) => {
+				const id = `hidden-${name}`;
+				container.createSpan({ attr: { id }, text });
+				return id;
+			},
+			filterMemos: (memos) => [...memos],
+			renderMemoCard: (container, memo) => container.createDiv({ cls: "knomo-card", text: memo.id }),
+			clearMarkdown: () => undefined,
+			clearImages: () => undefined,
+			setCardFlowPaused: () => undefined,
+			closeSurroundingChrome: () => undefined,
+			closeCardMenu: () => undefined,
+			syncRootState: () => undefined,
+			getCardFlowScrollTop: () => cardFlowEl.scrollTop,
+			restoreCardFlowScrollTop: (top) => { if (top !== null) cardFlowEl.scrollTop = top; },
+			restoreElementScrollTop: (el, top) => { if (el && top !== null) el.scrollTop = top; },
+			handleMarkdownInternalLinkClick: () => undefined,
+			handleTaskCheckboxClick: () => undefined,
+			handleTaskCheckboxChange: () => undefined,
+			loadRemoteResults: async () => ({
+				items: [],
+				nextCursor: null,
+				coverage,
+				catalogRevision: 1,
+				readState: "ready",
+				status: { content: "ready", catalog: "complete", projection: "ready" },
+				invalidated: false,
+				lifecycle: { state: "ready", persistent: true, writable: true, reason: null },
+				capabilities: {} as never,
+				degraded: false,
+			}),
+		});
+
+		// 进入第 2 层：记录统计钻取移动搜索，并滚动到 180
+		mobileSearch.searchRecordStatsFilter = { type: "day", date: "2026-06-15" };
+		mobileSearch.openPage({ focusInput: false });
+		assert.ok(mobileSearch.results);
+		mobileSearch.results!.scrollTop = 180;
+
+		// 进入第 3 层：引用详情（记录挂起前的搜索结果滚动位置，返回时恢复）
+		let relationsOpen = true;
+		const savedSearchScroll = mobileSearch.results!.scrollTop;
+		const view = Object.assign(f.view as unknown as Record<string, unknown>, {
+			currentLayout: "mobile",
+			composerOpen: false,
+			composerIsComposing: false,
+			timeBuoyPickerState: null,
+			sidebarEl: null,
+			cardFlowEl,
+			viewStateController: stateController,
+			mobileMenuController: { kind: null, close: () => undefined },
+			mobileSearchController: mobileSearch,
+			relationsPage: {
+				get isOpen() { return relationsOpen; },
+				backLabel: "Back",
+				back: () => {
+					relationsOpen = false;
+					if (mobileSearch.results) mobileSearch.results.scrollTop = savedSearchScroll;
+				},
+			},
+			recordStatsCountsController: { clear: () => undefined },
+			recordStatsPreparationController: { hasActiveRequest: () => false },
+			randomReunionController: { cancelPending: () => undefined, getSnapshot: () => ({ status: "idle" }) },
+			shuffleDayController: { cancelPending: () => undefined, getSnapshot: () => ({ status: "idle" }) },
+			clearRandomDay: () => undefined,
+			clearSearchDebounce: () => undefined,
+			cancelCatalogDesktopQuery: () => undefined,
+			getCardFlowViewStateKey: () => "old",
+			getCardFlowChangeIntent: () => "view-scope-change",
+			shouldDeferCardFlowForAllMemos: () => false,
+			reloadCurrentCatalogQuery: async () => undefined,
+			renderUiState: () => undefined,
+			onQuickCommandInteraction: () => undefined,
+			closeMobileSearchPage: () => mobileSearch.closePage(),
+			returnFromRecordStats: function (this: unknown) {
+				return (KnomoView.prototype as unknown as { returnFromRecordStats(): void }).returnFromRecordStats.call(this);
+			},
+		});
+		Object.defineProperty(view, "randomDayOpen", { configurable: true, value: false });
+		view.app = { workspace: { getActiveViewOfType: () => view } };
+
+		const backHost = view as unknown as { handleMobileBack(event: Event): void };
+		// 第 1 次返回：退出引用详情，留在统计钻取搜索，recordStatsFilter 与搜索结果 scrollTop 完整保留
+		const back1 = new win.Event("backbutton", { cancelable: true });
+		backHost.handleMobileBack(back1);
+		assert.equal(back1.defaultPrevented, true);
+		assert.equal(relationsOpen, false);
+		assert.equal(mobileSearch.isOpen, true);
+		assert.deepEqual(mobileSearch.searchRecordStatsFilter, { type: "day", date: "2026-06-15" });
+		assert.equal(mobileSearch.results!.scrollTop, 180);
+		assert.equal(stateController.activeNav, "record-stats");
+
+		// 第 2 次返回：关闭统计钻取搜索，回到记录统计且恢复 cardFlowEl.scrollTop = 240
+		const back2 = new win.Event("backbutton", { cancelable: true });
+		backHost.handleMobileBack(back2);
+		assert.equal(back2.defaultPrevented, true);
+		assert.equal(mobileSearch.isOpen, false);
+		assert.equal(stateController.activeNav, "record-stats");
+		assert.equal(cardFlowEl.scrollTop, 240);
+
+		// 第 3 次返回：退出记录统计回到原始主列表
+		const back3 = new win.Event("backbutton", { cancelable: true });
+		backHost.handleMobileBack(back3);
+		assert.equal(back3.defaultPrevented, true);
+		assert.equal(stateController.activeNav, "all");
+	} finally {
+		platform.isMobile = wasMobile;
+		if (oldElement) Object.defineProperty(global, "HTMLElement", oldElement);
+		else Reflect.deleteProperty(global, "HTMLElement");
+		root.remove();
+		cardFlowEl.remove();
+		f.close();
+	}
 });

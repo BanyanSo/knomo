@@ -6,13 +6,18 @@ import { ensureObsidianStub } from "./helpers/obsidianStub";
 
 let createHandler: typeof import("../src/ui/KnomoProtocolHandler").createKnomoProtocolHandler;
 let Controller: typeof import("../src/ui/KnomoQuickCommands").KnomoQuickCommandController;
-let createCommands: typeof import("../src/ui/KnomoQuickCommands").createKnomoQuickCommands;
+let createAllCommands: typeof import("../src/ui/KnomoQuickCommands").createKnomoAllCommands;
+let isQuickCommand: typeof import("../src/ui/KnomoQuickCommands").isKnomoQuickCommand;
 let Plugin: typeof import("../src/main").default;
 
 before(async () => {
 	await ensureObsidianStub();
 	({ createKnomoProtocolHandler: createHandler } = await import("../src/ui/KnomoProtocolHandler"));
-	({ KnomoQuickCommandController: Controller, createKnomoQuickCommands: createCommands } = await import("../src/ui/KnomoQuickCommands"));
+	({
+		KnomoQuickCommandController: Controller,
+		createKnomoAllCommands: createAllCommands,
+		isKnomoQuickCommand: isQuickCommand,
+	} = await import("../src/ui/KnomoQuickCommands"));
 	({ default: Plugin } = await import("../src/main"));
 });
 
@@ -90,7 +95,13 @@ test("URL open-view 仅打开 Knomo，重复调用复用已有视图", async () 
 
 test("所有功能 URL 命令逐一走真实 QuickCommandController 并复用同一个 View", async () => {
 	const h = harness();
-	const ids = createCommands(async () => {}).map((command) => command.id);
+	const ids = createAllCommands({
+		openView: () => {},
+		openNavigatorSidebar: () => {},
+		openQuickFilterSidebar: () => {},
+		executeQuickCommand: async () => {},
+		clearTrash: () => {},
+	}).filter((command) => isQuickCommand(command.id)).map((command) => command.id);
 	for (const command of ids) {
 		h.handler({ action: "knomo", command, content: "不得插入正文" });
 		await h.flush();

@@ -23,7 +23,12 @@ async function harness() {
 		composerOpen: false, currentLayout: "desktop-wide", inputEl: input,
 		editingMemo: null, quoteReferenceText: null, quoteMarkdownText: null,
 		draftContent: "unfinished draft", suspendedCreate: { content: "suspended" },
-		viewStateController: state, mobileSearchController: { isOpen: false }, popupState: new KnomoPopupState(() => { throw new Error("该测试不应注册弹层事件"); }),
+		viewStateController: state,
+		mobileSearchController: {
+			isOpen: false,
+			dismissForNavigation: () => { view.mobileSearchController.isOpen = false; events.push("dismiss-search"); },
+		},
+		popupState: new KnomoPopupState(() => { throw new Error("该测试不应注册弹层事件"); }),
 		settingsService: { getSettings: () => ({ timeBuoyEnabled: true }) },
 		randomReunionController: { cancelPending: () => {} },
 		shuffleDayController: { cancelPending: () => {} },
@@ -268,7 +273,7 @@ test("左栏导航切页保护编辑句柄、引用上下文与选区，输入�
 	assert.equal(h.view.quoteReferenceText, "ref");
 	assert.equal(h.view.quoteMarkdownText, "[[daily#^id]]");
 	assert.deepEqual([h.editorState.selection.main.anchor, h.editorState.selection.main.head], [2, 5]);
-	assert.deepEqual(h.events, ["close-search", "clear-focus", "reset-all"]);
+	assert.deepEqual(h.events, ["dismiss-search", "clear-focus", "reset-all"]);
 
 	h.events.length = 0;
 	h.view.executeNavigatorCommand({ type: "tag", tag: "Project/Sub", tagKey: "project/sub" });
@@ -349,13 +354,12 @@ test("search-memos 命令在移动端与桌面端主动打开并聚焦搜索，�
 		const scoped = await harness();
 		scoped.view.currentLayout = "mobile";
 		scoped.state.setSidebarNav(nav);
-		const queryWrites: string[] = [];
+		const syncCalls: Array<{ input: string; shortcut: unknown }> = [];
 		const openCalls: Array<Record<string, unknown>> = [];
 		let mobileOpen = false;
 		const controller = {
 			get isOpen() { return mobileOpen; },
-			set searchQuery(value: string) { queryWrites.push(value); },
-			searchDateFilter: null as unknown,
+			syncFromExternalSession: (applied: { input: string; shortcut: unknown }) => { syncCalls.push(applied); },
 			searchRecordStatsFilter: null as unknown,
 			openPage: (options: Record<string, unknown>) => {
 				mobileOpen = true;
@@ -368,13 +372,13 @@ test("search-memos 命令在移动端与桌面端主动打开并聚焦搜索，�
 			recordStatsCountsController: { clear: () => {} },
 			getMainFavoriteSort: () => (nav === "favorites" ? "note" : undefined),
 		});
-		// 首次打开：从视图同步初始条件
+		// 首次打开：通过 syncFromExternalSession 从视图同步初始条件
 		scoped.view.executeQuickCommand("search-memos");
-		assert.equal(queryWrites.length, 1, `${nav}: 首次打开应初始化搜索条件`);
+		assert.equal(syncCalls.length, 1, `${nav}: 首次打开应初始化搜索条件`);
 		assert.deepEqual(openCalls, [{ focusInput: true }], nav);
 		// 搜索已打开且用户正在输入未提交草稿：再次触发只聚焦不覆写
 		scoped.view.executeQuickCommand("search-memos");
-		assert.equal(queryWrites.length, 1, `${nav}: 已打开状态下重入不得覆写未提交搜索草稿`);
+		assert.equal(syncCalls.length, 1, `${nav}: 已打开状态下重入不得覆写未提交搜索草稿`);
 		assert.deepEqual(openCalls, [{ focusInput: true }, { focusInput: true }], nav);
 	}
 });

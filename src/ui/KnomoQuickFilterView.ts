@@ -4,7 +4,6 @@ import type { WorkspaceLeaf } from "obsidian";
 import { KNOMO_QUICK_FILTER_VIEW_TYPE } from "../constants";
 import { KNOMO_SEARCH_ICON } from "../icons";
 import { t } from "../i18n";
-import type { SettingsService } from "../services/SettingsService";
 import type { SearchDate } from "../types/search";
 import { isNativeSidebarDocument, observeNativeMobileChrome } from "./MobileNativeEnvironment";
 import { collapseOverlayDrawerForLeaf } from "./KnomoSidePanelController";
@@ -30,16 +29,13 @@ export type KnomoQuickFilterCommand =
 	| { type: "clear" };
 
 export interface KnomoQuickFilterState {
-	hasTargetView: boolean;
 	appliedQuery: string;
 	activeDateFilter: SearchDateFilter | null;
 	activeScope: QuickFilterContentScope | "anniversary" | null;
-	contextLabel: string | null;
 	summaryText: string | null;
 	canClear: boolean;
 	pending: boolean;
 	failed: boolean;
-	busy: boolean;
 }
 
 export interface KnomoQuickFilterSnapshotInput {
@@ -53,12 +49,10 @@ export interface KnomoQuickFilterSnapshotInput {
 	session: Pick<SearchSession, "applied" | "result" | "requestStatus" | "hasConditions">;
 	queryPending: boolean;
 	queryFailed: boolean;
-	busy: boolean;
 	favoriteStarredSort?: boolean;
 }
 
 export interface KnomoQuickFilterViewDeps {
-	settingsService: SettingsService;
 	getFilterState: () => KnomoQuickFilterState;
 	subscribeFilterState: (listener: () => void) => () => void;
 	executeFilter: (command: KnomoQuickFilterCommand) => Promise<boolean | void>;
@@ -78,16 +72,13 @@ const CONTENT_SCOPE_OPTIONS: readonly ContentScopeOption[] = [
 ];
 
 export const EMPTY_QUICK_FILTER_STATE: KnomoQuickFilterState = {
-	hasTargetView: false,
 	appliedQuery: "",
 	activeDateFilter: null,
 	activeScope: null,
-	contextLabel: null,
 	summaryText: null,
 	canClear: false,
 	pending: false,
 	failed: false,
-	busy: false,
 };
 
 function isQuickFilterContentScope(scope: ScopeFilter): scope is QuickFilterContentScope {
@@ -160,22 +151,18 @@ export function buildQuickFilterState(input: KnomoQuickFilterSnapshotInput): Kno
 	if (input.mobileSearchOpen) {
 		const recordStats = input.recordStatsSearchFilter;
 		if (recordStats !== null) {
-			const contextLabel = getRecordStatsSearchFilterLabel(recordStats);
-			const parts = [contextLabel];
+			const parts = [getRecordStatsSearchFilterLabel(recordStats)];
 			if (hasSearchKeyword) parts.push(t("filterSummary.searchCondition", { query: keyword }));
 			const dateText = formatDateCondition(effectiveSearch, false);
 			if (dateText !== null) parts.push(dateText);
 			return {
-				hasTargetView: true,
 				appliedQuery,
 				activeDateFilter,
 				activeScope: null,
-				contextLabel,
 				summaryText: parts.join(separator),
 				canClear: hasSearchCondition || hasUnsettledAppliedCondition,
 				pending,
 				failed,
-				busy: input.busy,
 			};
 		}
 
@@ -193,16 +180,13 @@ export function buildQuickFilterState(input: KnomoQuickFilterSnapshotInput): Kno
 				if (dateText !== null) parts.push(dateText);
 			}
 			return {
-				hasTargetView: true,
 				appliedQuery,
 				activeDateFilter,
 				activeScope: null,
-				contextLabel,
 				summaryText: parts.length > 0 ? parts.join(separator) : null,
 				canClear: hasEffectiveOrUnsettled,
 				pending: pending && hasEffectiveOrUnsettled,
 				failed: failed && hasEffectiveOrUnsettled,
-				busy: input.busy,
 			};
 		}
 
@@ -212,16 +196,13 @@ export function buildQuickFilterState(input: KnomoQuickFilterSnapshotInput): Kno
 			const dateText = formatDateCondition(effectiveSearch, false);
 			if (dateText !== null) parts.push(dateText);
 			return {
-				hasTargetView: true,
 				appliedQuery,
 				activeDateFilter,
 				activeScope: "referenced",
-				contextLabel: getScopeLabel("referenced"),
 				summaryText: parts.join(separator),
 				canClear: true,
 				pending,
 				failed,
-				busy: input.busy,
 			};
 		}
 
@@ -235,37 +216,30 @@ export function buildQuickFilterState(input: KnomoQuickFilterSnapshotInput): Kno
 			if (dateText !== null) parts.push(dateText);
 		}
 		return {
-			hasTargetView: true,
 			appliedQuery,
 			activeDateFilter,
 			activeScope: null,
-			contextLabel: hasSearchCondition ? t("nav.allNotes") : null,
 			summaryText: parts.length > 0 ? parts.join(separator) : null,
 			canClear: hasEffectiveOrUnsettled,
 			pending: pending && hasEffectiveOrUnsettled,
 			failed: failed && hasEffectiveOrUnsettled,
-			busy: input.busy,
 		};
 	}
 
 	// 2. 桌面端统计钻取（保留统计来源，仅额外搜索条件可清除）
 	if (input.recordStatsSearchFilter !== null) {
-		const contextLabel = getRecordStatsSearchFilterLabel(input.recordStatsSearchFilter);
-		const parts = [contextLabel];
+		const parts = [getRecordStatsSearchFilterLabel(input.recordStatsSearchFilter)];
 		if (hasSearchKeyword) parts.push(t("filterSummary.searchCondition", { query: keyword }));
 		const dateText = formatDateCondition(effectiveSearch, false);
 		if (dateText !== null) parts.push(dateText);
 		return {
-			hasTargetView: true,
 			appliedQuery,
 			activeDateFilter,
 			activeScope: null,
-			contextLabel,
 			summaryText: parts.join(separator),
 			canClear: hasSearchCondition || hasUnsettledAppliedCondition,
 			pending,
 			failed,
-			busy: input.busy,
 		};
 	}
 
@@ -284,16 +258,13 @@ export function buildQuickFilterState(input: KnomoQuickFilterSnapshotInput): Kno
 			if (dateText !== null) parts.push(dateText);
 		}
 		return {
-			hasTargetView: true,
 			appliedQuery,
 			activeDateFilter,
 			activeScope: null,
-			contextLabel,
 			summaryText: parts.length > 0 ? parts.join(separator) : null,
 			canClear: hasEffectiveOrUnsettled,
 			pending: pending && hasEffectiveOrUnsettled,
 			failed: failed && hasEffectiveOrUnsettled,
-			busy: input.busy,
 		};
 	}
 
@@ -318,31 +289,25 @@ export function buildQuickFilterState(input: KnomoQuickFilterSnapshotInput): Kno
 			if (dateText !== null) parts.push(dateText);
 		}
 		return {
-			hasTargetView: true,
 			appliedQuery,
 			activeDateFilter,
 			activeScope,
-			contextLabel: hasScope ? getScopeLabel(input.scopeFilter) : hasSearchCondition ? t("nav.allNotes") : null,
 			summaryText: parts.length > 0 ? parts.join(separator) : null,
 			canClear: hasEffectiveOrUnsettled,
 			pending: pending && hasEffectiveOrUnsettled,
 			failed: failed && hasEffectiveOrUnsettled,
-			busy: input.busy,
 		};
 	}
 
 	// 5. 其他独立浏览页面（今日之外、随机重逢、往日漫游、时光浮标、记录统计主页、废纸篓）
 	return {
-		hasTargetView: true,
 		appliedQuery: "",
 		activeDateFilter: null,
 		activeScope: null,
-		contextLabel: null,
 		summaryText: null,
 		canClear: false,
 		pending: false,
 		failed: false,
-		busy: input.busy,
 	};
 }
 
@@ -357,7 +322,6 @@ export class KnomoQuickFilterView extends ItemView {
 	private readonly a11yIdPrefix = `knomo-quick-filter-${nextQuickFilterA11yId += 1}`;
 	private rootEl: HTMLElement | null = null;
 	private inputEl: HTMLInputElement | null = null;
-	private submitBtnEl: HTMLButtonElement | null = null;
 	private currentSectionEl: HTMLElement | null = null;
 	private summaryTextEl: HTMLElement | null = null;
 	private statusEl: HTMLElement | null = null;
@@ -404,11 +368,6 @@ export class KnomoQuickFilterView extends ItemView {
 			this.syncState();
 		}));
 
-		this.register(this.deps.settingsService.onChanged(() => {
-			if (this.closed) return;
-			this.syncSurfaceClasses();
-		}));
-
 		const syncVisibility = () => {
 			if (this.closed) return;
 			this.syncSurfaceClasses();
@@ -437,7 +396,6 @@ export class KnomoQuickFilterView extends ItemView {
 		this.unbindWindowObservers();
 		this.rootEl = null;
 		this.inputEl = null;
-		this.submitBtnEl = null;
 		this.currentSectionEl = null;
 		this.summaryTextEl = null;
 		this.statusEl = null;
@@ -452,16 +410,13 @@ export class KnomoQuickFilterView extends ItemView {
 		const pending = this.actionPending || state.pending;
 		const failed = !pending && state.failed;
 		const stateKey = JSON.stringify([
-			state.hasTargetView,
 			state.appliedQuery,
 			state.activeDateFilter,
 			state.activeScope,
-			state.contextLabel,
 			state.summaryText,
 			state.canClear,
 			pending,
 			failed,
-			state.busy,
 		]);
 
 		// 主视图已应用词变更时，若用户没有在右栏输入框内继续编辑未提交草稿，则同步输入框显示。
@@ -486,7 +441,6 @@ export class KnomoQuickFilterView extends ItemView {
 			const hasSummary = state.summaryText !== null && state.summaryText.length > 0;
 			const showCurrent = hasSummary || pending || failed;
 			this.currentSectionEl.toggleAttribute("hidden", !showCurrent);
-			this.currentSectionEl.toggleClass("is-loading", pending);
 			if (pending) this.currentSectionEl.setAttr("aria-busy", "true");
 			else this.currentSectionEl.removeAttribute("aria-busy");
 
@@ -556,7 +510,7 @@ export class KnomoQuickFilterView extends ItemView {
 			},
 		});
 		this.inputEl = inputEl;
-		const submitBtn = searchRow.createEl("button", {
+		searchRow.createEl("button", {
 			cls: "knomo-quick-filter-submit",
 			text: t("quickFilter.submit"),
 			attr: {
@@ -564,7 +518,6 @@ export class KnomoQuickFilterView extends ItemView {
 				"data-quick-filter-submit": "true",
 			},
 		});
-		this.submitBtnEl = submitBtn;
 
 		// 区域 2：当前筛选
 		const currentSection = root.createDiv({
@@ -684,10 +637,8 @@ export class KnomoQuickFilterView extends ItemView {
 	private syncSurfaceClasses(): void {
 		if (!this.rootEl) return;
 		const doc = this.containerEl.doc;
-		const reduced = this.deps.settingsService.getSettings().reduceGlassEffects === true;
 		this.rootEl.toggleClass("is-sidebar-web-view", isNativeSidebarDocument(doc));
 		this.rootEl.toggleClass("is-mobile-panel", Platform.isMobile);
-		this.rootEl.toggleClass("knomo-reduce-glass", reduced);
 	}
 
 	private bindWindowObservers(syncVisibility: () => void): void {

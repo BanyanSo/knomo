@@ -120,8 +120,8 @@ export default class KnomoPlugin extends Plugin {
 			const config = await dailyNotesProvider.loadConfig();
 			if (!config) return;
 			const today = new Date();
-			if (dailyNotesService.getDailyNotePathForDateWithConfig(today, config) !== sourcePath) return;
-			await dailyNotesService.getOrCreateDailyNoteForDateWithConfig(today, config);
+			if (dailyNoteService.getDailyNotePathForDateWithConfig(today, config) !== sourcePath) return;
+			await dailyNoteService.getOrCreateDailyNoteForDateWithConfig(today, config);
 		});
 
 		const memoCatalogStore = new FallbackMemoCatalogStore(

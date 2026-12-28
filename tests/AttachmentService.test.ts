@@ -141,3 +141,32 @@ test("explicit concurrent EEXIST retries a host path, ambiguous failures do not"
 	await assert.rejects(blocked.service.createImageEmbedLinks("Daily/a.md", [file("image.png")]));
 	assert.equal(blocked.paths.length, 3);
 });
+
+test("ensures missing source note exists before allocating relative attachment path", async () => {
+	const disk = new Map<string, ArrayBuffer>();
+	const ensured: string[] = [];
+	const service = new AttachmentService({
+		fileManager: {
+			getAvailablePathForAttachment: async (name: string, source: string) =>
+				disk.has(source) ? `Daily/2026/12/assets/${name}` : `assets/${name}`,
+			generateMarkdownLink: (attachment: { path: string }) => `[](${attachment.path})`,
+			trashFile: () => { throw new Error("Never delete images"); },
+		},
+		vault: {
+			getAbstractFileByPath: (path: string) => disk.has(path) ? { path } : null,
+			createBinary: async (path: string, bytes: ArrayBuffer) => {
+				disk.set(path, bytes);
+				return { path };
+			},
+		},
+	} as never, async (sourcePath: string) => {
+		ensured.push(sourcePath);
+		disk.set(sourcePath, new ArrayBuffer(0));
+	});
+	const first = await service.createImageEmbedLinks("Daily/2026/12/2026-12-28.md", [file("photo.heic")]);
+	assert.deepEqual(ensured, ["Daily/2026/12/2026-12-28.md"]);
+	assert.equal(first[0].path, "Daily/2026/12/assets/photo.heic");
+	const second = await service.createImageEmbedLinks("Daily/2026/12/2026-12-28.md", [file("second.heic")]);
+	assert.deepEqual(ensured, ["Daily/2026/12/2026-12-28.md"]);
+	assert.equal(second[0].path, "Daily/2026/12/assets/second.heic");
+});

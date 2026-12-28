@@ -180,10 +180,10 @@ export class KnomoSettingTab extends PluginSettingTab {
 		}
 
 		const tabs = [
-			{ id: "record", label: t("settings.tab.record"), render: this.renderRecordSettings },
-			{ id: "presentation", label: t("settings.presentation.heading"), render: this.renderPresentationSettings },
-			{ id: "archive-data", label: t("settings.tab.archiveData"), render: this.renderArchiveSettings },
-			{ id: "about", label: t("settings.tab.about"), render: this.renderAboutSettings },
+			{ id: "record", label: t("settings.tab.record"), render: (panel: HTMLElement) => this.renderRecordSettings(panel) },
+			{ id: "presentation", label: t("settings.presentation.heading"), render: (panel: HTMLElement) => this.renderPresentationSettings(panel) },
+			{ id: "archive-data", label: t("settings.tab.archiveData"), render: (panel: HTMLElement) => this.renderArchiveSettings(panel) },
+			{ id: "about", label: t("settings.tab.about"), render: (panel: HTMLElement) => this.renderAboutSettings(panel) },
 		] as const;
 		const buttons = new Map<SettingTabId, HTMLButtonElement>();
 		const panels = new Map<SettingTabId, HTMLElement>();
@@ -198,7 +198,7 @@ export class KnomoSettingTab extends PluginSettingTab {
 				"aria-labelledby": button.id,
 			} });
 			panels.set(tab.id, panel);
-			tab.render.call(this, panel);
+			tab.render(panel);
 			button.addEventListener("click", () => {
 				this.selectedTab = tab.id;
 				activate();

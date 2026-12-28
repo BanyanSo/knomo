@@ -2,7 +2,7 @@ import { FavoriteStore } from "./services/FavoriteStore";
 import { FavoriteService } from "./services/FavoriteService";
 import type { DailyAnchorSource } from "./services/DailyMemoAnchor";
 import { initializeCatalogRuntime } from "./services/CatalogStartup";
-import { getLanguage, Notice, Platform, Plugin, TFile, TFolder, Vault, View } from "obsidian";
+import { getLanguage, Notice, Platform, Plugin, TFolder, Vault, View } from "obsidian";
 import type { WorkspaceLeaf } from "obsidian";
 
 import { KNOMO_NAVIGATOR_VIEW_TYPE, KNOMO_QUICK_FILTER_VIEW_TYPE, KNOMO_VIEW_TYPE } from "./constants";
@@ -839,7 +839,7 @@ export default class KnomoPlugin extends Plugin {
 				void this.sidePanelController?.openPanel(KNOMO_QUICK_FILTER_VIEW_TYPE, "right");
 			},
 			executeQuickCommand: async (id) => { await this.quickCommandController?.execute(id); },
-			clearTrash: () => clearTrash(),
+			clearTrash: () => { void clearTrash(); },
 		})) {
 			this.addCommand(command);
 		}

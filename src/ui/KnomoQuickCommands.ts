@@ -65,7 +65,7 @@ export function createKnomoAllCommands(handlers: KnomoAllCommandHandlers): Comma
 			icon: "panel-right",
 			callback: () => handlers.openQuickFilterSidebar(),
 		},
-		...createKnomoQuickCommands(handlers.executeQuickCommand),
+		...createKnomoQuickCommands((command) => handlers.executeQuickCommand(command)),
 		{
 			id: "clear-trash",
 			name: t("trash.clear"),

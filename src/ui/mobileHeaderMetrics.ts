@@ -164,10 +164,7 @@ function isHtmlElement(owner: HTMLElement, candidate: Element | null): candidate
 	const win = (owner.win ?? owner.ownerDocument?.defaultView) as (Window & { HTMLElement?: typeof HTMLElement }) | null | undefined;
 	const HTMLElementConstructor = win?.HTMLElement ?? (typeof HTMLElement === "function" ? HTMLElement : undefined);
 	if (HTMLElementConstructor === undefined) return false;
-	if ("instanceOf" in candidate && typeof candidate.instanceOf === "function") {
-		return candidate.instanceOf(HTMLElementConstructor);
-	}
-	return candidate instanceof HTMLElementConstructor;
+	return candidate.instanceOf(HTMLElementConstructor);
 }
 
 function measureMobileSearchTop(headerEl: HTMLElement, headerRect: DOMRect, viewportHeight: number): number {

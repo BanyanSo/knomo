@@ -248,6 +248,7 @@ test("原生手机顶栏表面、六类子页顶部留白与居中/通栏搜索�
 
 			// 输入中文并记录输入框节点引用和选区
 			await page.evaluate(() => {
+				Object.assign(Node.prototype, { instanceOf(this: Node, constructor: typeof Node) { return this instanceof constructor; } });
 				const input = document.getElementById("search-input") as HTMLInputElement;
 				input.value = "中文搜索测试";
 				input.focus();

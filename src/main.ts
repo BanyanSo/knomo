@@ -116,7 +116,13 @@ export default class KnomoPlugin extends Plugin {
 		const diaryMemoParser = new DiaryMemoParser();
 		const dailyNotesProvider = new DailyNotesProvider(this.app);
 		const dailyNoteService = new DailyNoteService(this.app, dailyNotesProvider);
-		const attachmentService = new AttachmentService(this.app);
+		const attachmentService = new AttachmentService(this.app, async (sourcePath) => {
+			const config = await dailyNotesProvider.loadConfig();
+			if (!config) return;
+			const today = new Date();
+			if (dailyNotesService.getDailyNotePathForDateWithConfig(today, config) !== sourcePath) return;
+			await dailyNotesService.getOrCreateDailyNoteForDateWithConfig(today, config);
+		});
 
 		const memoCatalogStore = new FallbackMemoCatalogStore(
 			new IndexedDbMemoCatalogStore(createCatalogDatabaseName(this.app)),

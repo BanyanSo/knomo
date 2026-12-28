@@ -24,7 +24,10 @@ export class AttachmentBatchError extends Error {
 }
 
 export class AttachmentService {
-	constructor(private readonly app: App) {}
+	constructor(
+		private readonly app: App,
+		private readonly ensureSourceFile?: (sourcePath: string) => Promise<void>,
+	) {}
 
 	async createImageEmbedLinks(
 		sourcePath: string,
@@ -36,6 +39,11 @@ export class AttachmentService {
 		let uncertainPath: string | null = null;
 		try {
 			if (files.some(file => file.size === 0)) throw new Error("Empty image data");
+			if (this.ensureSourceFile && this.app.vault.getAbstractFileByPath(sourcePath) === null) {
+				assertCurrent();
+				await this.ensureSourceFile(sourcePath);
+				assertCurrent();
+			}
 			for (const file of files) {
 				assertCurrent();
 				const bytes = await file.arrayBuffer();
